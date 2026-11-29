@@ -338,7 +338,11 @@ takes, lowercase, the way atproto writes one.
   methods.
 - `space:T?…` is kept if some space of type `T` lets the roles write
   what's asked there. For a scope that only reads, reading it there is
-  enough. In the members space, the roles write its roles and labeler
+  enough, and where the group has no space of type `T` (and key, if it
+  names one) yet, it's kept all the same: an app approved before the
+  group makes the space can read it once it does, as the member reads
+  it then ([below](#checking-each-write)). In the members space, the
+  roles write its roles and labeler
   if they hold `authManageAdmin`, and its rules if they hold
   `authManageBasic` or `authManageAdmin`. They write memberships as
   they hold `admit` (create), `role.assign` (update) and `eject`

@@ -280,7 +280,9 @@ impl Host {
     ///   roles holding the action it asks, checked again at each call;
     /// - `space:T?…`, where some space of the group's of type `T` lets the
     ///   roles write each collection asked for, as asked, as the group; or
-    ///   read it, if reading is all it asks;
+    ///   read it, if reading is all it asks; and a scope that only reads
+    ///   where the group has no such space yet, as each credential asks
+    ///   whether the member reads the space then;
     /// - `space:org.atgrp.inbox?…`, people's inboxes, for roles that
     ///   may invite, as far as it asks for invites;
     /// - `space:*?…`, made into one scope for each of the group's spaces
@@ -344,7 +346,10 @@ impl Host {
                 each.push(any_kind(group, want, &rooms));
                 continue;
             } else if let Some(want) = &space {
-                rooms.iter().any(|room| allows(want, room))
+                match rooms.iter().any(|room| is_of(want, room)) {
+                    true => rooms.iter().any(|room| allows(want, room)),
+                    false => want.read_only,
+                }
             } else {
                 false
             };
@@ -455,9 +460,14 @@ fn inbox_scope(scope: &str) -> Option<SpaceScope> {
     SpaceScope::parse(scope).filter(|w| w.kind == format!("{NS}.inbox"))
 }
 
+/// Whether `room` is a space the space scope `want` names.
+fn is_of(want: &SpaceScope, room: &Room) -> bool {
+    room.kind == want.kind && (want.skey == "*" || room.skey == want.skey)
+}
+
 /// Whether `room` lets the roles have the space scope `want`.
 fn allows(want: &SpaceScope, room: &Room) -> bool {
-    if room.kind != want.kind || (want.skey != "*" && room.skey != want.skey) {
+    if !is_of(want, room) {
         return false;
     }
     if want.read_only {

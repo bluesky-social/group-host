@@ -205,12 +205,18 @@ async fn keeps_a_space_scope_a_spaces_policy_grants() {
             format!("space:{CALENDAR}?action=read&action=read_self"),
             true,
         ),
-        (format!("space:{CALENDAR}?skey=other&action=read"), false),
+        // Reading a space the group has yet to make is kept: each
+        // credential asks whether the member reads it then.
+        (format!("space:{CALENDAR}?skey=other&action=read"), true),
         (
             format!("space:{CALENDAR}?authority=did:plc:other&action=read"),
             false,
         ),
-        ("space:com.example.forum?action=read".to_string(), false),
+        ("space:com.example.forum?action=read".to_string(), true),
+        (
+            "space:com.example.forum?collection=com.example.topic&action=create".to_string(),
+            false,
+        ),
     ] {
         let narrowed = member(&["atproto", &scope, "blob:*/*"]);
         let expected = if !kept {
@@ -233,6 +239,17 @@ async fn keeps_a_space_scope_a_spaces_policy_grants() {
         )
         .unwrap();
     assert_eq!(admin, [format!("space:{CALENDAR}")]);
+    // Not reading a space the group has, that its policy keeps from them.
+    let poster = h
+        .host
+        .narrow(
+            &did,
+            &roles(&["poster"]),
+            &asked(&[&format!("space:{CALENDAR}?action=read")]),
+            &Default::default(),
+        )
+        .unwrap();
+    assert_eq!(poster, Vec::<String>::new());
 }
 
 #[tokio::test]

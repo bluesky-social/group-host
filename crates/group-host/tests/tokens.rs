@@ -696,6 +696,21 @@ async fn reads_a_space_with_a_delegation_while_its_member_may() {
 }
 
 #[tokio::test]
+async fn reads_a_space_the_group_made_after_approving_its_session() {
+    let h = start(&[], false).await;
+    let (did, _, [alice, bob, _]) = group(&h).await;
+    let forum = "com.example.forum";
+    let app = App::loopback(&format!("atproto space:{forum}?action=read"));
+    let access = token(&h, &app, &bob, &did).await;
+    let readers =
+        json!({"$type": format!("{NS}.policy"), "grants": [{"role": "member", "read": true}]});
+    let made = make_space(&h, &alice, &did, forum, "talk", readers).await;
+    let delegated = delegation(&h, &app, &access, &made).await;
+    let ((status, error), _, _) = buy(&h, &made, &delegated, None).await;
+    assert_eq!(status, 200, "{error}");
+}
+
+#[tokio::test]
 async fn configures_the_group_as_its_methods_would() {
     let h = start(&[], false).await;
     let (did, _, [alice, ..]) = group(&h).await;
