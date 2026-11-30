@@ -41,6 +41,10 @@ lex:
 docs:
     node harness/docs.mjs
 
+# The README's diagrams, drawn again into docs/diagrams (harness/diagrams.mjs).
+diagrams:
+    node harness/diagrams.mjs
+
 # The docs as their site, at http://localhost:4321/group-host/, redrawn as they change.
 docs-site:
     cd docs-site && npm ci --no-audit --no-fund && npm run dev

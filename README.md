@@ -5,131 +5,149 @@
 > [atproto spaces](https://github.com/bluesky-social/proposals/tree/main/0016-permissioned-data)
 > it builds on are in beta too.
 
-`group-host` is a group server for [atproto](https://atproto.com) that
-implements the
+`group-host` is a server for running groups on
+[atproto](https://atproto.com). It implements the
 [Atmosphere Groups spec](https://tangled.org/atmospheregroups.org/spec).
-A group on the host is an atproto account of its own, with no password
-and no single person behind it. This host is each group's PDS (the
-server that holds its public repo and blobs), the authority for its
-private spaces, and its OAuth server. Members keep their own accounts on
-their own PDSes anywhere on the network, and their roles in a group
-decide what anyone may do there.
+
+On atproto, a group is an account of its own. It has a DID, a handle
+and a repo, the same as a person's account. But no one person owns it,
+and nobody has its password. Its members decide what it does, through
+the roles they hold in it.
+
+## What the host is
+
+A person's account lives on a PDS. That's the server that holds their
+repo and files, signs their commits, and lets apps sign in as them. A
+group's account needs a server like that too, so `group-host` is one.
+To the rest of the network it's a PDS, and it answers the same
+`com.atproto.repo` and `com.atproto.sync` calls any PDS does.
+
+What's different is who has accounts on it. Every account on a group
+host is a group. No person signs up there, and no person's account
+lives there. Members keep their own accounts on their own PDSes,
+anywhere on the network.
+
+![Alice's PDS holds her account. The group host holds two group accounts, each with a repo and repos in spaces, the same as a PDS. Below them, the host adds space authority and roles.](docs/diagrams/host-and-pds.svg)
+
+A group also needs two things a person's PDS doesn't do:
+
+- Someone has to decide who reads its private records. Those live in
+  spaces, atproto's private record stores, where each member writes in
+  their own repo on their own PDS. The host is the authority for each
+  group's spaces. It checks every read and write against the space's
+  policy and the member's roles, and gives readers their credentials.
+- Someone has to decide what an app may do as the group. A member signs
+  into an app as the group at the host, which is the group's OAuth server.
+  The app gets at most what that member's roles allow, and the host
+  checks those roles again at every write.
+
+## How it fits on the network
+
+![Alice's PDS and Bob's PDS each hold a repo in the hikers space and tell the group host of each write. An app signed in as hikers writes and reads through the host. The host sends the public repo to relays and signs the group's DID changes in the PLC directory.](docs/diagrams/network.svg)
+
+The host is a public server that other servers reach over https. Relays
+read each group's public repo from its firehose, the same as from any
+PDS. Members' PDSes tell it when they write in a group's space. Apps
+sign in at it, and anyone resolving a group's handle asks it for the
+group's DID.
+
+It also holds the rotation key that signs each group's DID document in
+the PLC directory. Losing that key loses control of the groups' identities,
+unless their stewards (members trusted with the group's identity) added
+recovery keys of their own. So running a host takes a domain with a
+wildcard name for handles, a reverse proxy, and backups that keep the
+keys safe. [Deploying](docs/deploying.md) walks through it.
+
+## What a group can do
+
+- Start up with its own `did:plc`, a handle under the host's domain or
+  on its own domain, and two spaces of its own for its profile, settings,
+  roles and members. → [Groups](docs/design/groups.md)
+- Keep private spaces under policies that say which roles read and write
+  each one. → [Spaces](docs/design/spaces.md)
+- Take members openly, by approval or by invite, and give them roles.
+  → [Membership](docs/design/membership.md)
+- Label records, work a moderation queue, and handle reports and
+  appeals. → [Moderation](docs/design/moderation.md)
+- Let a member sign an app in as the group, or connect an AI app over
+  MCP that acts as that member. → [Signing in](docs/design/signing-in.md),
+  [MCP](docs/design/mcp.md)
+- Hand its stewards recovery keys, and move to another host with its DID,
+  repo and spaces. → [Recovery](docs/design/recovery.md),
+  [Moving](docs/design/moving.md)
+
+The host also caps how much any one caller can ask
+([limits](docs/design/limits.md)).
+
+## What's in this repository
 
 The host is one Rust server (`crates/group-host`) over SQLite. Beside it
-sit a SvelteKit console (`web/`) where people start and run groups and
-approve apps, and the `atgrp` command (`crates/atgrp`) that does the
-same from a terminal.
+are two ways for people to use it:
 
-## Highlights
+- The console (`web/`), a SvelteKit app where people start and run
+  groups and approve apps.
+- The `atgrp` command (`crates/atgrp`), which does the same from a
+  terminal. Each of its commands is also an MCP tool the host serves at
+  `/mcp` (`crates/group-host-mcp`).
 
-- **Groups are accounts.** Each group gets its own `did:plc` identity,
-  public repo, and blobs on the host, with a handle under the host's
-  `HANDLE_DOMAIN` or on its own domain. It keeps its profile, settings,
-  rules, roles, memberships, labeler, and space list as `org.atgrp.*`
-  records in its own `meta` and `members` spaces. →
-  [Groups](docs/design/groups.md)
-- **Private spaces.** A space is a private record store from atproto's
-  permissioned data, where the group writes in its repo on this
-  host and each member writes in their own repo on their own PDS. The
-  host acts as the space's authority, checking reads and writes against
-  the space's `org.atgrp.policy` and the member's roles. It issues read
-  credentials and indexes every writer's records so readers can query
-  the space. → [Spaces](docs/design/spaces.md)
-- **Roles, membership, and moderation.** Roles (`org.atgrp.role`) grant
-  permissions across a group and its spaces, from inviting and admitting
-  members to moderating. People join openly, by approval, or through an
-  `org.atgrp.invite` record written into their own `org.atgrp.inbox`
-  space on their PDS. Moderators apply and remove
-  `com.atproto.label.record` labels, work a moderation queue, and handle
-  reports and appeals. → [Membership](docs/design/membership.md),
-  [Moderation](docs/design/moderation.md)
-- **Apps sign in as the group.** A member approves an OAuth client on
-  the console, granting it at most what that member's roles allow. The
-  host binds tokens with DPoP and checks the member's current roles
-  again on every write, so a role change takes effect right away. →
-  [Signing in](docs/design/signing-in.md)
-- **One command, one MCP tool.** An `atgrp <group> <action>` command
-  acts in a group as the person running it, and its MCP (Model Context
-  Protocol) tool twin `<group>_<action>` at `/mcp` carries out the same
-  plan for an AI app a member connects to that group. Only the commands
-  that create, seed, move, or delete a group or import an account, plus
-  the host-wide `admin` commands, have no tool. →
-  [MCP](docs/design/mcp.md), [Commands](docs/reference/cli.md)
-- **Recovery and moving.** Stewards (members trusted with the group's
-  identity) can add up to four recovery keys that rank above the host's
-  rotation key on the group's `did:plc` document, letting them undo PLC
-  operations the host signed and move the group without the host. A
-  group can move to another host with its DID, public repo, files, and
-  spaces. An existing `did:plc` account can also move here to become a
-  group, and the host can change its own address. →
-  [Recovery](docs/design/recovery.md), [Moving](docs/design/moving.md)
-- **Rate limits.** The host caps how much a caller can ask in fixed time
-  windows of points counted by client IP (or IPv6 `/64`), by group, or
-  by signed-in person. When a caller runs out of points, the host
-  answers `429 RateLimitExceeded` with `Retry-After` and `RateLimit-*`
-  headers. → [Limits](docs/design/limits.md)
+The schemas are in `lexicons/`, the image and compose file in
+`Dockerfile` and `deploy/`, and the test harness in `harness/`. The
+`atproto` and `atproto-client` crates live in
+[their own repository](https://knotless.dev/chadtmiller.com/atproto).
+[The pieces](docs/design/README.md#the-pieces) has the full table.
 
 ## Quickstart
 
+### Run it locally
+
 You need Rust's stable toolchain through `rustup`, Node at the version
 in `.node-version`, `just`, and `goat` (for linting lexicons). From a
-fresh checkout, install the packages and the tools the checks use, then
-start a local world:
+fresh checkout:
 
 ```sh
 just setup
 just dev
 ```
 
-`just dev` builds the lexicon types, `group-host`, and `atgrp`, then
-starts a reference PDS, a PLC directory, the host, and the console at
-[https://group-host.localtest.me](https://group-host.localtest.me)
-(behind `portless` on port 443). If `portless` isn't running yet, `just
-dev` prints the command to start it. You can sign in as `alice.test` or
-`bob.test` with the password `password`, and `just dev` prints a `just
-atgrp` command to run as `alice.test` against her group. To run the
-processes on their own, use `just serve` (on `PORT`, `2600` by default)
-and `just web-dev`.
+`just setup` installs the packages and the tools the checks use. `just
+dev` builds everything, then starts a reference PDS, a PLC directory,
+the host, and the console at
+[https://group-host.localtest.me](https://group-host.localtest.me),
+behind `portless` on port 443. If `portless` isn't running yet, `just
+dev` prints the command to start it.
 
-To deploy, build the single container image and run the `host` and
-`console` services in `deploy/docker-compose.yml` behind a reverse
-proxy:
+Sign in as `alice.test` or `bob.test` with the password `password`.
+`just dev` also prints a `just atgrp` command to run as `alice.test`
+against her group. To run the host and the console on their own, use
+`just serve` (on `PORT`, `2600` by default) and `just web-dev`.
+
+### Deploy it
+
+Build the image and run the `host` and `console` services in
+`deploy/docker-compose.yml` behind a reverse proxy:
 
 ```sh
 docker build --build-arg GROUP_HOST_COMMIT=$(git rev-parse HEAD) -t group-host:current .
 docker compose -f deploy/docker-compose.yml up -d
 ```
 
-See [Deploying](docs/deploying.md) for release images, reverse proxy
-setup, custom domains, and backups.
+[Deploying](docs/deploying.md) covers release images, the proxy, handles
+and custom domains, upgrades and backups.
 
 ## Docs
 
-The pages under `docs/` (also built into a Starlight site by
-`docs-site/`):
+The pages under `docs/` are also built into a site by `docs-site/`.
 
 | Page | What's in it |
 |---|---|
-| [Guides](docs/guides/README.md) | Step-by-step console walkthroughs with light and dark screenshots |
-| [Design](docs/design/README.md) | What the host is to a group, where data lives, and how each mechanism works |
+| [Guides](docs/guides/README.md) | Step-by-step console walkthroughs, with screenshots |
+| [Design](docs/design/README.md) | How each part of the host works, and why |
 | [API](docs/reference/api.md) | Every HTTP route and XRPC method, and the errors each returns |
 | [Commands](docs/reference/cli.md) | Every `atgrp` command, `group-host` command, and `just` recipe |
 | [MCP tools](docs/reference/mcp.md) | Every MCP tool and the `atgrp` command it matches |
 | [Configuration](docs/reference/config.md) | Every environment variable the host and `atgrp` read |
-| [Deploying](docs/deploying.md) | Building or pulling the image, reverse proxy setup, custom domains, upgrades, and backups |
+| [Deploying](docs/deploying.md) | The image, the proxy, custom domains, upgrades and backups |
 | [Development](docs/development.md) | Building, testing, pull checks, the docs site, and releasing |
-
-## The pieces
-
-The workspace holds the server in `crates/group-host`, the CLI and
-client in `crates/atgrp`, the MCP tools in `crates/group-host-mcp`, the
-SvelteKit console in `web/`, the schemas in `lexicons/`, the container
-and release files in `Dockerfile` and `deploy/`, the dev and test
-harness in `harness/`, and the Starlight site in `docs-site/`. The
-`atproto` and `atproto-client` crates live in
-[their own repository](https://knotless.dev/chadtmiller.com/atproto),
-and the full table is in
-[The pieces](docs/design/README.md#the-pieces).
 
 ## Development
 
@@ -144,11 +162,10 @@ just docs     # check relative links, #anchor slugs, and guide screenshots
 just e2e      # run the console's end-to-end flows in Chromium with Playwright
 ```
 
-See [Development](docs/development.md) for what each check runs, and
+[Development](docs/development.md) says what each check runs. Read
 `AGENTS.md` when working on the repository with a coding agent.
 
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE)
 or [MIT license](LICENSE-MIT), at your option.
-

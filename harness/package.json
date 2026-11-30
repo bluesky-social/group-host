@@ -8,6 +8,7 @@
   },
   "devDependencies": {
     "@playwright/test": "1.58.2",
-    "portless": "0.15.7"
+    "portless": "0.15.7",
+    "roughjs": "4.6.6"
   }
 }

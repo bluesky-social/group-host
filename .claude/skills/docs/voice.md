@@ -162,21 +162,34 @@ how, so the details go to the reference and a design page links them.
 
 ## The README
 
-`README.md` is the front door, in the voice and in this shape:
+`README.md` is the front door, in the voice and in this shape. A reader
+lands there knowing atproto roughly and nothing of this host, so it
+defines each word before leaning on it, and keeps each section short
+with room around it.
 
-1. What the host is, in a paragraph or two: what it does for a group,
-   and what it's made of.
-2. `## Highlights`: one bullet a part, five to seven. Each starts with a
-   bold label (the one place a bold lead-in belongs), says what the part
-   does in two or three sentences, and ends `→ [page](…)` with the
-   design or reference page that owns it.
-3. `## Quickstart`: what you need, then commands runnable as written,
-   from an empty checkout to something to look at, then how to deploy.
-4. `## Docs`: a two-column table of the pages, each with what's in it.
-5. `## The pieces`: the crates and directories in a sentence, linking
-   the table in `docs/design/README.md`, which is their one home.
-6. `## Development`: the recipes for testing and checking, commented.
-7. `## License`.
+1. What a group is on atproto, in a paragraph.
+2. `## What the host is`: the host is a PDS whose accounts are all
+   groups, said in those terms, with its diagram (`host-and-pds.svg`).
+   Then the two things a group needs that a PDS doesn't do, as two
+   short bullets. Never list "PDS" as one of the host's jobs beside
+   the others.
+3. `## How it fits on the network`: its diagram (`network.svg`), then
+   who reaches the host and what running one takes, linking
+   `docs/deploying.md`.
+4. `## What a group can do`: one line a part, six or so, no bold, each
+   ending `→ [page](…)` with the design page that owns it. A detail
+   (a record's NSID, a limit, a header) belongs on that page.
+5. `## What's in this repository`: the server, the console and the
+   command, linking the table in `docs/design/README.md`, which is
+   their one home.
+6. `## Quickstart`: `### Run it locally` (what you need, then commands
+   runnable as written) and `### Deploy it`.
+7. `## Docs`: a two-column table of the pages, each with what's in it.
+8. `## Development`: the recipes for testing and checking, commented.
+9. `## License`.
+
+The diagrams are drawn by `harness/diagrams.mjs` (`just diagrams`) into
+`docs/diagrams`. Change the script and draw them again, never the SVG.
 
 Its facts come from the pages it links, and a change to one of those
 parts updates its bullet.

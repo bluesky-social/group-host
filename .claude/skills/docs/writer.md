@@ -38,9 +38,14 @@ implementation, or say where an idea came from.
 - The voice is `.claude/skills/docs/voice.md`: read it before writing,
   and run its mechanical pass over the page when done.
 - No diagrams.
-- Links: only the paths the context file lists.
-- Length: about [n] lines. Command syntax and flags belong in
-  `../reference/cli.md` and `../reference/api.md`.
+- What atproto defines (spaces, OAuth and DPoP, scopes, service auth,
+  PLC, labels, migration) gets a clause and a link to its atproto.com
+  page, from the context file. Explain only what this host does on top.
+- Links: only the paths and URLs the context file lists.
+- Length: about [n] lines. A design page is the problem, the mechanism
+  and its trade-offs. Every method, parameter, error, lifetime, limit
+  and variable belongs in `../reference/`, and the page names one only
+  where it helps the explanation.
 
 ## Report back
 

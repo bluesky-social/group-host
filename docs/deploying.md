@@ -6,7 +6,7 @@ The steps below set each of these up on one machine with Docker and a reverse pr
 
 ## What runs
 
-A group is an atproto account of its own, with no password and no one person behind it. This host is each group's PDS, the authority for its private spaces, and its OAuth server. Members keep their own accounts on their own PDSes.
+A group is an atproto account of its own, with no one person behind it. The host is a PDS whose accounts are all groups. On top of what a PDS does, it decides who reads and writes each group's spaces, and it's where apps sign in as a group. Members keep their own accounts on their own PDSes.
 
 One image, `group-host:current`, carries three programs. The host, `group-host`, is a Rust server over SQLite. The console is a SvelteKit app where people start and run groups, built into `/app/build`. The command is `atgrp`. The host and the console run as two containers from that image, behind one domain.
 

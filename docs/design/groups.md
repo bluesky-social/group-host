@@ -1,375 +1,172 @@
 # Groups
 
-A group is an atproto account that no one person owns. It has no password
-and nobody signs in as it. But someone still has to start it, change its
-about record and rules, give it a name, and one day end it. On this host the
-roles its members hold decide each of those. What a group shows also
-depends on who asks, so a stranger, a member and an admin each see a
-different amount. The inputs and errors of every method named here are in
-[the API reference](../reference/api.md).
+A group is an atproto account that no one person owns. Yet someone has
+to start it, name it, say who may see what of it, and one day end it,
+and no one can do that by signing in with its password, since it has
+none. So the host keeps everything a group is in records the group
+writes in its own spaces, and its members act through the roles they
+hold there ([membership](membership.md)).
 
-## A group is an account with two spaces
+## What starting a group makes
 
-A group needs a place for what it is and a place for who belongs to it,
-and some of that only members should read. So each group is an account of
-its own, with its own `did:plc` and public repo, and this host as its PDS.
-It also gets two spaces. A space is a private record store. Each member
-writes in their own repo in it, on their own PDS, and the space's
-authority decides who may read and write. The group is the authority of
-both of its spaces, and [spaces](spaces.md) explains them.
+Each group is an account here with its own `did:plc`, a public repo,
+and the host as its PDS. The host makes the group's keys and signs the
+PLC genesis operation with its own rotation key, at first the only one
+on the DID ([DIDs and PLC](https://atproto.com/specs/did)). An account
+counts as a group only while its `members`
+space exists here, and anything else is `GroupNotFound`.
 
-- `meta` (`at:space/<group>/org.atgrp.meta/self`) holds what the
-  group says about itself (`org.atgrp.about`) and its settings
-  (`org.atgrp.config`).
-- `members` (`at:space/<group>/org.atgrp.members/self`) holds
-  roles, memberships, the rules, the labeler, and the index of the
-  group's other spaces.
+A space is a set of records with a policy saying who reads and writes
+it ([spaces](https://atproto.com/guides/spaces)). The group is the
+authority for two, which come and go with it and can't be made again or
+deleted. Neither is in the index of the group's other spaces
+([spaces](spaces.md#a-groups-spaces)).
 
-Everything a group is lives in records the group writes in its own repos
-in those spaces, and the host reads them to answer for it. Something is a
-group here only if it's an account on this host and its `members` space
-exists here. Outside its records, the host keeps the account and its
-keys, its address, the stewards it holds on to while the group is
-switched off, join requests, invites and tokens.
+- `meta` holds `org.atgrp.about` (name, description, website, avatar)
+  and `org.atgrp.config` (the join policy). It grants `member` and
+  `admin` `read`, and anyone (`publicRead`) unless the group starts
+  with `metaPublicRead: false`.
+- `members` holds roles, memberships keyed by DID, rules, the labeler,
+  and the index. It grants `member` `read` and `write`, so a member's
+  own confirmation there syncs, and the host refuses any policy that
+  takes that away or opens it to anyone (`MembersSpaceFixed`).
 
-`createGroup` starts a group, and its caller becomes the founder and first
-admin. A caller signs in with service auth from their own PDS (a
-short-lived token for calling this host as them) or, from the console,
-with its session cookie. Every signed-in method here takes either.
-`GROUP_FOUNDERS` names the people the host starts groups for. When it's
-empty, the host starts them for anyone
-([configuration](../reference/config.md)).
+Starting writes `about` and `config` (`approval` unless another join
+policy is given), the roles `admin` and `member`
+([membership](membership.md#roles-and-what-they-grant)), and the
+labeler ([moderation](moderation.md#labels-beside-what-they-mark)).
+Then the founder and each steward named get a membership with both
+roles, so the group starts with admins. If setup fails after the
+account is made, the host deletes it and tombstones the DID, so the
+handle is free again.
 
-Starting a group makes its `meta` and `members` spaces, each under a
-policy. In `meta` it writes the `about` record (display name and
-description) and the `config` record (join policy). In `members` it
-writes the roles `admin` and `member` with what each may do, and the
-labeler, which takes reports for the six report reasons. It also writes
-a membership with both roles for the founder and for each steward.
-Stewards are the people named at the start to run the group beside the
-founder. The host publishes each space's policy there. Neither space is
-in the index in `members`, which lists only the group's other spaces. If
-anyone may read `meta`, the host writes the declaration in the public
-repo, an empty `org.atgrp.declaration` record at `self`. If setup fails
-partway, the host deletes the account and ends its DID, so the handle is
-free again. Joining and roles are in [membership](membership.md).
+Outside its records, the host keeps what a record can't hold: the
+account and its keys, the address and own-domain setting, join
+requests, invites, tokens, recovery keys and moderation state.
 
-Details:
+## Who may start one
 
-- The join policy is `open`, `approval` or `invite`. It's `approval`
-  when not given.
-- A membership's record key is the member's DID, and it names nobody
-  else.
-- Text is held to its lexicon's length, here and in every method that
-  writes it. Past that, the host refuses it with `InvalidRequest`. A
-  group's display name is 64 graphemes at most, and its description
-  2,000.
-
-## How relays hear of a group
-
-Apps learn of a group the way they learn of any account. A relay reads
-the host's firehose (`com.atproto.sync.subscribeRepos`) and passes its
-events on to them. Starting a group puts out its `#identity` and
-`#account` events and its first commits, the declaration among them. A
-relay that reads a host for the first time connects with no cursor, so
-it takes only the events after it connects. If no relay is reading when
-a group starts, none of them ever sees those events.
-
-So the host asks each relay in `PDS_CRAWLERS` to read its firehose
-(`com.atproto.sync.requestCrawl`) as it starts, before it writes
-anything, and every 20 minutes after. It asks whether or not it wrote
-anything, and asking a relay that's already reading changes nothing. A
-relay stops reading a host it can't reach for a few minutes, as during a
-long upgrade, and reads it again only when asked. The ask at the start
-and the one every 20 minutes bring it back. Once a relay has taken one
-event from the host, it reconnects with a cursor, and the host sends it
-every event it missed, since the host keeps them all.
-
-The host doesn't send a relay that connects with no cursor any events
-from before it connected. An event stream starts such a subscriber at
-its current position, and the host's events are one log that every
-subscriber reads, so it can't put out events for one of them. A group
-whose first events no relay saw reaches the relays with its next event,
-such as a commit or a handle change. An app that reads only the
-relays' commits still lacks the records written before that, and has to
-read the group's repo itself (`com.atproto.sync.getRepo`).
-
-## Its address
-
-A group needs a name before it has a domain of its own. So the host gives
-it a handle of one label under `HANDLE_DOMAIN`, the domain of this host's
-handles. It keeps that handle as the group's address. The address never
-changes. When the group takes a handle on its own domain, the address
-stays reserved for it until the group is deleted.
-
-At its address, the host keeps `/.well-known/` and `/xrpc/` for itself.
-While the address is the group's handle, its `atproto-did` is how anyone
-checks that the handle names the group. A `GET` or `HEAD` of `/` there
-redirects to the group's page in the console, and anything else is a
-plain 404. A request to the host's own name, `PUBLIC_URL`, never goes to
-a group.
-
-`checkAddress` says, without signing in, whether an address is free. A
-free address isn't an account's handle here and isn't kept as a group's
-address. `describeServer` names the domain that follows the label. The
-console's new-group form builds the label from the name as you type it,
-and asks `checkAddress` once you stop typing. When the address is taken,
-it offers the first free one of `<label>-2` to `<label>-19`.
-
-## Roles decide what each person may do
-
-There's no owner to ask, so the group's records answer "may this person
-do that?"
-
-A member's roles are the `roles` list of their membership in `members`. A
-space's policy, `org.atgrp.policy`, gives each role a grant there,
-one entry a role. A role granted `read` reads the space, and one granted
-`write` writes there in its members' own names. A role granted a space
-permission naming collections writes those as the group there. The policy
-may also set `publicRead`, so anyone at all may read the space, signed
-in or not ([spaces](spaces.md#deciding-who-reads-and-writes)).
-
-Each role's record in `members` grants it permissions across the group
-and names the roles it may assign (`canAssign`), `*` for every role. One
-permission answers each of the host's eleven actions, such as `invite`,
-`eject`, `space.create` or `group.configure`. Roles compose by union. A
-person may do anything any of their roles grants, and there's no deny,
-precedence or hierarchy. The same permissions bound an app or MCP client
-a member signs in ([signing in](signing-in.md)).
-
-When a group is made, `admin` holds every action, may write any
-public-repo collection as the group, and may assign every role, those
-made later too. `member` holds nothing. A group changes this by writing
-its role records as the group
-([membership](membership.md#writing-roles-and-memberships)).
-
-The host, as authority, decides every read and write in a group's spaces.
-The group itself always may. Anyone else may if the space's policy lets
-their roles, or if they hold a grant of their own that came with the
-space when it moved here. Nobody reads or writes in the spaces of a group
-that's switched off.
-
-Details:
-
-- When a group is made, anyone may read `meta` unless `createGroup` sets
-  `metaPublicRead: false`. Its policy grants `member` and `admin`
-  `read`. Admins write the `about` and `config` records through their
-  role's `include:org.atgrp.authManageAdmin`. The policy of `members`
-  grants `member` `read` and `write`, so members' own records there
-  sync.
-- The host reads a grant's permissions the way it reads a token's. A
-  permission naming another type, key or authority grants nothing in the
-  space. One naming no collection writes nothing as the group.
-- The host refuses a missing action with `403 Forbidden`, "missing
-  <action>".
+`createGroup` starts a group with the caller as founder and first
+admin. The caller signs in with service auth from their own PDS
+([service auth](https://atproto.com/specs/xrpc)) or with the console's
+session cookie. `GROUP_FOUNDERS` lists who the host starts groups for
+(anyone when empty), and anyone else gets `NotAllowed`. An app named in
+`PROVISIONING_CLIENTS` may also start one for a person signed in to it,
+with `provisionGroup`, and gets an OAuth session on the new group
+narrowed to the founder's roles
+([signing in](signing-in.md#apps-that-start-groups)). An account brought here
+from elsewhere becomes a group too
+([moving](moving.md#bringing-an-account-here-as-a-group)).
 
 ## What each person sees, and finding a group
 
-If you aren't signed in, you learn only what anyone can already learn
-from the group's DID document, which is its DID and handle. `getGroup`
-tells you that and nothing more, even when anyone may read `meta`.
+`getGroup` answers by who's asking. Someone not signed in gets the DID
+and handle, even when `meta` is public. A reader of `meta` gets the
+profile and join policy, and a reader of `members` gets the rules,
+roles, member count and spaces. Spaces are listed `meta`, `members`,
+then the index in its order, then the rest, and one marked `unlisted`
+shows only to a caller who may read it.
 
-`getGroup` gives more to callers allowed more. Everyone signed in gets
-the group's DID, handle, address, and the URIs of its two spaces. A
-caller who may read `meta` also gets the `about` record and the join
-policy. One who may read `members` gets the rules, in order, and the
-group's labels.
-A signed-in caller gets `viewer`. It says whether they're a member, their
-roles and actions, and for a member whether their own repo in `members`
-holds anything yet. A caller who may read `members` gets how many
-members it has (`listMembers` names them, a page at a time), the roles
-and what each may do, and the spaces: those in the index, in its order,
-then the unlisted ones the caller may read. A space's policy shows only
-to callers who may read the space. A holder of `admit` also gets the
-join requests.
-A switched-off group shows only the first part and `deactivated: true`.
-To a signed-in caller it also shows `viewer.steward`, which says whether
-they may switch it back on, since the host reads nothing else of their
-standing.
+The host keeps no list of its groups to browse. A group that wants to
+be found writes an empty `org.atgrp.declaration` at `self` in its
+public repo. The host writes it when `meta` starts public, and writes
+or removes it whenever `meta`'s `publicRead` changes, and refuses a
+write of it while `meta` is private.
 
-A group that wants to be found says so with its declaration. That's an
-empty `org.atgrp.declaration` record at `self` in its public repo. The
-host writes it while the policy of `meta` sets `publicRead` and removes
-it when it doesn't. The host keeps no list of its groups for people to
-browse. How groups are found across the network is still to be decided,
-and the declaration is what such a list would read.
+`getActorGroups` shows you all your own groups. For someone else, it
+shows only the switched-on groups you're in too, so a person's other
+memberships stay private.
 
-`getActorGroups` lists the switched-on groups a person is in that the
-caller is in too. It gives each group's member count, and its display
-name and avatar when the caller may read `meta`. `getActor` describes a
-member of a group here, or someone asking to join one, to a signed-in
-caller.
+## How relays hear of a group
 
-## Changing its about record, rules and pictures
+Apps learn of a group from relays reading the host's firehose, as for
+any account ([sync](https://atproto.com/specs/sync)). Making a group
+puts out `#identity`, `#account` and a first commit there. But a relay
+that stopped reading a host it couldn't reach reads it again only when
+asked. So the host asks each relay in `PDS_CRAWLERS` to crawl
+(`com.atproto.sync.requestCrawl`) as it starts, before it serves, and
+every 20 minutes after, whether or not it wrote anything.
 
-A group's `about` and `config` records (`org.atgrp.about` and
-`org.atgrp.config`, each at `self`) are in `meta`. Its rules
-(`org.atgrp.rule`) and labeler (`org.atgrp.labeler`, at `self`) are in
-`members`. An app changes them by writing them as the group, with a
-token for the group ([signing in](signing-in.md)). It uses
-`com.atproto.space.putRecord`, `createRecord`, `deleteRecord` and
-`applyWrites`. The token's scope must cover the write, and the member
-who approved it must hold permissions that write it when it's made: the
-`authManageBasic` set writes the `about` record and the rules, and
-`authManageAdmin` writes those, the `config` record and the labeler
-([membership](membership.md#roles-and-what-they-grant)). A grant in the
-space's policy may let them write there too. Nothing is written as a
-switched-off group.
+The host never prunes its firehose, so a relay that reconnects with a
+cursor gets everything it missed. One that connects without a cursor
+starts at the present. A group whose first events no relay saw reaches
+relays with its next one, and an app that wants its earlier records
+reads the repo (`com.atproto.sync.getRepo`).
 
-A put replaces the record whole, so anything it leaves out goes. Beyond
-what the lexicon checks, the host keeps an `about` record only if it has
-a display name that's more than spaces, and its `website` must be on
-`http` or `https`. It keeps a `config` record only with a join policy of
-`open`, `approval` or `invite`. The `about`, `config` and labeler records
-stay at `self` and are never deleted.
+## Its address
 
-A picture must be a blob in the group's own repo, because a blob in
-another account's repo wouldn't resolve for the group. So the app
-uploads it as the group (`com.atproto.repo.uploadBlob`, which a token for
-`meta` may do for images) and names the blob it gets back in the `about`
-record. An upload no record takes within a day is swept away, and a blob
-goes when its last reference does.
-
-The host serves images at `/img/{did}/{cid}` to anyone who may see a
-record holding them. For the public repo that's anyone. Otherwise it's
-anyone signed in to the console who may read the space. For `meta` while
-the group is declared, that's anyone signed in. A switched-off group's
-images aren't served, nor is an image the group has taken down in a
-space ([moderation](moderation.md#labels)).
-
-A rule is kept at a TID, so a label citing it keeps its URI however the
-rule changes. When a new rule is written with no key, the host's clock
-gives it one. Rules are shown by their `order`, lowest first, then the
-ones with none, in the order they were written. A label citing a deleted
-rule keeps its URI, which doesn't resolve
-([moderation](moderation.md)).
-
-The declaration follows who may read `meta`. When it's written as the
-group in its public repo, the host keeps it only at `self`, and only
-while anyone may read `meta`. Deleting it is always allowed.
-
-Details:
-
-- A picture is a PNG, JPEG or WebP of at most 2,000,000 bytes. Its
-  record names it with the type and size the host kept at upload. The
-  host refuses a record that says otherwise, or a blob that isn't the
-  group's.
-- A rule's title is 64 characters at most and must be more than spaces.
-  Its text is required and is 2,000 characters at most.
-- The console's settings write the `about` record, picture and join
-  policy with a token `getGroupAuth` gives for `meta`, and the rules
-  with one for `members`. They set visibility by changing `publicRead`
-  in the policy of `meta` through `com.atproto.space.updateSpace`, and
-  members read it either way.
-- An MCP client changes them with the `profile_set`, `rule_set` and
-  `rule_delete` tools, and you can with the `atgrp` commands of the
-  same names. Both make the same writes as their member
-  ([MCP](../reference/mcp.md)).
-
-## More spaces
-
-A group may want more places, such as one only its admins read. A
-member makes, changes and ends them through atproto's own space
-methods, `com.atproto.space.createSpace`, `updateSpace` and
-`deleteSpace`, called as the group. Each further space is kept under a
-policy, and listed in the index in `members` unless its policy sets
-`unlisted`. How the host checks each call, and what it refuses, is in
-[spaces](spaces.md#making-changing-and-ending-a-space).
-
-Two spaces carry the group itself. `meta` and `members` can't be made
-again, and nobody may delete them: they go when the group does.
+A group's first handle is one label under `HANDLE_DOMAIN` (`.test` by
+default), such as `book-club.test`. The host keeps it as the group's
+address, which never changes while the group is here and stays
+reserved after the group takes another handle. `checkAddress` says
+whether a label is free. At its address the host serves
+`/.well-known/` and `/xrpc/`, `/` redirects to the group's page in the
+console, and anything else is a 404.
 
 ## A handle on its own domain
 
-A group may take a handle on a domain it controls. The domain must name
-the group the way any handle names an account, by
-`/.well-known/atproto-did` or through the services in `HANDLE_RESOLVERS`.
-The host asks a domain's own `/.well-known/atproto-did` only over
-`https`, at public addresses, and follows no redirect, so a handle can't
-point it at an address on its own network ([config](../reference/config.md)).
-Under `HANDLE_DOMAIN` a group may take only its own address.
+A group may take a handle on a domain that resolves to its DID. The
+host resolves it through the domain's well-known file or the services
+in `HANDLE_RESOLVERS`, with a client that reaches only public addresses
+and follows no redirect. Under `HANDLE_DOMAIN`, a group may take only
+its own address.
 
-`checkGroupHandle` says whether a handle names the group yet, and changes
-nothing. `updateGroupHandle` checks the same and holds the handle in the
-host's own record. Then it updates the group's DID document with the
-host's rotation key and tells relays. If the directory refuses the
-update, the host puts the group's previous handle back. It fails when
-the domain doesn't name the group, or when the host's key no longer
-controls the DID. Both are for `group.configure`. The group keeps its
-address whatever its handle is, and taking another handle stops serving
-it at its own domain ([its own domain](#its-own-domain)).
-
-In the console, the profile page of a group's settings shows its handle.
-While that's a domain of its own, it also shows whether the domain still
-names the group. "Use your own domain" takes the domain and shows the
-`_atproto` TXT record to add there, `did=` and the group's DID. "Go back"
-gives the group its address back, after asking you to confirm. The
-command is `group handle`, and an MCP client's tool is `group_handle`.
+`updateGroupHandle` works in an order that keeps the old handle if a
+step fails. It checks the domain names the group (`NotPointing`), and
+that the host's key still controls the DID (`NotController`). It holds
+the handle in the database, publishes the PLC operation, puts the old
+handle back if PLC refuses, then emits `#identity`. The host makes a
+group's PLC changes one at a time. The handle goes with the group if it
+moves to another host, and the address stays behind
+([moving](moving.md)).
 
 ## Its own domain
 
-A group with a handle on a domain of its own, such as `riders.org`, may
-want people who visit that domain sent to it, and its address sent there
-too. The handle proves the group controls the domain. It doesn't prove
-the domain's web traffic reaches this host, since its A record may still
-name a site the group is leaving. So the host serves the group at the
-domain only when a steward switches it on, with
-`org.atgrp.internal.putGroupDomain` (for `group.configure`), and
-only if the domain then answers as this host. The host asks
-`https://<domain>/xrpc/com.atproto.server.describeServer`, or
-`DOMAIN_CHECK_AT` with the domain as its `Host`, for its own DID. It asks
-the domain itself only at public addresses, without following redirects.
-If the handle is the group's address, the call fails with `NoOwnDomain`.
-If the domain doesn't answer as this host, it fails with `NotReaching`.
+A handle proves the group controls the domain, but not that the
+domain's web traffic reaches this host. So serving the group there is
+a separate switch, `putGroupDomain`. It checks the domain answers
+`describeServer` with this host's DID (`NotReaching` otherwise), at
+`https://<domain>` or at `DOMAIN_CHECK_AT`. Once it's on, the address
+and `www.<domain>` redirect (301) there, except for the host's own
+paths. Any handle change switches it off, and so does
+`deleteGroupDomain`.
 
-Once it's on, the domain keeps `/.well-known/` and `/xrpc/` for the host,
-as the address does. A request to the address, or to `www.` under the
-domain, redirects (301) to the same path and query at the domain, except
-for the host's own paths at the address. At the domain, a `GET` or
-`HEAD` of `/` redirects to the group's page in the console, and anything
-else is a plain 404. The group's view names the domain as `domain`.
-`org.atgrp.internal.deleteGroupDomain` switches it off again. So
-does the group taking another handle, since the host never checked that
-handle's domain.
-
-In the console, the Domain card on a group's settings page, beside its
-handle, says whether the group is served at its domain. It switches that
-on, telling you which DNS records to add first, and off again.
-`atgrp group domain <group>` switches it on and `--undo` off. An
-MCP client does the same with `group_domain`.
-
-The host's proxy gets each domain's certificate the first time it's
-asked for. Before it does, it asks the host at `/tls/ask`, which says
-yes only for a group's own domain, or `www.` under it, while the group
-is on ([deploying](../deploying.md#groups-own-domains)).
+A proxy in front of the host asks `/tls/ask` before getting a
+certificate. It answers yes for a switched-on group's own-domain handle
+and `www.` under it, even before serving there is on, so the reach
+check can succeed ([deploying](../deploying.md)).
 
 ## Switching off, on and deleting
 
-`deactivateGroup` (for `group.configure`) switches a group off and tells
-relays. While it's off, its repos refuse reads, its spaces grant nothing
-to anyone (the group included), and its images aren't served.
+To stop a group for a while without losing anything, a holder of
+`group.configure` calls `deactivateGroup`, and the host records who
+held it then as stewards. While it's off, its repo refuses reads, its
+spaces grant nothing to anyone, and its images aren't served. Only a
+kept steward may switch it back on with `activateGroup`.
 
-A switched-off group's roles can't decide who may switch it back on. So
-the host keeps who held `group.configure` when it was switched off, and
-`activateGroup` is for one of those stewards.
+`deleteGroup` is for a holder of `group.configure`, or a kept steward
+while the group is off. The host tells each space's sync services
+it's gone, tombstones the DID, then deletes everything it kept for the
+group in one transaction, and emits `#account` with `status: deleted`.
+If PLC refuses, the delete fails and the group stays, so you can try
+again.
 
-In the console, the profile page of a group's settings switches it off
-or deletes it, and asks you to confirm each. When the group is off, its
-page says so and offers its stewards to switch it back on or delete it.
-The commands are `group deactivate` (`--undo` switches it back on) and
-`group delete`. An MCP client can switch the group off, but it can never
-delete it.
+The host tombstones only when its key is the only rotation key, and
+leaves a DID with a steward's recovery key for them
+([recovery](recovery.md#moving-and-deleting)). What members wrote stays
+on their own PDSes, and MCP clients may switch a group off but never
+delete it ([MCP](mcp.md)).
 
-`deleteGroup` is for a holder of `group.configure`, or for a kept steward
-while the group is off. It tells the syncers of each space and ends the
-DID. Then it deletes the account, repos, spaces, address, invites, join
-requests, tokens, moderation state and blobs together, and tells relays.
-What members wrote in its spaces stays theirs, at their PDSes.
+## Changing its about record, rules and pictures
 
-The host ends the DID with a tombstone only when its own key is the only
-rotation key on it. If a steward holds a recovery key there, the host
-leaves the DID for its holder to bring the group back elsewhere, and
-`deleteGroup` answers `tombstoned: false` ([recovery](recovery.md),
-[moving](moving.md)). If the directory can't be reached or refuses the
-tombstone, `deleteGroup` fails and the group stays as it was, so you can
-delete it again.
+`about`, `config` and the labeler live only at `self` and are never
+deleted. A write to them, or to a rule, is a write as the group, by a
+token whose member holds the permissions for it at that moment
+([signing in](signing-in.md#checking-each-write)). An avatar is a PNG,
+JPEG or WebP blob the group uploaded, and an upload no record takes
+within a day is swept. The API reference lists the methods and checks.
+
+Details:
+
+- A display name is at most 64 graphemes, a description at most 2,000.
+- An avatar is at most 2,000,000 bytes.
