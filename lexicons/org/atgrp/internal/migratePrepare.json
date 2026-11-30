@@ -42,7 +42,13 @@
             }
           }
         }
-      }
+      },
+      "errors": [
+        {
+          "name": "NotController",
+          "description": "The PLC directory's last operation for the group no longer lists this host's rotation key."
+        }
+      ]
     }
   }
 }

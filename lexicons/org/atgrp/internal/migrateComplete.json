@@ -32,7 +32,17 @@
             }
           }
         }
-      }
+      },
+      "errors": [
+        {
+          "name": "NotController",
+          "description": "The group's DID is ended, or the PLC directory's last operation for it no longer lists this host's rotation key."
+        },
+        {
+          "name": "InvalidOperation",
+          "description": "The PLC directory refused the operation, as when another was made first: ask again."
+        }
+      ]
     }
   }
 }

@@ -30,7 +30,17 @@
             }
           }
         }
-      }
+      },
+      "errors": [
+        {
+          "name": "NotYet",
+          "description": "The group's DID document doesn't yet name this host and the signing key made here: ask again once the directory catches up."
+        },
+        {
+          "name": "SourceUnreadable",
+          "description": "The group's DID document couldn't be read."
+        }
+      ]
     }
   }
 }

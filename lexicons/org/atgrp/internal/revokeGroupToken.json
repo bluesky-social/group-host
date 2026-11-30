@@ -31,7 +31,13 @@
           "type": "object",
           "properties": {}
         }
-      }
+      },
+      "errors": [
+        {
+          "name": "NotFound",
+          "description": "The group has no grant by that tokenId."
+        }
+      ]
     }
   }
 }

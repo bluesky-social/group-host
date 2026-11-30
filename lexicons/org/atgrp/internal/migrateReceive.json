@@ -56,7 +56,29 @@
             }
           }
         }
-      }
+      },
+      "errors": [
+        {
+          "name": "NotAllowed",
+          "description": "This host doesn't start groups for the caller."
+        },
+        {
+          "name": "AlreadyHere",
+          "description": "The group is on this host already."
+        },
+        {
+          "name": "BadServiceJwt",
+          "description": "serviceJwt isn't one the group signed, by its current key, for this host's migrateReceive."
+        },
+        {
+          "name": "HandleNotAvailable",
+          "description": "The group's address or handle is taken on this host."
+        },
+        {
+          "name": "SourceUnreadable",
+          "description": "The group's DID document, or the host it's leaving, couldn't be read, or answered with a failure or more than this host reads."
+        }
+      ]
     }
   }
 }
