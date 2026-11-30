@@ -1,7 +1,8 @@
 # Docs
 
-The group host is the PDS, space authority and OAuth server for groups
-on atproto. It implements the Atmosphere Groups spec
+The group host is a PDS whose accounts are all groups on atproto. On
+top of what a PDS does, it decides who reads and writes each group's
+spaces, and it's where apps sign in as a group. It implements the Atmosphere Groups spec
 (https://tangled.org/atmospheregroups.org/spec).
 
 - [Guides](guides/README.md) show how to do each thing in the console,

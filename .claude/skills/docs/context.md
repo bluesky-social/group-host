@@ -6,9 +6,13 @@ protocol instead of the page.
 
 ## The group host in three lines
 
-- A group is an atproto account of its own, with no password and no one
-  person behind it. This host is its PDS, the authority for its private
-  spaces, and its OAuth server.
+- A group is an atproto account of its own, with no one person behind
+  it. The host is a PDS whose accounts are all groups: no person signs
+  up there. On top of what a PDS does, it's the authority for each
+  group's spaces (who reads and writes them), and the OAuth server where
+  apps sign in as a group. Say "the host", and say "a PDS" only for
+  what any PDS does. Never list "PDS" beside the host's other jobs as
+  if it were one more of them.
 - Members keep their own accounts on their own PDSes, anywhere. What a
   member may do in a group is what their roles there grant, and an app or
   MCP client a member signs in gets what those roles allow and nothing more.
@@ -22,8 +26,9 @@ Someone who knows atproto roughly: accounts keep records in repos on a
 server called a PDS, and are named by DIDs and handles. They are running
 a group host, building an app that talks to one, or changing this one.
 They do not know the permissioned-data spaces in detail. Explain a term
-the first time it matters, in a clause, and link to https://atproto.com
-for more.
+the first time it matters, in a clause, and link the atproto.com page
+that covers it rather than restating it. A design page explains what
+this host does on top of atproto, never atproto itself.
 
 ## Glossary
 
