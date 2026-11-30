@@ -1000,6 +1000,26 @@ test('moving an account here to become a group', async () => {
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
 });
 
+test('choosing to see it dark, and as her system has it again', async () => {
+  await page.goto(url('/'));
+  const html = page.locator('html');
+  await expect(html).not.toHaveAttribute('data-theme');
+  // From her menu: at once, and from the page's first byte after.
+  await page.getByRole('banner').getByText('@alice.test', { exact: true }).click();
+  const appearance = page.getByRole('radiogroup', { name: 'Appearance' });
+  await appearance.getByText('Dark', { exact: true }).click();
+  await expect(html).toHaveAttribute('data-theme', 'dark');
+  const drawn = await page.reload();
+  expect(await drawn.text()).toContain('data-theme="dark"');
+  await expect(html).toHaveAttribute('data-theme', 'dark');
+  await page.getByRole('banner').getByText('@alice.test', { exact: true }).click();
+  await expect(appearance.getByRole('radio', { name: 'Dark' })).toBeChecked();
+  await appearance.getByText('System', { exact: true }).click();
+  await expect(html).not.toHaveAttribute('data-theme');
+  await page.reload();
+  await expect(html).not.toHaveAttribute('data-theme');
+});
+
 test('signing out', async () => {
   await page.goto(url('/'));
   // From her menu, under her handle: what is hers, and signing out last.

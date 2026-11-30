@@ -1,5 +1,6 @@
 <script lang="ts">
   import { m } from '#lib/paraglide/messages.js';
+  import Title from '#lib/atoms/Title.svelte';
   import Section from '#lib/molecules/Section.svelte';
   import AppPasswords from '#lib/organisms/AppPasswords.svelte';
   import GroupActivity from '#lib/organisms/GroupActivity.svelte';
@@ -8,10 +9,7 @@
   const g = $derived(data.group);
 </script>
 
-<svelte:head
-  ><title>{m.route_group_settings_apps_head({ group: g.displayName ?? g.handle })}</title
-  ></svelte:head
->
+<Title text={m.route_group_settings_apps_head({ group: g.displayName ?? g.handle })} />
 
 {#if form?.failed}<p class="danger">{form.failed}</p>{/if}
 {#if data.tokens}

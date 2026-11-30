@@ -84,6 +84,110 @@ pub struct Config {
     /// Whether it limits how much one caller asks, `RATE_LIMITS`: `on`,
     /// unless `off` (`limits`).
     pub rate_limits: bool,
+    /// How it shows itself to people: its name, logo and pages.
+    pub brand: Brand,
+}
+
+/// How the host shows itself on its pages, as its operator names it: none
+/// of it set, the console's own name, and no logo or links.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Brand {
+    /// Its name, `SERVICE_NAME`, at most [`NAME_AT_MOST`] characters.
+    pub name: Option<String>,
+    /// Its logo, `LOGO_URL`, which it serves at `/img/host`.
+    pub logo: Option<String>,
+    /// Its operator's home page, `HOME_URL`.
+    pub home: Option<String>,
+    /// Its privacy policy, `PRIVACY_POLICY_URL`.
+    pub privacy_policy: Option<String>,
+    /// Its terms of service, `TERMS_OF_SERVICE_URL`.
+    pub terms_of_service: Option<String>,
+    /// Where people get help, `SUPPORT_URL`.
+    pub support: Option<String>,
+    /// Where its operator is written to, `CONTACT_EMAIL`.
+    pub contact_email: Option<String>,
+    /// The picture behind the card an app's request is approved on, in a
+    /// light colour scheme, `BACKGROUND_LIGHT_URL`, served at
+    /// `/img/background-light`.
+    pub background_light: Option<String>,
+    /// And in a dark one, `BACKGROUND_DARK_URL`, at `/img/background-dark`.
+    pub background_dark: Option<String>,
+    /// The colour of what acts on its pages, `PRIMARY_COLOR`, as `#rrggbb`
+    /// or `#rgb`, lower case.
+    pub primary_color: Option<String>,
+    /// The same in a dark colour scheme, `PRIMARY_COLOR_DARK`: unset, the
+    /// console lifts `primary_color` lighter.
+    pub primary_color_dark: Option<String>,
+    /// Which of the console's palettes its pages are in, `PALETTE`, one of
+    /// [`PALETTES`] but the first, `paper`, which is none.
+    pub palette: Option<String>,
+}
+
+/// The most characters a host's name may be, as a page's header has room for.
+pub const NAME_AT_MOST: usize = 40;
+
+/// The console's palettes, its own first.
+pub const PALETTES: [&str; 5] = ["paper", "slate", "neutral", "sage", "mauve"];
+
+impl Brand {
+    /// The brand `var` names, each variable left empty as unset.
+    fn from(var: &impl Fn(&str) -> Option<String>) -> Result<Brand> {
+        let set = |name: &str| {
+            var(name)
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+        let page = |name: &str| -> Result<Option<String>> {
+            let Some(url) = set(name) else {
+                return Ok(None);
+            };
+            match reqwest::Url::parse(&url) {
+                Ok(u) if ["https", "http"].contains(&u.scheme()) => Ok(Some(url)),
+                _ => bail!("{name} is no http or https URL: {url}"),
+            }
+        };
+        let name = set("SERVICE_NAME");
+        if let Some(n) = name.as_ref().filter(|n| n.chars().count() > NAME_AT_MOST) {
+            bail!("SERVICE_NAME is at most {NAME_AT_MOST} characters: {n}");
+        }
+        let contact_email = set("CONTACT_EMAIL");
+        if let Some(e) = contact_email.as_ref().filter(|e| !e.contains('@')) {
+            bail!("CONTACT_EMAIL is no email address: {e}");
+        }
+        // Only a colour as #rgb or #rrggbb: one the console writes into its
+        // styles as it is.
+        let colour = |name: &str| -> Result<Option<String>> {
+            let Some(c) = set(name) else {
+                return Ok(None);
+            };
+            let hex =
+                |h: &&str| [3, 6].contains(&h.len()) && h.chars().all(|d| d.is_ascii_hexdigit());
+            match c.strip_prefix('#').filter(hex) {
+                Some(_) => Ok(Some(c.to_ascii_lowercase())),
+                None => bail!("{name} is a colour as #rgb or #rrggbb, not {c}"),
+            }
+        };
+        let palette = match set("PALETTE") {
+            Some(p) if !PALETTES.contains(&p.as_str()) => {
+                bail!("PALETTE is one of {}, not {p}", PALETTES.join(", "))
+            }
+            p => p.filter(|p| p != PALETTES[0]),
+        };
+        Ok(Brand {
+            name,
+            logo: page("LOGO_URL")?,
+            home: page("HOME_URL")?,
+            privacy_policy: page("PRIVACY_POLICY_URL")?,
+            terms_of_service: page("TERMS_OF_SERVICE_URL")?,
+            support: page("SUPPORT_URL")?,
+            contact_email,
+            background_light: page("BACKGROUND_LIGHT_URL")?,
+            background_dark: page("BACKGROUND_DARK_URL")?,
+            primary_color: colour("PRIMARY_COLOR")?,
+            primary_color_dark: colour("PRIMARY_COLOR_DARK")?,
+            palette,
+        })
+    }
 }
 
 /// The service that finds anyone on the network by what is typed.
@@ -203,6 +307,7 @@ impl Config {
             Some("off") => false,
             Some(other) => bail!("RATE_LIMITS is on or off, not {other}"),
         };
+        let brand = Brand::from(&var)?;
         Ok(Config {
             port,
             public_url,
@@ -225,6 +330,7 @@ impl Config {
             logs_keep,
             domain_check_at,
             rate_limits,
+            brand,
         })
     }
 

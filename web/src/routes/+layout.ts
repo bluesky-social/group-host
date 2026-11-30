@@ -9,7 +9,9 @@ import { xrpc } from '#lib/data.ts';
  * them, the invites waiting for them, which every page's header marks:
  * none, from a host that fails to say. And where someone with no account
  * makes one, as the host says, Bluesky's when it does not; and the other
- * accounts this browser is signed in to, to switch to.
+ * accounts this browser is signed in to, to switch to. Beside it, how
+ * the host shows itself and the reader's choice of light or dark, as the
+ * server read them (`+layout.server.ts`).
  */
 export const load: LayoutLoad = async (event) => {
   const answer = await xrpc<typeof getViewer.main>(event, 'org.atgrp.internal.getViewer', {}).catch(
@@ -27,6 +29,8 @@ export const load: LayoutLoad = async (event) => {
     viewer,
     invitations: invited?.invites ?? [],
     accounts: viewer ? (answer?.accounts ?? []) : [],
-    signUpAt: answer?.signUpAt ?? 'https://bsky.social'
+    signUpAt: answer?.signUpAt ?? 'https://bsky.social',
+    brand: event.data.brand,
+    appearance: event.data.appearance
   };
 };

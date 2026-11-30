@@ -100,8 +100,9 @@ img {
   -webkit-backdrop-filter: saturate(1.4) blur(10px);
   border-bottom: var(--border);
 }
-/* One line at every width: the brand keeps its words, and the menu of
-   whoever is signed in gives way, its handle cut short with an ellipsis. */
+/* One line at every width: the brand, the host's logo and name, and the
+   menu of whoever is signed in each give way, cut short with an ellipsis,
+   the longer the more. */
 .top .wrap {
   display: flex;
   align-items: center;
@@ -109,12 +110,27 @@ img {
   min-height: var(--header);
 }
 .brand {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   white-space: nowrap;
   font: var(--weight-bold) var(--text-xl) var(--font-round);
   letter-spacing: var(--tracking-tight);
   color: var(--fg);
   text-decoration: none;
+}
+.brand span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.brand img {
+  flex: none;
+  height: var(--logo);
+  width: auto;
+  max-width: calc(4 * var(--logo));
+  border-radius: var(--radius-xs);
 }
 .brand:hover {
   color: var(--fg);
@@ -263,6 +279,40 @@ img {
 .menu form {
   display: block;
 }
+/* Light, dark, or as the system has it: three choices side by side in the
+   menu, the one chosen washed in the colour that acts. */
+.appearance {
+  display: flex;
+  gap: var(--space-1);
+  padding: 0 var(--space-3) var(--space-1);
+}
+.appearance label {
+  flex: 1;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: var(--control-sm);
+  border: var(--border);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+.appearance label:hover {
+  background: var(--soft);
+}
+.appearance input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+.appearance label:has(:checked) {
+  background: var(--primary-soft);
+  border-color: var(--primary);
+}
+.appearance label:has(:focus-visible) {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
 main.wrap {
   flex: 1;
   padding-top: var(--space-8);
@@ -271,11 +321,72 @@ main.wrap {
   flex-direction: column;
   gap: var(--space-10);
 }
+/* Who runs the host, and the links to its operator's pages across from it. */
 .foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2) var(--space-4);
   color: var(--faint);
   font: var(--text-xs) var(--font-mono);
   padding-top: var(--space-5);
   padding-bottom: var(--space-8);
+  border-top: var(--border);
+}
+/* The links to the operator's pages, across from what is beside them. */
+.site-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  margin-left: auto;
+  font: var(--text-xs) var(--font-mono);
+}
+.site-links a {
+  color: var(--faint);
+  text-decoration-color: var(--line-strong);
+}
+
+/* A page on its own, as an app's request is: no header or footer, one
+   card on the host's background, opaque over any picture. The card's top
+   says whose host it is and who is signed in; its foot, set apart, holds
+   what is there for the curious. */
+.alone {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: var(--space-16) var(--space-4) var(--space-8);
+  background: var(--backdrop-light, none) center / cover fixed var(--bg);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .alone {
+    background-image: var(--backdrop-dark, none);
+  }
+}
+[data-theme='dark'] .alone {
+  background-image: var(--backdrop-dark, none);
+}
+.alone-card {
+  width: 100%;
+  max-width: var(--measure);
+}
+.alone-top {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding-bottom: var(--space-4);
+  border-bottom: var(--border);
+}
+.alone-top .brand {
+  font-size: var(--text-base);
+  color: var(--mute);
+}
+.alone-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  padding-top: var(--space-4);
   border-top: var(--border);
 }
 
@@ -795,8 +906,14 @@ ol > li::marker {
 }
 /* None to show: its initial, on a hue its name gives it. */
 span.av {
-  background: oklch(var(--initial-wash) var(--hue));
-  color: oklch(var(--initial-ink) var(--hue));
+  background: light-dark(
+    oklch(var(--initial-wash) var(--hue)),
+    oklch(var(--initial-wash-dark) var(--hue))
+  );
+  color: light-dark(
+    oklch(var(--initial-ink) var(--hue)),
+    oklch(var(--initial-ink-dark) var(--hue))
+  );
 }
 span.av::before {
   content: attr(data-initial);

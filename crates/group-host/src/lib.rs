@@ -14,6 +14,7 @@ pub mod authority;
 pub mod authority_api;
 pub mod authorization;
 pub mod blobs;
+pub mod brand;
 pub mod config;
 pub mod console_login;
 pub mod firehose;
@@ -109,6 +110,8 @@ pub struct Host {
     pub(crate) lexicons: permission_sets::Read,
     /// Apps' logos, as read.
     pub(crate) logos: apps::Logos,
+    /// Its own pictures, its logo and backgrounds, as read.
+    pub(crate) host_images: apps::Logos,
     /// The lines it logged, kept for its operators.
     pub logs: Arc<logs::Logs>,
     /// How it is used, counted for its operators.
@@ -156,6 +159,7 @@ impl Host {
             handles: Default::default(),
             lexicons: Default::default(),
             logos: Default::default(),
+            host_images: Default::default(),
             logs: Arc::new(logs),
             stats,
             limits,
@@ -383,6 +387,7 @@ pub(crate) fn routes(host: Arc<Host>) -> Router {
             "/xrpc/org.atgrp.internal.getViewer",
             get(actors::get_viewer),
         )
+        .route("/xrpc/org.atgrp.internal.getBrand", get(brand::get_brand))
         .route("/xrpc/org.atgrp.internal.getActor", get(actors::get_actor))
         .route(
             "/xrpc/org.atgrp.internal.getActorGroups",
@@ -480,6 +485,9 @@ pub(crate) fn routes(host: Arc<Host>) -> Router {
             get(console_login::client_metadata),
         )
         .route("/img/app", get(apps::logo))
+        .route("/img/host", get(brand::logo))
+        .route("/img/background-light", get(brand::background_light))
+        .route("/img/background-dark", get(brand::background_dark))
         .route("/img/{did}/{cid}", get(blobs::image))
         .route("/console/login", get(console_login::login))
         .route("/console/move/login", get(account_move::login))

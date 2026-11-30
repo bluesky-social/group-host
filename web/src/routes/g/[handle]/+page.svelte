@@ -1,5 +1,6 @@
 <script lang="ts">
   import { m } from '#lib/paraglide/messages.js';
+  import Title from '#lib/atoms/Title.svelte';
   import ConnectAiApp from '#lib/organisms/ConnectAiApp.svelte';
   import ConnectedApps from '#lib/organisms/ConnectedApps.svelte';
   import GroupCard from '#lib/organisms/GroupCard.svelte';
@@ -38,7 +39,7 @@
   };
 </script>
 
-<svelte:head><title>{m.route_group_head({ group: name })}</title></svelte:head>
+<Title text={name} />
 
 {#if !data.viewer}
   <Welcome title={g.handle} handle>{m.route_group_welcome_body()}</Welcome>

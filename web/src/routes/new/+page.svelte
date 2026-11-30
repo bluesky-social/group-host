@@ -1,13 +1,14 @@
 <script lang="ts">
   import { ParaglideMessage } from '@inlang/paraglide-js-svelte';
   import { m } from '#lib/paraglide/messages.js';
+  import Title from '#lib/atoms/Title.svelte';
   import NewGroupForm from '#lib/organisms/NewGroupForm.svelte';
   import SignIn from '#lib/molecules/SignIn.svelte';
   import Page from '#lib/templates/Page.svelte';
   let { data, form } = $props();
 </script>
 
-<svelte:head><title>{m.route_new_head()}</title></svelte:head>
+<Title text={m.route_new_title()} />
 
 <Page title={m.route_new_title()}>
   {#if !data.actor}

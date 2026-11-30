@@ -1,5 +1,6 @@
 <script lang="ts">
   import { m } from '#lib/paraglide/messages.js';
+  import Title from '#lib/atoms/Title.svelte';
   import Empty from '#lib/molecules/Empty.svelte';
   import Section from '#lib/molecules/Section.svelte';
   import Tabs from '#lib/molecules/Tabs.svelte';
@@ -30,9 +31,7 @@
   const finds = $derived(!!data.subjects && can.label(g.did));
 </script>
 
-<svelte:head
-  ><title>{m.route_group_moderation_head({ group: g.displayName ?? g.handle })}</title></svelte:head
->
+<Title text={m.route_group_moderation_head({ group: g.displayName ?? g.handle })} />
 
 <Page
   title={m.route_group_moderation_title()}

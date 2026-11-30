@@ -79,6 +79,7 @@ pub const FILES: &[&str] = &[
     lexicon!("org/atgrp/internal/getActorGroups"),
     lexicon!("org/atgrp/internal/getActorInvites"),
     lexicon!("org/atgrp/internal/getAuthorization"),
+    lexicon!("org/atgrp/internal/getBrand"),
     lexicon!("org/atgrp/internal/getGroup"),
     lexicon!("org/atgrp/internal/getGroupAuth"),
     lexicon!("org/atgrp/internal/getJoinRequest"),

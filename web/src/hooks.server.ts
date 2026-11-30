@@ -2,23 +2,35 @@ import type { Handle, HandleFetch } from '@sveltejs/kit/hooks';
 import { GROUP_HOST } from '$app/env/private';
 import { getTextDirection } from '#lib/paraglide/runtime.js';
 import { paraglideMiddleware } from '#lib/paraglide/server.js';
+import { appearanceOf, COOKIE } from '#lib/appearance.ts';
 
 /**
  * A page of the console's own, in the reader's language: Paraglide picks
  * it (`project.inlang`, and the strategy in `vite.config.ts`) for every
  * message said while drawing it, and the document says which, and which
- * way it reads.
+ * way it reads. It's light or dark as the reader chose, if they did, and
+ * in the host's palette, from its first byte, so it never flashes the
+ * other. The root layout's server load reads the palette
+ * (`+layout.server.ts`), and the page is drawn only after it.
  */
-const localized: Handle = ({ event, resolve }) =>
-  paraglideMiddleware(event.request, ({ request, locale }) =>
+const localized: Handle = ({ event, resolve }) => {
+  const appearance = appearanceOf(event.cookies.get(COOKIE));
+  const theme = appearance === 'system' ? '' : `data-theme="${appearance}"`;
+  const palette = () => (event.locals.palette ? `data-palette="${event.locals.palette}"` : '');
+  return paraglideMiddleware(event.request, ({ request, locale }) =>
     resolve(
       { ...event, request },
       {
         transformPageChunk: ({ html }) =>
-          html.replace('%lang%', locale).replace('%dir%', getTextDirection(locale))
+          html
+            .replace('%lang%', locale)
+            .replace('%dir%', getTextDirection(locale))
+            .replace('%theme%', theme)
+            .replace('%palette%', palette())
       }
     )
   );
+};
 
 /**
  * What is the group host's, asked of this site, is asked of the host,

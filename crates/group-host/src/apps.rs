@@ -29,7 +29,7 @@ const KEEP_FOR: i64 = 10 * 60_000;
 /// How many apps' logos are kept at once.
 const KEEP_AT_MOST: usize = 100;
 /// The most bytes a logo may be.
-const LOGO_AT_MOST: usize = 256 * 1024;
+pub(crate) const LOGO_AT_MOST: usize = 256 * 1024;
 
 /// An app's logo: its type, as its bytes say, and its bytes.
 #[derive(Debug, Clone, PartialEq)]
@@ -130,21 +130,21 @@ impl Host {
     /// whose metadata names no logo a page may show, or whose logo is no
     /// image.
     pub async fn logo(&self, id: &str, now: i64) -> Option<Logo> {
-        if let Some(kept) = self.logos.get(id, now) {
-            return kept;
-        }
-        let logo = self.read_logo(id, now).await;
-        tracing::info!(client = id, found = logo.is_some(), "read a logo");
-        self.logos.keep(id, now, logo.clone());
-        logo
+        kept(&self.logos, id, now, self.read_logo(id, now)).await
     }
 
     async fn read_logo(&self, id: &str, now: i64) -> Option<Logo> {
         let view = self.client_view(id, now).await?;
-        let asked = self.guarded.get(view["logo"].as_str()?).ok()?;
+        self.read_image(view["logo"].as_str()?, LOGO_AT_MOST).await
+    }
+
+    /// The image at `url`, read as a logo is: from a public address, at
+    /// most `at_most` bytes, and only an image by its first bytes.
+    pub(crate) async fn read_image(&self, url: &str, at_most: usize) -> Option<Logo> {
+        let asked = self.guarded.get(url).ok()?;
         let res = asked.send().await.ok()?;
         let res = res.error_for_status().ok()?;
-        let bytes = capped(res, LOGO_AT_MOST).await?;
+        let bytes = capped(res, at_most).await?;
         let kind = image_kind(&bytes)?;
         Some(Logo {
             kind,
@@ -153,13 +153,25 @@ impl Host {
     }
 }
 
-/// The logo of the app `?id=` names, for a page to draw: nothing for one
-/// the host does not serve.
-pub async fn logo(State(host): State<Arc<Host>>, Query(p): Query<Params>) -> Response {
-    let id = p.get("id").map(String::as_str).unwrap_or_default();
-    let Some(logo) = host.logo(id, now_millis()).await else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
+/// The logo `logos` keeps under `key`, or else the one `read` reads, kept
+/// for next time either way.
+pub(crate) async fn kept(
+    logos: &Logos,
+    key: &str,
+    now: i64,
+    read: impl Future<Output = Option<Logo>>,
+) -> Option<Logo> {
+    if let Some(kept) = logos.get(key, now) {
+        return kept;
+    }
+    let logo = read.await;
+    tracing::info!(of = key, found = logo.is_some(), "read a logo");
+    logos.keep(key, now, logo.clone());
+    logo
+}
+
+/// A logo as a page is to draw it: as an image, and nothing more.
+pub(crate) fn served(logo: Logo) -> Response {
     let headers = [
         (header::CONTENT_TYPE, logo.kind),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
@@ -170,4 +182,14 @@ pub async fn logo(State(host): State<Arc<Host>>, Query(p): Query<Params>) -> Res
         (header::CACHE_CONTROL, "private, max-age=600"),
     ];
     (headers, logo.bytes).into_response()
+}
+
+/// The logo of the app `?id=` names, for a page to draw: nothing for one
+/// the host does not serve.
+pub async fn logo(State(host): State<Arc<Host>>, Query(p): Query<Params>) -> Response {
+    let id = p.get("id").map(String::as_str).unwrap_or_default();
+    match host.logo(id, now_millis()).await {
+        Some(logo) => served(logo),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }

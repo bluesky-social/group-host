@@ -43,6 +43,20 @@ services:
       HOST_ADMINS: ${GROUP_HOST_ADMINS:-}
       LOGS_KEEP: ${GROUP_HOST_LOGS_KEEP:-500000}
       RATE_LIMITS: ${GROUP_HOST_RATE_LIMITS:-on}
+      # How the host shows itself; empty, the console's own name and no
+      # logo or links.
+      SERVICE_NAME: ${GROUP_HOST_SERVICE_NAME:-}
+      LOGO_URL: ${GROUP_HOST_LOGO_URL:-}
+      HOME_URL: ${GROUP_HOST_HOME_URL:-}
+      PRIVACY_POLICY_URL: ${GROUP_HOST_PRIVACY_POLICY_URL:-}
+      TERMS_OF_SERVICE_URL: ${GROUP_HOST_TERMS_OF_SERVICE_URL:-}
+      SUPPORT_URL: ${GROUP_HOST_SUPPORT_URL:-}
+      CONTACT_EMAIL: ${GROUP_HOST_CONTACT_EMAIL:-}
+      BACKGROUND_LIGHT_URL: ${GROUP_HOST_BACKGROUND_LIGHT_URL:-}
+      BACKGROUND_DARK_URL: ${GROUP_HOST_BACKGROUND_DARK_URL:-}
+      PRIMARY_COLOR: ${GROUP_HOST_PRIMARY_COLOR:-}
+      PRIMARY_COLOR_DARK: ${GROUP_HOST_PRIMARY_COLOR_DARK:-}
+      PALETTE: ${GROUP_HOST_PALETTE:-}
     volumes:
       # The database, blobs and keys: back it up (docs/deploying.md).
       # Owned by uid 1000, the node user the image runs as.

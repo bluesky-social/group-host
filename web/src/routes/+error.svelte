@@ -1,5 +1,6 @@
 <script lang="ts">
   import { m } from '#lib/paraglide/messages.js';
+  import Title from '#lib/atoms/Title.svelte';
   import Empty from '#lib/molecules/Empty.svelte';
   import Page from '#lib/templates/Page.svelte';
   import { page } from '$app/state';
@@ -12,7 +13,7 @@
   const title = $derived((titles[page.status] ?? m.route_error_other)());
 </script>
 
-<svelte:head><title>{m.route_error_head({ title })}</title></svelte:head>
+<Title text={title} />
 
 <Page title={page.status === 404 ? m.route_error_not_found() : m.route_error_wrong()}>
   <Empty {title}>

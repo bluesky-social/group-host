@@ -117,14 +117,21 @@ pub async fn check_address(State(host): State<Arc<Host>>, Query(p): Query<Params
     Ok(Json(json!({ "address": address, "available": available })))
 }
 
-/// The host as a PDS describes itself: its DID, and the domain whose names
-/// it gives its groups. Nobody signs up here: a group is made for someone.
+/// The host as a PDS describes itself: its DID, the domain whose names it
+/// gives its groups, and its operator's policies and address, as far as
+/// set. Nobody signs up here: a group is made for someone.
 pub async fn describe_server(State(host): State<Arc<Host>>) -> Json<Value> {
+    let b = &host.config.brand;
     Json(json!({
         "did": host.config.service_did,
         "availableUserDomains": [host.config.handle_domain],
         "inviteCodeRequired": true,
         "blobUploadLimit": host.config.blob_upload_limit,
+        "links": crate::brand::set([
+            ("privacyPolicy", &b.privacy_policy),
+            ("termsOfService", &b.terms_of_service),
+        ]),
+        "contact": crate::brand::set([("email", &b.contact_email)]),
     }))
 }
 

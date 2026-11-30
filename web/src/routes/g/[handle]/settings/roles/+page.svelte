@@ -1,5 +1,6 @@
 <script lang="ts">
   import { m } from '#lib/paraglide/messages.js';
+  import Title from '#lib/atoms/Title.svelte';
   import Section from '#lib/molecules/Section.svelte';
   import RolesEditor from '#lib/organisms/RolesEditor.svelte';
   let { data, form } = $props();
@@ -14,10 +15,7 @@
   const grantable = $derived((g.viewer?.grantable ?? []).map((s) => s.scope));
 </script>
 
-<svelte:head
-  ><title>{m.route_group_settings_roles_head({ group: g.displayName ?? g.handle })}</title
-  ></svelte:head
->
+<Title text={m.route_group_settings_roles_head({ group: g.displayName ?? g.handle })} />
 
 {#if form?.failed}<p class="danger">{form.failed}</p>{/if}
 <Section title={m.route_group_settings_roles_title()} count={data.roles?.length ?? 0}>

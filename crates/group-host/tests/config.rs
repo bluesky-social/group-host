@@ -1,6 +1,6 @@
 //! The config the environment gives, and what it refuses.
 
-use group_host::config::Config;
+use group_host::config::{Brand, Config};
 use std::collections::HashMap;
 
 fn config(vars: &[(&str, &str)]) -> anyhow::Result<Config> {
@@ -182,4 +182,80 @@ fn rate_limits_are_on_unless_turned_off() {
     assert!(!config(&[("RATE_LIMITS", "off")]).unwrap().rate_limits);
     let refused = config(&[("RATE_LIMITS", "maybe")]).unwrap_err();
     assert_eq!(refused.to_string(), "RATE_LIMITS is on or off, not maybe");
+}
+
+#[test]
+fn the_host_shows_itself_as_its_operator_names_it() {
+    // Nothing set, and nothing written but spaces, is the console's own.
+    assert_eq!(config(&[]).unwrap().brand, Brand::default());
+    let blank = config(&[("SERVICE_NAME", " "), ("LOGO_URL", "")]).unwrap();
+    assert_eq!(blank.brand, Brand::default());
+
+    let c = config(&[
+        ("SERVICE_NAME", " Riverside Groups "),
+        ("LOGO_URL", "https://riverside.example/logo.png"),
+        ("HOME_URL", "https://riverside.example"),
+        ("PRIVACY_POLICY_URL", "https://riverside.example/privacy"),
+        ("TERMS_OF_SERVICE_URL", "https://riverside.example/terms"),
+        ("SUPPORT_URL", "http://help.riverside.test"),
+        ("CONTACT_EMAIL", "hello@riverside.example"),
+        (
+            "BACKGROUND_LIGHT_URL",
+            "https://riverside.example/light.jpg",
+        ),
+        ("BACKGROUND_DARK_URL", "https://riverside.example/dark.jpg"),
+        ("PRIMARY_COLOR", "#0F766E"),
+        ("PRIMARY_COLOR_DARK", "#2dd"),
+        ("PALETTE", "slate"),
+    ])
+    .unwrap();
+    let some = |s: &str| Some(s.to_string());
+    assert_eq!(
+        c.brand,
+        Brand {
+            name: some("Riverside Groups"),
+            logo: some("https://riverside.example/logo.png"),
+            home: some("https://riverside.example"),
+            privacy_policy: some("https://riverside.example/privacy"),
+            terms_of_service: some("https://riverside.example/terms"),
+            support: some("http://help.riverside.test"),
+            contact_email: some("hello@riverside.example"),
+            background_light: some("https://riverside.example/light.jpg"),
+            background_dark: some("https://riverside.example/dark.jpg"),
+            primary_color: some("#0f766e"),
+            primary_color_dark: some("#2dd"),
+            palette: some("slate"),
+        }
+    );
+
+    let err = |vars: &[(&str, &str)]| config(vars).unwrap_err().to_string();
+    let long = "A name longer than any header has room for";
+    assert_eq!(
+        err(&[("SERVICE_NAME", long)]),
+        format!("SERVICE_NAME is at most 40 characters: {long}")
+    );
+    assert_eq!(
+        err(&[("LOGO_URL", "logo.png")]),
+        "LOGO_URL is no http or https URL: logo.png"
+    );
+    assert_eq!(
+        err(&[("SUPPORT_URL", "mailto:help@riverside.example")]),
+        "SUPPORT_URL is no http or https URL: mailto:help@riverside.example"
+    );
+    assert_eq!(
+        err(&[("CONTACT_EMAIL", "riverside.example")]),
+        "CONTACT_EMAIL is no email address: riverside.example"
+    );
+    for colour in ["teal", "#0f766", "0f766e", "#0f766g"] {
+        assert_eq!(
+            err(&[("PRIMARY_COLOR", colour)]),
+            format!("PRIMARY_COLOR is a colour as #rgb or #rrggbb, not {colour}")
+        );
+    }
+    assert_eq!(
+        err(&[("PALETTE", "neon")]),
+        "PALETTE is one of paper, slate, neutral, sage, mauve, not neon"
+    );
+    // The console's own palette is no palette at all.
+    assert_eq!(config(&[("PALETTE", "paper")]).unwrap().brand.palette, None);
 }

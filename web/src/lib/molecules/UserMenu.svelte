@@ -1,6 +1,7 @@
 <script lang="ts">
   import { m } from '#lib/paraglide/messages.js';
   import Avatar from '#lib/atoms/Avatar.svelte';
+  import Appearance from '#lib/molecules/Appearance.svelte';
   import { SIGN_IN } from '#lib/signIn.ts';
   import { page } from '$app/state';
   /**
@@ -10,20 +11,25 @@
    * host's, back to this page), and adding another, by the sign-in
    * dialog; their invites, how many are waiting (`invites`), as a dot on
    * their picture too while any are; their groups, starting one, moving
-   * an account here, and, last, signing out (`/console/logout`), which
-   * goes on as the account used before. It closes on a click elsewhere,
-   * on Escape, and on going to another page.
+   * an account here; light or dark, as they choose; and, last, signing
+   * out (`/console/logout`), which goes on as the account used before.
+   * Without `places`, as on a page left only to approve or decline, the
+   * menu is the accounts alone: switching, adding one, and signing out.
+   * It closes on a click elsewhere, on Escape, and on going to another
+   * page.
    */
   let {
     handle,
     did,
     invites = 0,
-    accounts = []
+    accounts = [],
+    places = true
   }: {
     handle?: string;
     did: string;
     invites?: number;
     accounts?: { did: string; handle?: string }[];
+    places?: boolean;
   } = $props();
   const name = $derived(handle ? `@${handle}` : did);
   const named = (a: { did: string; handle?: string }) => (a.handle ? `@${a.handle}` : a.did);
@@ -74,13 +80,17 @@
       >{m.user_menu_add_account()}</button
     >
     <hr />
-    <a href="/#invites" onclick={close}
-      >{m.user_menu_invites()}{#if invites}<span class="badge">{invites}</span>{/if}</a
-    >
-    <a href="/" onclick={close}>{m.user_menu_your_groups()}</a>
-    <a href="/new" onclick={close}>{m.user_menu_start_group()}</a>
-    <a href="/move" onclick={close}>{m.user_menu_move()}</a>
-    <hr />
+    {#if places}
+      <a href="/#invites" onclick={close}
+        >{m.user_menu_invites()}{#if invites}<span class="badge">{invites}</span>{/if}</a
+      >
+      <a href="/" onclick={close}>{m.user_menu_your_groups()}</a>
+      <a href="/new" onclick={close}>{m.user_menu_start_group()}</a>
+      <a href="/move" onclick={close}>{m.user_menu_move()}</a>
+      <hr />
+      <Appearance chosen={page.data.appearance ?? 'system'} />
+      <hr />
+    {/if}
     <form method="post" action="/console/logout">
       <button class="quiet" type="submit"
         >{accounts.length ? m.user_menu_sign_out_this() : m.user_menu_sign_out()}</button

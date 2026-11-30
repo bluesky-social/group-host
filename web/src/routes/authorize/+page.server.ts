@@ -8,13 +8,14 @@ import { m } from '#lib/paraglide/messages.js';
 /**
  * An app's request to sign in as a group, which the browser was sent here
  * with: what the person signed in may sign it in as. Signed out, they are
- * asked to sign in first.
+ * asked to sign in first. The page stands alone, without the site's
+ * header and footer, so nothing leads away from answering it.
  */
 export const load: PageServerLoad = async (event) => {
   const requestUri = event.url.searchParams.get('request_uri');
   if (!requestUri) error(400, m.route_authorize_no_request());
   const { actor } = await xrpc<typeof getViewer.main>(event, 'org.atgrp.internal.getViewer', {});
-  if (!actor) return { requestUri, request: null, expired: false };
+  if (!actor) return { alone: true, requestUri, request: null, expired: false };
   // Answered already (as when the page is drawn after its form), or
   // lapsed: the page says so, or goes back to the app.
   const request = await xrpc<typeof getAuthorization.main>(
@@ -22,7 +23,7 @@ export const load: PageServerLoad = async (event) => {
     'org.atgrp.internal.getAuthorization',
     { requestUri }
   ).catch(() => null);
-  return { requestUri, request, expired: request === null };
+  return { alone: true, requestUri, request, expired: request === null };
 };
 
 /**

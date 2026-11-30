@@ -1,6 +1,5 @@
 <script lang="ts">
   import Avatar from '#lib/atoms/Avatar.svelte';
-  import Dialog from '#lib/molecules/Dialog.svelte';
   import Empty from '#lib/molecules/Empty.svelte';
   import GroupRow from '#lib/molecules/GroupRow.svelte';
   import Permissions from '#lib/molecules/Permissions.svelte';
@@ -20,23 +19,22 @@
   /**
    * An app's request to sign in as a group: who it is, and for each group
    * the person may sign it in as, what it would get and what it would not,
-   * said as an account's PDS says it; approved for one, or declined. The
-   * scopes as asked are behind "Technical details". An AI app's, an MCP
-   * client's (`mcp`), asks to act as the person in a group instead, with
-   * what their roles there allow.
+   * said as an account's PDS says it; approved for one, or declined. With
+   * one group to approve, declining sits beside approving; with more, or
+   * none, it comes once, after them all. An AI app's, an MCP client's
+   * (`mcp`), asks to act as the person in a group instead, with what their
+   * roles there allow.
    */
   let {
     client,
     groups,
     labels,
-    requested = [],
     requestUri,
     mcp = false
   }: {
     client: { clientId: string; name?: string; uri?: string; logo?: string };
     groups: Group[];
     labels: Label[];
-    requested?: { scope: string }[];
     requestUri: string;
     mcp?: boolean;
   } = $props();
@@ -52,6 +50,9 @@
     new Intl.ListFormat(intl(), { type: 'unit', style: 'short' }).format(
       g.roles.map((r) => r.role)
     );
+  // Whether one group alone is one it may be signed in as, so declining
+  // sits beside approving it.
+  const one = $derived(groups.filter((g) => g.roles.length).length === 1);
 </script>
 
 <div class="stack">
@@ -76,14 +77,7 @@
           </ParaglideMessage>
         </p>
       </span>
-      {#if requested.length}<button class="quiet small" type="button" popovertarget="asked"
-          >{m.authorize_request_details()}</button
-        >{/if}
     </div>
-    <Dialog id="asked" title={m.authorize_request_details()}>
-      <p class="mute">{m.authorize_request_scopes()}</p>
-      <pre class="well scopes">{scopes(requested).join('\n')}</pre>
-    </Dialog>
   {/if}
   {#if client.uri}<p class="mute"><a href={client.uri}>{client.uri}</a></p>{/if}
   {#if groups.length}
@@ -94,9 +88,12 @@
         <GroupRow name={g.displayName ?? g.handle} handle={g.handle} />
         {#if g.roles.length && mcp}
           <p>{m.authorize_request_mcp_roles({ roles: roles(g) })}</p>
-          <button type="submit"
-            >{m.authorize_request_mcp_connect({ group: g.displayName ?? g.handle })}</button
-          >
+          <div class="actions">
+            {#if one}{@render decline()}{/if}
+            <button type="submit"
+              >{m.authorize_request_mcp_connect({ group: g.displayName ?? g.handle })}</button
+            >
+          </div>
         {:else if g.roles.length}
           {#if bare(g.granted)}
             <p>{m.authorize_request_bare({ group: g.displayName ?? g.handle })}</p>
@@ -114,9 +111,12 @@
               />
             </div>
           {/if}
-          <button type="submit"
-            >{m.authorize_request_sign_in({ group: g.displayName ?? g.handle })}</button
-          >
+          <div class="actions">
+            {#if one}{@render decline()}{/if}
+            <button type="submit"
+              >{m.authorize_request_sign_in({ group: g.displayName ?? g.handle })}</button
+            >
+          </div>
         {:else}
           <p class="mute">{m.authorize_request_no_role()}</p>
         {/if}
@@ -125,8 +125,14 @@
   {:else}
     <Empty title={m.authorize_request_empty_title()}>{m.authorize_request_empty_body()}</Empty>
   {/if}
-  <form method="post" action={action('decline')}>
-    <input type="hidden" name="requestUri" value={requestUri} />
-    <button class="quiet" type="submit">{m.common_decline()}</button>
-  </form>
+  {#if !one}
+    <form method="post" action={action('decline')}>
+      <input type="hidden" name="requestUri" value={requestUri} />
+      <button class="quiet" type="submit">{m.common_decline()}</button>
+    </form>
+  {/if}
 </div>
+
+{#snippet decline()}
+  <button class="quiet" type="submit" formaction={action('decline')}>{m.common_decline()}</button>
+{/snippet}

@@ -1,17 +1,20 @@
 <script lang="ts">
-  import { m } from '#lib/paraglide/messages.js';
   import SignIn from '#lib/molecules/SignIn.svelte';
   import SignInDialog from '#lib/organisms/SignInDialog.svelte';
+  import SiteBrand from '#lib/molecules/SiteBrand.svelte';
   import UserMenu from '#lib/molecules/UserMenu.svelte';
+  import type { Brand } from '#lib/brand.ts';
   import { page } from '$app/state';
-  /** The top of every page: the way home, and the menu of whoever is signed in, marking the invites waiting for them (`invites`) and offering the other accounts the browser is signed in to (`accounts`), or the way in; and where to make an account (`signUpAt`, a PDS), from the sign-in that adds one too. */
+  /** The top of every page: the way home, by the host's name and logo (`brand`), and the menu of whoever is signed in, marking the invites waiting for them (`invites`) and offering the other accounts the browser is signed in to (`accounts`), or the way in; and where to make an account (`signUpAt`, a PDS), from the sign-in that adds one too. */
   let {
     viewer,
+    brand,
     invites = 0,
     accounts = [],
     signUpAt = 'https://bsky.social'
   }: {
     viewer: { did: string; handle?: string } | null;
+    brand: Brand;
     invites?: number;
     accounts?: { did: string; handle?: string }[];
     signUpAt?: string;
@@ -20,7 +23,7 @@
 
 <header class="top">
   <div class="wrap">
-    <a class="brand" href="/">{m.site_header_brand()}</a>
+    <SiteBrand {brand} />
     {#if viewer}
       <UserMenu did={viewer.did} handle={viewer.handle} {invites} {accounts} />
     {:else}

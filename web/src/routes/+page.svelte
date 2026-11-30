@@ -1,5 +1,6 @@
 <script lang="ts">
   import { m } from '#lib/paraglide/messages.js';
+  import Title from '#lib/atoms/Title.svelte';
   import GroupList from '#lib/organisms/GroupList.svelte';
   import Invitations from '#lib/organisms/Invitations.svelte';
   import Section from '#lib/molecules/Section.svelte';
@@ -9,10 +10,10 @@
   let { data, form } = $props();
 </script>
 
-<svelte:head><title>{m.route_home_head()}</title></svelte:head>
+<Title />
 
 {#if !data.viewer}
-  <Welcome title={m.route_home_welcome_title({ host: page.url.hostname })}
+  <Welcome title={m.route_home_welcome_title({ host: data.brand.name ?? page.url.hostname })}
     >{m.route_home_welcome_body()}</Welcome
   >
 {:else}

@@ -101,15 +101,17 @@ password. You start in the app. It asks for the group's handle and
 sends you to the console.
 
 1. The console shows the app's name and icon, and what it would get as
-   the group. Here the app is "Darkroom", asking to post as Night shift
-   and to keep its own profile for the group.
+   the group, on a page of its own, with who you're signed in as at its
+   top. Here the app is "Darkroom", asking to post as Night shift and to
+   keep its own profile for the group.
 
    <!-- look apps:/darkroom/sign-in?hint=nightshift.groups.test --as bob -->
-   ![Sign in an app: Darkroom's icon, and Darkroom wants to sign in as one of your groups. Below, Night shift, what it would get, Bluesky and Repository, then Sign it in as Night shift and Decline](shots/apps-approve.png)
+   ![Sign in an app, on a card of its own: the host's name and @bob.test at its top, Darkroom's icon, and Darkroom wants to sign in as one of your groups. Below, Night shift, what it would get, Bluesky and Repository, then Decline and Sign it in as Night shift side by side, and Technical details at its foot](shots/apps-approve.png)
 
 2. Press **Sign it in as Night shift**. You're sent back to the app,
-   which now acts as the group. Press **Decline** to send it back with
-   nothing.
+   which now acts as the group. Press **Decline**, beside it, to send it
+   back with nothing. To approve as another of your accounts, switch to
+   it from the menu under your handle first.
 
 The app gets only what your roles let you give. What it asks for beyond
 that is listed apart, and it doesn't get it.

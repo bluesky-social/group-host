@@ -6,118 +6,136 @@
    The look: warm paper rather than a white sheet, cards lifted softly off
    it, and one colour that acts, terracotta, so what to press is never in
    doubt. Headings take the system's rounded face where it has one: the
-   console loads no fonts of its own. */
+   console loads no fonts of its own.
 
-:root,
-[data-theme='light'] {
-  color-scheme: light;
+   The paper, cards, lines and ink are the palette's: a hue and a chroma
+   (`--palette-h`, `--palette-c`) over one ladder of lightness, so every
+   palette reads with the same contrast. Paper, the console's own, is warm
+   and strong; a host's other palettes (PALETTE, chosen by the page's
+   `<html data-palette>`) are fainter, as tinted grays are. */
+
+:root {
+  --palette-h: 70;
+  --palette-c: 0.028;
+}
+[data-palette='slate'] {
+  --palette-h: 260;
+  --palette-c: 0.01;
+}
+[data-palette='neutral'] {
+  --palette-h: 0;
+  --palette-c: 0;
+}
+[data-palette='sage'] {
+  --palette-h: 155;
+  --palette-c: 0.009;
+}
+[data-palette='mauve'] {
+  --palette-h: 310;
+  --palette-c: 0.01;
+}
+
+/* Each colour once, as light-dark(light, dark): the page's colour scheme
+   picks, as the reader's device has it, or as they chose under Appearance
+   (`<html data-theme>`). */
+:root {
+  color-scheme: light dark;
 
   /* Hues, each meaning one thing wherever it shows. */
-  --green: #2f7a4b;
-  --red: #b9382c;
-  --purple: #6a4bb0;
-  --yellow: #94620a;
-  --gray: #6f6458;
+  --green: light-dark(#2f7a4b, #5cc483);
+  --red: light-dark(#b9382c, #ff7b6b);
+  --purple: light-dark(#6a4bb0, #b39dff);
+  --yellow: light-dark(#94620a, #e0a83a);
+  --gray: light-dark(
+    oklch(0.51 calc(var(--palette-c) * 0.83) var(--palette-h)),
+    oklch(0.686 calc(var(--palette-c) * 1.07) var(--palette-h))
+  );
 
   /* Surfaces, from the page up: the paper, a card on it, a well in a card, its edges. */
-  --bg: #f6f1ea;
-  --panel: #fffdfa;
-  --soft: #f1e9df;
-  --line: #e7ddd0;
-  --line-strong: #d6c8b7;
+  --bg: light-dark(
+    oklch(0.96 calc(var(--palette-c) * 0.4) var(--palette-h)),
+    oklch(0.187 calc(var(--palette-c) * 0.41) var(--palette-h))
+  );
+  --panel: light-dark(
+    oklch(0.995 calc(var(--palette-c) * 0.16) var(--palette-h)),
+    oklch(0.223 calc(var(--palette-c) * 0.48) var(--palette-h))
+  );
+  --soft: light-dark(
+    oklch(0.938 calc(var(--palette-c) * 0.57) var(--palette-h)),
+    oklch(0.259 calc(var(--palette-c) * 0.63) var(--palette-h))
+  );
+  --line: light-dark(
+    oklch(0.902 calc(var(--palette-c) * 0.74) var(--palette-h)),
+    oklch(0.301 calc(var(--palette-c) * 0.77) var(--palette-h))
+  );
+  --line-strong: light-dark(
+    oklch(0.84 var(--palette-c) var(--palette-h)),
+    oklch(0.37 calc(var(--palette-c) * 0.96) var(--palette-h))
+  );
 
   /* Text: the body, then quieter for what is said about it, then quieter still. */
-  --fg: #2a2119;
-  --mute: #5c5045;
-  --faint: #6f6153;
+  --fg: light-dark(
+    oklch(0.256 calc(var(--palette-c) * 0.72) var(--palette-h)),
+    oklch(0.947 calc(var(--palette-c) * 0.57) var(--palette-h))
+  );
+  --mute: light-dark(
+    oklch(0.44 calc(var(--palette-c) * 0.85) var(--palette-h)),
+    oklch(0.737 calc(var(--palette-c) * 1.08) var(--palette-h))
+  );
+  --faint: light-dark(
+    oklch(0.502 var(--palette-c) var(--palette-h)),
+    oklch(0.64 calc(var(--palette-c) * 1.1) var(--palette-h))
+  );
 
   /* What acts: a button's fill and the text on it, its hover, a soft
 	   wash of it behind what it marks, and the edge of what has focus. */
-  --primary: #b8482b;
-  --primary-hover: #9c3b22;
-  --on-primary: #fff;
-  --primary-soft: #f8e3da;
-  --link-line: #d9a593;
+  --primary: light-dark(#b8482b, #f08a63);
+  --primary-hover: light-dark(#9c3b22, #ffa07c);
+  --on-primary: light-dark(#fff, #23120a);
+  --primary-soft: light-dark(#f8e3da, #3b2219);
+  --link-line: light-dark(#d9a593, #7a4a38);
 
   /* A card lifted off the paper, and a dialog lifted off the page. */
-  --shadow: 0 1px 2px rgb(72 48 24 / 6%), 0 6px 20px rgb(72 48 24 / 6%);
-  --shadow-pop: 0 2px 6px rgb(72 48 24 / 10%), 0 24px 64px rgb(72 48 24 / 22%);
+  --shadow:
+    0 1px 2px
+      light-dark(oklch(0.33 calc(var(--palette-c) * 1.8) var(--palette-h) / 6%), rgb(0 0 0 / 35%)),
+    0 6px 20px
+      light-dark(oklch(0.33 calc(var(--palette-c) * 1.8) var(--palette-h) / 6%), rgb(0 0 0 / 25%));
+  --shadow-pop:
+    0 2px 6px
+      light-dark(oklch(0.33 calc(var(--palette-c) * 1.8) var(--palette-h) / 10%), rgb(0 0 0 / 40%)),
+    0 24px 64px
+      light-dark(oklch(0.33 calc(var(--palette-c) * 1.8) var(--palette-h) / 22%), rgb(0 0 0 / 55%));
   /* What dims the page behind a dialog. */
-  --scrim: rgb(42 33 25 / 35%);
+  --scrim: light-dark(
+    oklch(0.256 calc(var(--palette-c) * 0.72) var(--palette-h) / 35%),
+    rgb(0 0 0 / 55%)
+  );
 
   /* A picture's stand-in, where there is none: its initial, on a wash of
-	   a hue of its own (a lightness and chroma, the hue its name's). */
+	   a hue of its own (a lightness and chroma, the hue its name's), light
+	   then dark. Not colours, so not light-dark(): `span.av` picks. */
   --initial-wash: 90% 0.045;
+  --initial-wash-dark: 34% 0.05;
   --initial-ink: 42% 0.09;
+  --initial-ink-dark: 86% 0.07;
 
   /* What a colour is for, over the hues above: the pages take these, never a hue. */
   --success: var(--green);
   --danger: var(--red);
-  --danger-soft: #f9e2df;
-  --on-danger: #fff;
+  --danger-soft: light-dark(#f9e2df, #3d1d19);
+  --on-danger: light-dark(#fff, #23120a);
   --attention: var(--yellow);
   --done: var(--purple);
   --neutral: var(--gray);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme='light']) {
-    color-scheme: dark;
-    --green: #5cc483;
-    --red: #ff7b6b;
-    --purple: #b39dff;
-    --yellow: #e0a83a;
-    --gray: #a59886;
-    --bg: #17120e;
-    --panel: #201a15;
-    --soft: #2a221b;
-    --line: #362c23;
-    --line-strong: #4a3d31;
-    --fg: #f4ece2;
-    --mute: #b7a796;
-    --faint: #918271;
-    --primary: #f08a63;
-    --primary-hover: #ffa07c;
-    --on-primary: #23120a;
-    --primary-soft: #3b2219;
-    --link-line: #7a4a38;
-    --shadow: 0 1px 2px rgb(0 0 0 / 35%), 0 6px 20px rgb(0 0 0 / 25%);
-    --shadow-pop: 0 2px 6px rgb(0 0 0 / 40%), 0 24px 64px rgb(0 0 0 / 55%);
-    --scrim: rgb(0 0 0 / 55%);
-    --danger-soft: #3d1d19;
-    --on-danger: #23120a;
-    --initial-wash: 34% 0.05;
-    --initial-ink: 86% 0.07;
-  }
+[data-theme='light'] {
+  color-scheme: light;
 }
 
 [data-theme='dark'] {
   color-scheme: dark;
-  --green: #5cc483;
-  --red: #ff7b6b;
-  --purple: #b39dff;
-  --yellow: #e0a83a;
-  --gray: #a59886;
-  --bg: #17120e;
-  --panel: #201a15;
-  --soft: #2a221b;
-  --line: #362c23;
-  --line-strong: #4a3d31;
-  --fg: #f4ece2;
-  --mute: #b7a796;
-  --faint: #918271;
-  --primary: #f08a63;
-  --primary-hover: #ffa07c;
-  --on-primary: #23120a;
-  --primary-soft: #3b2219;
-  --link-line: #7a4a38;
-  --shadow: 0 1px 2px rgb(0 0 0 / 35%), 0 6px 20px rgb(0 0 0 / 25%);
-  --shadow-pop: 0 2px 6px rgb(0 0 0 / 40%), 0 24px 64px rgb(0 0 0 / 55%);
-  --scrim: rgb(0 0 0 / 55%);
-  --danger-soft: #3d1d19;
-  --on-danger: #23120a;
-  --initial-wash: 34% 0.05;
-  --initial-ink: 86% 0.07;
 }
 
 :root {
@@ -186,6 +204,8 @@
   /* A picture a moderator reviews, at its tallest. */
   --review-picture: 16rem;
   --header: 4rem;
+  /* The host's logo beside its name in the header. */
+  --logo: 28px;
   --page: 46rem;
   --dialog: 26rem;
   /* A menu dropped from the header. */

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { m } from '#lib/paraglide/messages.js';
+  import Title from '#lib/atoms/Title.svelte';
   import Empty from '#lib/molecules/Empty.svelte';
   import Section from '#lib/molecules/Section.svelte';
   import RecoveryKeys from '#lib/organisms/RecoveryKeys.svelte';
@@ -9,10 +10,7 @@
   const stewards = $derived(r?.keys.filter((k) => k.holder === 'steward').length ?? 0);
 </script>
 
-<svelte:head
-  ><title>{m.route_group_settings_recovery_head({ group: g.displayName ?? g.handle })}</title
-  ></svelte:head
->
+<Title text={m.route_group_settings_recovery_head({ group: g.displayName ?? g.handle })} />
 
 {#if form?.failed}<p class="danger">{form.failed}</p>{/if}
 <Section title={m.route_group_settings_recovery_title()}>

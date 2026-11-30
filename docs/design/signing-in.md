@@ -46,6 +46,15 @@ holds a role. For each, the member sees what the app would get and what
 the host would withhold. The app's logo comes through the host, so a
 reader's browser never asks the app's server for anything.
 
+The approval page stands alone, one card without the console's header
+and footer, so nothing on it leads away from answering. The card's top
+names the host as its operator does (its logo and name) and who is
+signed in, and the scopes as asked sit behind "Technical details" at
+its foot, beside the links to the operator's pages. Behind the card is
+the operator's background, `BACKGROUND_LIGHT_URL` or
+`BACKGROUND_DARK_URL` by the reader's colour scheme
+([configuration](../reference/config.md)).
+
 The token response names the group in `sub`, and the host adds
 `member`, the DID of the member who approved. The host fetches client
 metadata only from a public address, so a client id can't point it into

@@ -5,8 +5,9 @@ It refuses to start, and says which variable is wrong, on a `PORT` that
 isn't a port, a `PUBLIC_URL` that isn't an `http` or `https` origin, a
 `HANDLE_DOMAIN` without a leading dot, a `DID_WEB_SCHEME` other than
 `https` or `http`, a `BLOB_UPLOAD_LIMIT` or `LOGS_KEEP` that isn't a
-number, a `CONSOLE_URL` that isn't a URL, or a `RATE_LIMITS` other than
-`on` or `off`.
+number, a `CONSOLE_URL` that isn't a URL, a `RATE_LIMITS` other than
+`on` or `off`, or any of [how it shows itself](#how-it-shows-itself)
+that isn't as that says.
 It takes the others as given. In a comma-separated list, it trims each
 item of spaces and a trailing `/`.
 
@@ -55,3 +56,28 @@ The `atgrp` command reads its own: `ATGRP_AS` and
 `ATGRP_SEED_INVITE` (who `group seed` invites),
 `ATGRP_IMPORT_PASSWORD` (the account `account import` moves). See
 [the commands](cli.md#atgrp).
+
+## How it shows itself
+
+The console, and the host as a PDS describes itself
+(`describeServer`), show what the operator sets of these. Each is
+optional: unset, or set to nothing but spaces, the console calls itself
+Atmosphere Groups and shows no logo or links. The console reads them from
+the host (`getBrand`), so they are set on the host alone.
+
+| Variable | What it is |
+| --- | --- |
+| `SERVICE_NAME` | the host's name, at most 40 characters, in the console's header, its pages' titles and its footer ("Riverside Groups runs Atmosphere Groups at groups.example.com") |
+| `LOGO_URL` | an `http` or `https` URL of its logo, a PNG, JPEG, GIF or WebP image of at most 256 KiB, never SVG. The host reads it as it reads an app's logo, and serves it at `/img/host`, so a reader's browser never asks the server it's on. It's drawn beside the name in the header, at 28 pixels high: a mark or wordmark on a clear background reads there, an app icon rarely does |
+| `HOME_URL`, `PRIVACY_POLICY_URL`, `TERMS_OF_SERVICE_URL`, `SUPPORT_URL` | `http` or `https` URLs of the operator's pages, linked from the console's footer and from the foot of the page an app's request is approved on. `describeServer` names the privacy policy and terms of service in its `links` |
+| `CONTACT_EMAIL` | an email address for the operator, which `describeServer` gives as its `contact` |
+| `BACKGROUND_LIGHT_URL`, `BACKGROUND_DARK_URL` | `http` or `https` URLs of the pictures behind the card an app's request is approved on, by the reader's colour scheme, either standing in for the other when one is unset. Each is a PNG, JPEG, GIF or WebP image of at most 2 MiB, read as the logo is and served at `/img/background-light` and `/img/background-dark`. It's drawn to cover the screen, cut at its edges, under an opaque card: one about 2000 pixels wide, with nothing that matters at its edges, reads at any size |
+| `PRIMARY_COLOR` | the colour of what acts on the console's pages, its buttons, links and marks, as `#rgb` or `#rrggbb`. Their hover, the soft wash behind what they mark and the line under links are mixed from it, and the text on a button is white or the page's ink, whichever reads better on it |
+| `PRIMARY_COLOR_DARK` | the same in a dark colour scheme. Unset, it's `PRIMARY_COLOR` lifted to a lightness dark ink reads on |
+| `PALETTE` | the console's colours for everything else, its paper, cards, lines and ink: `paper`, its own warm palette, or a gray faintly tinted toward a hue, to go with a `PRIMARY_COLOR` near it: `slate` (blue, indigo, cyan), `neutral` (no tint, any colour), `sage` (green, teal) or `mauve` (purple, violet, pink). Every palette has the same contrast between its text and its surfaces |
+
+Whether a page is light or dark is the reader's, not the operator's: as
+their device has it, or as they choose under Appearance in the menu under
+their handle. The console keeps a choice in a cookie of its own,
+`appearance` (`light` or `dark`), for a year, and draws every page in it
+from its first byte.

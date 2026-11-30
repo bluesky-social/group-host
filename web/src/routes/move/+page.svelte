@@ -1,5 +1,6 @@
 <script lang="ts">
   import { m } from '#lib/paraglide/messages.js';
+  import Title from '#lib/atoms/Title.svelte';
   import MoveSignIn from '#lib/molecules/MoveSignIn.svelte';
   import AccountMove from '#lib/organisms/AccountMove.svelte';
   import SignIn from '#lib/molecules/SignIn.svelte';
@@ -7,7 +8,7 @@
   let { data, form } = $props();
 </script>
 
-<svelte:head><title>{m.route_move_head()}</title></svelte:head>
+<Title text={m.route_move_title()} />
 
 <Page title={m.route_move_title()}>
   {#if !data.actor}
