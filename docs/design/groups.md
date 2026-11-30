@@ -73,18 +73,20 @@ public repo. The host writes it when `meta` starts public, and writes
 or removes it whenever `meta`'s `publicRead` changes, and refuses a
 write of it while `meta` is private.
 
-`getActorGroups` shows you all your own groups. For someone else, it
-shows only the switched-on groups you're in too, so a person's other
-memberships stay private.
+`getActorGroups` lists the switched-on groups a person holds a role in
+that you're in too, so a person's other memberships stay private, and
+asking about yourself never shows a switched-off group.
 
 ## How relays hear of a group
 
 Apps learn of a group from relays reading the host's firehose, as for
 any account ([sync](https://atproto.com/specs/sync)). Making a group
-puts out `#identity`, `#account` and a first commit there. But a relay
+puts out `#identity`, `#account` and its first commits there, the
+declaration among them when `meta` is public. But a relay
 that stopped reading a host it couldn't reach reads it again only when
 asked. So the host asks each relay in `PDS_CRAWLERS` to crawl
-(`com.atproto.sync.requestCrawl`) as it starts, before it serves, and
+(`com.atproto.sync.requestCrawl`) as it starts, before anything is
+written, and
 every 20 minutes after, whether or not it wrote anything.
 
 The host never prunes its firehose, so a relay that reconnects with a
@@ -99,9 +101,9 @@ A group's first handle is one label under `HANDLE_DOMAIN` (`.test` by
 default), such as `book-club.test`. The host keeps it as the group's
 address, which never changes while the group is here and stays
 reserved after the group takes another handle. `checkAddress` says
-whether a label is free. At its address the host serves
+whether an address is free. At its address the host serves
 `/.well-known/` and `/xrpc/`, `/` redirects to the group's page in the
-console, and anything else is a 404.
+console while the group is switched on, and anything else is a 404.
 
 ## A handle on its own domain
 

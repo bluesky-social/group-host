@@ -1,7 +1,8 @@
 // The README's diagrams, drawn with rough.js in Excalidraw's hand, as
 // SVG files under docs/diagrams. Each carries its font (Excalifont, under
-// the SIL Open Font License) and both its light and dark colours, so it
-// reads the same wherever the Markdown is shown.
+// the SIL Open Font License, Excalifont-OFL.txt beside this) and both its
+// light and dark colours, so it reads the same wherever the Markdown is
+// shown.
 //
 //   node harness/diagrams.mjs
 //
@@ -206,6 +207,12 @@ ${els.join('\n')}
   api.text(592, 374, "signs the group's", 'muted', 16, 'start');
   api.text(592, 392, 'DID changes', 'muted', 16, 'start');
 
-  api.text(440, 504, 'members keep their own accounts, anywhere: the group lives on the host', 'ink', 18);
+  api.text(
+    440,
+    504,
+    'members keep their own accounts, anywhere: the group lives on the host',
+    'ink',
+    18
+  );
   d.write();
 }

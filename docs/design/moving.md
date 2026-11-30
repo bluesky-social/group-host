@@ -13,8 +13,9 @@ references to the group still hold. The DID moves by a PLC operation, a
 signed change the directory accepts only from a rotation key the last
 operation lists ([DIDs and PLC](https://atproto.com/specs/did)).
 
-Only the spaces the group governs move, and a repo it keeps in someone
-else's space stays behind. Members' repos stay on their PDSes. The new
+In a group move, only the spaces the group governs move, and a repo it
+keeps in someone else's space stays behind. Members' repos stay on
+their PDSes. The new
 host keeps each writer's repo rev and digest, so it reads them on
 without waiting for a write, and members' PDSes find it through the
 group's DID ([space sync](https://atproto.com/guides/space-sync)).
@@ -40,8 +41,12 @@ lives. It resolves the group's DID fresh, checks the JWT is the group's
 and meant for it, and pulls only from the PDS the document names. Any
 failed answer from the source stops the move (`SourceUnreadable`). The
 repo must be signed by the group's current key, and each file must hash
-to its listed CID. A missing or wrong file fails the whole move, since
-the source still serves and records mustn't point at nothing.
+to its listed CID. A space repo must name the group and the space, and
+its digest must equal its commit's. A missing or wrong file fails the
+whole move, since the source still serves and records mustn't point at
+nothing. The group gets the first label of its old address under
+`HANDLE_DOMAIN`, and keeps a handle on a domain of its own only while
+that still resolves to it.
 
 The destination makes its own keys and rebuilds the repos as new
 commits under them, so old commits go but each record keeps its CID.
@@ -91,11 +96,15 @@ match is left out with a warning. That's looser than a group move,
 because an account on an arbitrary PDS may already have lost files.
 
 The account keeps its handle only on a domain of its own that still
-resolves to it, and always gets an address under `HANDLE_DOMAIN`.
-Its spaces come along when its server reports `spacesAlpha`. A personal
-space becomes an unlisted `org.atgrp.policy`, and a member space keeps
-its members as grants. A policy this host can't express is
-`UnsupportedPolicy`. `checkImport` shows the plan before anything moves.
+resolves to it, and always gets an address under `HANDLE_DOMAIN`. The
+[API reference](../reference/api.md#moving) lists the handle rules.
+Its spaces come along when its server reports `spacesAlpha`, and so
+does the account's repo in another account's space. Personal and member
+spaces both become an unlisted `org.atgrp.policy`. A member space keeps
+its `publicRead` and its members as grants, and a space already under
+`org.atgrp.policy` keeps its policy as it is. A policy this host can't
+express is `UnsupportedPolicy`. `checkImport` shows the plan before
+anything moves.
 
 `completeImport` takes the operation the account's server signed, which
 must point the account here with this host's keys (else

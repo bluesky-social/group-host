@@ -23,14 +23,17 @@ holds none. The permission set `org.atgrp.authModerate` carries
 members spaces only, so it doesn't carry `label`. `authManageAdmin`
 carries all of that and `group.configure`.
 
-No method checks `label`. A label is a record, so the space's write
+The `label` action only describes what a role can do (`getGroup`
+answers it and the console uses it), and no method checks it. A label
+is a record, so the space's write
 permissions decide where a moderator may write one, through their roles'
 group-wide permissions or a space policy granting their role the label
 collection there. `getGroup` answers those spaces as
 `viewer.labelSpaces`, and the console offers labelling only there.
 
 Every other method checks the caller's roles when it's called, whether a
-member asks or an app or MCP client acts for one. The API reference
+member asks or an app or MCP client acts for one. Reports, appeals and
+`mod.querySelfHistory` need no role. The API reference
 lists the methods and errors
 ([Moderation](../reference/api.md#moderation)).
 
@@ -43,14 +46,17 @@ spaces](https://atproto.com/guides/moderating-spaces)).
 The host keeps a label beside its subject, so exactly the people who
 read the subject read its label. A record's label goes in the record's
 space. atproto has no standard for labelling an account in a space, so
-this host puts an account's label in the members space, which every
-member reads. A member's public post is labelled there too, if its
+by convention this host puts an account's label in the members space,
+which every member reads. Any of the group's spaces may hold one,
+though. A member's public post is labelled in the members space too, if
+its
 author holds a role in the group, so a moderator can label one post
 rather than its author.
 
 Taking a label back means deleting its record, since atproto has no
-standard for negating a space label. Each label written or deleted
-through a token for the group becomes an event in the queue, credited to
+standard for negating a space label. Each label written or deleted as
+the group (by any token, session or MCP client) becomes an event in the
+queue, credited to
 the acting member, so the queue keeps who labelled what.
 
 ## What the host does with a label
@@ -67,6 +73,7 @@ down only that version, and one without takes down every version. A file
 is taken down if its writer is, or if a taken-down record holds it in
 the version the index has now. An account taken down in the members
 space has everything it wrote taken out of every space of the group.
+Taken down in another space, it loses only what it wrote there.
 
 Only labels in the group's own repo count. A label past its `exp` counts
 no more, and deleting the label puts everything back. The content stays
@@ -91,7 +98,8 @@ public repo, and a record is a subject separate from its author.
 A subject enters the queue with its first report, label or ejection, and
 starts `open`. Each later act is an event on it: a report, an appeal, a
 status or tag change, a label written or deleted, or an ejection. An
-ejection is a moderator deleting someone's membership, which also takes
+ejection is anyone holding `eject` deleting someone's membership, which
+also takes
 them out of every space's writers. A member who leaves of their own
 accord isn't ejected.
 
@@ -127,8 +135,9 @@ appeal needs no role and no read access, so someone put out of the group
 can still appeal, and the labeler doesn't limit appeals.
 
 `mod.querySelfHistory` shows someone what was done to their account and
-records, former members included. It shows status changes, label values
-and the label records' URIs. It leaves out reports, tags, notes and who
+records, former members included. It shows status changes, appeals,
+ejections, label values and the label records' URIs. It leaves out
+reports, tags, notes and who
 acted, so it never names a reporter or a moderator.
 
 ## The group's own labels

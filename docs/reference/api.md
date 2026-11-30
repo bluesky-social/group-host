@@ -86,9 +86,9 @@ these too. A request to the host's own name never does:
 
 | Method | What it does |
 | --- | --- |
-| `GET org.atgrp.internal.listMembers` | lists the group's members and their roles, a page at a time in DID order (`limit`, `cursor`), filtered to those whose handle or DID contains `q`. It's for a caller who may read the members space. A page is 50 by default, 100 at most |
+| `GET org.atgrp.internal.listMembers` | lists the group's members and their roles, a page at a time in DID order (`limit`, `cursor`), filtered to those whose handle or DID contains `q`, ignoring case. It's for a caller who may read the members space. A page is 50 by default, 100 at most |
 | `POST org.atgrp.leaveGroup` | leaves a group (`GroupNotFound`, `NotAMember`), unless the caller is its only admin (`LastConfigurer`) |
-| `POST org.atgrp.requestJoin` | asks to join, or redeems an `invite` in the caller's inbox. It answers `status` `admitted` with the `membership`, or `pending` with the `request`. A caller who already asked gets their waiting request back, with its first message and time, and a member gets their membership. A `message` is 2,000 graphemes at most. A switched-off group refuses it (`GroupNotFound`, `InvalidInvite`, `JoinClosed`) |
+| `POST org.atgrp.requestJoin` | asks to join, or redeems an `invite` in the caller's inbox. It answers `status` `admitted` with the `membership`, or `pending` with the `request`. A named `invite` must be the caller's waiting invite from this group (`InvalidInvite`), and a waiting invite admits them whatever the policy. Under `open`, the caller is let in, even with a request left waiting from before. Under `approval` or `invite`, a caller who already asked gets their waiting request back, with its first message and time. Under `invite`, one who hasn't asked is refused (`JoinClosed`). A member gets their membership. A `message` is 2,000 graphemes at most. A group not here fails `GroupNotFound`, and a switched-off one `RepoDeactivated` |
 | `GET org.atgrp.internal.getJoinRequest` | shows the caller's own request to join while it waits |
 | `POST org.atgrp.cancelJoinRequest` | withdraws that request (`GroupNotFound`, `JoinRequestNotFound`) |
 | `GET org.atgrp.listJoinRequests` | lists the waiting requests, newest first, for those who admit people. A page is 50 by default, 100 at most (`InvalidCursor`) |
@@ -143,6 +143,12 @@ The group's permission sets give these, with what else each writes:
 | `org.atgrp.authModerate` | `mod.read`, `mod.resolve`, `eject` | labels in `meta` and `members` only, so no `label` · the moderation queue and `getModSubjectBlob` |
 | `org.atgrp.authManageAdmin` | all of the above, and `group.configure` | the config, labeler and roles · `manage=update` on `meta` and `members` |
 
+A new group has two roles. `member` is everyone's. The founder's `admin`
+holds `include:org.atgrp.authManageAdmin`,
+`space:*?collection=com.atproto.label.record`, `space:*?manage=update`,
+`space:*?manage=create&manage=delete`, `space:*?collection=*` and
+`repo:*`, and may assign every role (`*`).
+
 `org.atgrp.authParticipate` is for a person's own session at their PDS,
 never a group's. It reads `meta`, writes the person's own confirmation
 in `members`, makes their inbox, and calls the methods a person calls
@@ -180,7 +186,7 @@ each, so it answers the space alpha's methods:
 
 | Method                                                                                                                                                                                                                                                    | What it does                                                                                                                                                                                                                                                                                                                                                                                                     |
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST com.atproto.space.authorizeSpaceSync`                                                                                                                                                                                                               | gives a credential to read a space, bound to `credentialKey`, with the space's revision (`spaceRev`). It gives one to a user it lets in (`delegationToken`), or to anyone for a space open to all. With `notify`, it registers an endpoint, once the endpoint confirms, to hear of changes until the credential lapses. The endpoint is https (http while the host is), its token 512 bytes at most, and its confirmation is read to 4 KiB within 10 seconds (`SpaceDeleted`, `RepoDeactivated`, `InvalidDelegationToken`, `RegistrationNotConfirmed`) |
+| `POST com.atproto.space.authorizeSpaceSync`                                                                                                                                                                                                               | gives a credential to read a space, bound to `credentialKey`, with the space's revision (`spaceRev`). It gives one to a user it lets in (`delegationToken`), or to anyone for a space open to all. With `notify`, it registers an endpoint, once the endpoint confirms, to hear of changes until the credential lapses. A refusal also withdraws any registration of the `notify` it names. The endpoint is https (http while the host is), its token 512 bytes at most, and its confirmation is read to 4 KiB within 10 seconds (`SpaceDeleted`, `RepoDeactivated`, `InvalidDelegationToken`, `RegistrationNotConfirmed`) |
 | `POST com.atproto.space.notifyRepoUpdate`                                                                                                                                                                                                                 | hears about a member's write in a space, by service auth from the writer. A `repoRev` more than 5 minutes ahead fails `FutureRev` |
 | `GET com.atproto.space.listWriters`                                                                                                                                                                                                                       | lists the space's writer set in the order of its revisions, each a `repoWrite` or a `repoRemoved`. A page holds up to 1000 (100 by default), and `cursor` is the last one's `spaceRev`                                                                                                                                                                                                                           |
 | `POST com.atproto.space.notifyCredentialsRevoked`                                                                                                                                                                                                         | hears from a space's authority that credentials no longer hold, from that authority alone, for a repo here, 1 to 100 at a time |
@@ -215,6 +221,23 @@ The host is each group's OAuth server ([signing in](../design/signing-in.md)):
 | `POST /oauth/par`, `GET /oauth/authorize`, `POST /oauth/token`, `POST /oauth/revoke`       | atproto OAuth's endpoints. `par` takes only scopes the client's metadata declares, `atproto` among them, and all it declares when `scope` is left out. `authorize` sends the browser to the console to approve, and answers a plain 400 page for a request that's unknown, lapsed or another client's. `token` answers the approving member's DID as `member` beside the group's as `sub`. A refresh token works once, and using it again fails `invalid_grant` while the grant goes on. `revoke` ends the grant of either token, and what it bought of the group's spaces, and answers the same whether it found one or not |
 | `GET /img/app?id=<client_id>` | serves an app's logo, the `logo_uri` of its client metadata, so a reader's browser never asks the app's server. It serves one only on the client id's own origin, over https, and only a PNG, JPEG, GIF or WebP image of at most 256 KiB, by its bytes, never SVG. It keeps each for 10 minutes, 100 apps' at most, and answers 404 for anything else |
 
+The host takes a client by its metadata:
+
+- A native app on the same machine may use the loopback client id
+  `http://localhost`. An http redirect to `127.0.0.1` or `[::1]` may be
+  registered without its port, and then matches whatever port the app
+  listens on.
+- A native app is a public client (`token_endpoint_auth_method: none`).
+- A confidential client signs its client assertion with a key from its
+  metadata's `jwks` or its `jwks_uri`. A key not among the kept set has
+  the set fetched once more.
+- A client keeps authenticating the same way, with the same key, for
+  the grant's life.
+- A DPoP proof is ES256 or ES256K and carries the host's nonce
+  (`use_dpop_nonce` otherwise). A proof to a resource carries `ath`, the
+  hash of its access token, and one to the OAuth endpoints carries
+  none. A proof is good once.
+
 | Method                                     | What it does                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `POST org.atgrp.internal.provisionGroup`       | lets an app that `PROVISIONING_CLIENTS` names start a group for a person, and signs the app in to it. It takes `metaPublicRead` as `createGroup` does. The app sends its `clientId`, a client assertion if it's confidential, a DPoP proof and a `scope`, which must hold `atproto` and only scopes its metadata declares (`UntrustedApp`, `InvalidScope`). It answers `did`, `meta`, `members` and `session`, a token response narrowed to the founder's roles. The session is an ordinary grant: it refreshes at `/oauth/token`, lasts as an OAuth grant does, and shows in `listGroupTokens`. An OAuth failure comes back named by its OAuth code (`invalid_client`, `invalid_dpop_proof`, `use_dpop_nonce`, …) |
@@ -225,7 +248,7 @@ The host is each group's OAuth server ([signing in](../design/signing-in.md)):
 | `GET org.atgrp.internal.listGroupTokens`       | lists the grants in force, for a member with `group.configure`, and the latest 20 entries of the group's [activity log](#the-activity-log), each with the handle of whoever let it in or acted. Each app comes as its client metadata names it, where that can be read (`client`: name, home page, logo). A write also comes in its parts (`write`: operation, collection, key, space), with what its kind of record is when that's another app's lexicon the host can read (`write.description`), and with whom it's about (`subject`). Making, changing or ending a space comes as `space`: the space, the operation, and `publicRead` when the change opened it to anyone (`true`) or closed it to those its policy names (`false`) |
 | `POST org.atgrp.internal.revokeGroupToken`     | signs one app out, for a member with `group.configure` (`NotFound` for another group's grant or an unknown one) |
 | `POST org.atgrp.internal.createAppPassword`    | makes an app password for the group, for an app that signs in with one ([app passwords](#app-passwords)) |
-| `GET org.atgrp.internal.listAppPasswords`      | lists the group's app passwords, each with its owner's handle and when it was last used. A member with `group.configure` sees every one, and anyone else their own. It never shows the passwords |
+| `GET org.atgrp.internal.listAppPasswords`      | lists the group's app passwords, each with its owner's handle and when it was last used. A member with `group.configure` sees every one. Anyone else sees their own, if their roles hold `repo:*` (`Forbidden` otherwise). It never shows the passwords |
 | `POST org.atgrp.internal.revokeAppPassword`    | revokes one, and signs out its apps, for its maker or a member with `group.configure` (`NotFound`) |
 
 An app signed in this way, or with an app password, uses these as the
@@ -247,8 +270,25 @@ group:
 
 A group's about record and config, in `meta`, and its rules and roles,
 in `members`, change only this way. An app writes the records as the
-group, and the host keeps each one only as the rules allow
-([groups](../design/groups.md#changing-its-about-record-rules-and-pictures)).
+group, and the host checks each one beyond its lexicon:
+
+- `meta` takes only `org.atgrp.about`, `org.atgrp.config` and labels,
+  and `members` only `org.atgrp.rule`, `org.atgrp.labeler`,
+  `org.atgrp.role`, `org.atgrp.membership` and labels. Any other
+  collection there is `Forbidden`.
+- The about record, config and labeler are kept at `self` and never
+  deleted (`InvalidRequest`).
+- The about record's `displayName` is more than spaces, and its
+  `website` an http or https address. Its `avatar` must be one of the
+  group's own uploads, a PNG, JPEG or WebP image, with the `mimeType`
+  and `size` the host kept at upload.
+- The config names a join policy the host knows.
+- A rule is kept at a TID, so a label citing it keeps its URI, and has a
+  `title` that's more than spaces.
+
+Rules are shown by `order`, lowest first, then by when they were
+written. A file is removed once no record in the group's repos
+references it.
 
 ### Proxying
 
@@ -324,6 +364,7 @@ latest 20 entries.
 | an OAuth grant | 14 days for a public client and 90 days for a confidential one, unless refreshed. Each refresh starts it again |
 | a group token (`getGroupAuth`) | 15 minutes, never refreshed |
 | an app password's access token, and its session | 2 hours, and 90 days unless refreshed |
+| a console sign-in under way | 15 minutes |
 | the console's cookie | 30 days |
 | an account's session while it moves here | 24 hours at most |
 | a DPoP proof | 60 seconds old at most, with 10 seconds' skew. The nonce changes every 3 minutes, and the one either side is taken too |
@@ -358,8 +399,8 @@ Its tools are in [MCP tools](mcp.md).
 | `POST org.atgrp.mod.submitReport` | reports a member, a record in one of the group's spaces here, or a member's record in their public repo: `subject` is an account's DID or a record's URI, with an optional `cid`. The reporter must be able to read its space (the members space for a member or their public record), and the group's labeler must take reports of its kind and reason. `reasonType` is one of the `org.atgrp.mod.defs#reason*` tokens (`reasonSpam`, `reasonViolation`, `reasonMisleading`, `reasonNsfw`, `reasonRude`, `reasonOther`), and a `rule` it cites is a rule in the members space. A reason the labeler doesn't take is `InvalidRequest`. The host doesn't check that a reported record exists or that its `cid` matches. It answers the report's `eventId` and `createdAt` (`GroupNotFound`, `InvalidSubject`) |
 | `POST org.atgrp.mod.submitAppeal` | appeals a label or an ejection on the caller's own account or record, with an optional `note`, and reopens the subject. It takes an appeal from someone who has left the group too. It answers the appeal's `eventId` and `createdAt` (`GroupNotFound`, `InvalidSubject` for a subject that isn't the caller's, `NotAppealable` for one with no live label or ejection) |
 | `GET org.atgrp.mod.querySelfHistory` | lists what the group did to the caller's account and records, or to one `subject` of theirs, newest first unless `sort` is `oldest`. It leaves out reports, tags, notes and who acted, and works for former members (`GroupNotFound`, `InvalidSubject`, `InvalidCursor`) |
-| `GET org.atgrp.mod.querySubjects` | lists the moderation queue: every status unless `status` is `open` or `resolved`, and only subjects with any of `tags` when given. `sort` is `oldest` (the default) or `newest` by when the subject entered the queue, or `updated`, the latest changed first (`InvalidCursor`) |
-| `GET org.atgrp.mod.querySubjectHistory` | lists a subject's events (`reportEvent`, `appealEvent`, `statusEvent`, `tagEvent`, `labelEvent`, `ejectEvent`), newest first unless `sort` is `oldest`, a page at a time. With a `cid`, it lists those about that version. For a record in one of the group's spaces that the caller may read, it also answers the `record` as the host's index holds it, with `takenDown` true if the group has taken that version down (`InvalidSubject`, `InvalidCursor`) |
+| `GET org.atgrp.mod.querySubjects` | lists the moderation queue: every status unless `status` is `open` or `resolved`, and only subjects with any of `tags` when given. `sort` is `oldest` (the default) or `newest` by when the subject entered the queue, or `updated`, the latest changed first (`InvalidCursor`). Each subject comes with its account as `actor` and its `reportCount` |
+| `GET org.atgrp.mod.querySubjectHistory` | lists a subject's events (`reportEvent`, `appealEvent`, `statusEvent`, `tagEvent`, `labelEvent`, `ejectEvent`), newest first unless `sort` is `oldest`, a page at a time. Each event names the version it's about (`cid`), and who acted as `createdBy` (a DID) and `creator`. With a `cid`, it lists those about that version. For a record in one of the group's spaces that the caller may read, it also answers the `record` as the host's index holds it, with `takenDown` true if the group has taken that version down (`InvalidSubject`, `InvalidCursor`) |
 | `GET org.atgrp.internal.getModSubjectBlob` | serves a file the record `subject` holds, by its `cid`, to someone with `mod.read` whom the record's space lets read it, even if the group has taken the record down. A file the record doesn't hold, or a record the caller can't read there, fails with `NotFound` |
 | `POST org.atgrp.mod.updateSubject` | changes a subject in the queue: its `status` (`open` or `resolved`), a `note`, and its tags (`addTags`, `removeTags`, lowercase letters and `-`, 128 characters at most, 25 at most each). What it leaves out stays as it is. It answers the subject (`InvalidSubject`, `SubjectNotFound`) |
 | `POST org.atgrp.internal.putLabelDefinition` | defines or changes one of the group's own labels (lowercase letters and hyphens) in its labeler, for someone with `group.configure`. Its name (64 graphemes at most) and description (2,000) are in `lang` (`en` unless given), and replace only those in that language. The label is 100 characters at most. Unless asked, `severity` is `inform`, `blurs` is `none` and `defaultSetting` is `warn`, and `adultOnly` is set only when true. It answers the definition, and `getGroup` answers them as `labels` |
@@ -370,6 +411,12 @@ characters at most (20,000 bytes). Reports and appeals share a limit of
 10 in 5 minutes and 100 a day for each caller
 ([limits](../design/limits.md)). The queue's lists answer 50 a page by
 default and 100 at most, and an unknown `sort` is `InvalidRequest`.
+
+The group's labeler decides what reports it takes. Its `reasonTypes`
+lists the reasons, its `subjectTypes` `account` or `record`, and its
+`subjectCollections` the collections of records. A field left out takes
+anything. A member's record in their public repo counts as a `record` of
+its collection.
 
 A label is a `com.atproto.label.record` with `uri`, `val` (128 bytes at
 most) and `cts`, and an optional `cid` and `exp`. The host checks only
@@ -433,15 +480,15 @@ Moving groups between hosts, and accounts here to become groups ([moving](../des
 | ---------------------------------------- | ------------------------------------------------------------------ |
 | `POST org.atgrp.internal.migratePrepare`     | on the host a group leaves, starts the move, while the directory's last operation for the group lists this host's rotation key (`NotController`). It answers service auth the group signs for `destDid` to call `migrateReceive`, good for an hour, the group's handle, address and spaces, and an export token good for an hour. Preparing again replaces the token |
 | `GET org.atgrp.internal.migrateExport`       | on that host, serves what the destination pulls of the group: the list of its files, one file, and a space's state and repo (`InvalidToken`, `BlobNotFound`) |
-| `POST org.atgrp.internal.migrateReceive`     | on the destination, takes the group in, switched off, for a founder here (`NotAllowed`), who must hold `group.configure` in the records it brings (`Forbidden`). It pulls from the PDS the group's DID document names, reading a file to `BLOB_UPLOAD_LIMIT`, a repo or space to 256 MiB, and any other answer to 16 MiB. It answers what it took and `recommendedCreds`. It refuses a group already here (`AlreadyHere`), service auth that isn't the group's (`BadServiceJwt`), an address or handle that's taken (`HandleNotAvailable`), and a source that answers with a failure (`SourceUnreadable`) |
+| `POST org.atgrp.internal.migrateReceive`     | on the destination, takes the group in, switched off, for a founder here (`NotAllowed`), who must hold `group.configure` in the records it brings (`Forbidden`). It pulls from the PDS the group's DID document names, reading a file to `BLOB_UPLOAD_LIMIT`, a repo or space to 256 MiB, and any other answer to 16 MiB. The group's handle here is its old address's first label under `HANDLE_DOMAIN`. A handle on its own domain comes along only while that domain still names the group. It answers what it took and `recommendedCreds`. It refuses a group already here (`AlreadyHere`), service auth that isn't the group's (`BadServiceJwt`), an address or handle that's taken (`HandleNotAvailable`), and a source that answers with a failure (`SourceUnreadable`) |
 | `POST org.atgrp.internal.migrateComplete`    | on the host it leaves, points its DID at the destination, then switches the group off there and answers `movedTo`. It refuses an ended DID, or one that no longer lists this host's key (`NotController`), and says the directory's words when it refuses the operation (`InvalidOperation`) |
-| `POST org.atgrp.internal.migrateActivate`    | on the destination, switches it on and answers its `spaces`. Until the DID document names this host and the signing key made here, it fails `NotYet`, so ask again once the directory catches up |
-| `GET org.atgrp.internal.checkImport`         | shows what moving an account here would make of it: its `handle`, `address`, `label`, whether it `keeps` its handle, its `pds`, and a `refused` reason. For a move under way, it answers `recommendedCreds` too (`NotPlc`) |
-| `POST org.atgrp.internal.importAccount`      | starts moving an account here, for a founder (`NotAllowed`), never their own account (`SameAccount`), and only a `did:plc` (`NotPlc`). Its address is the label asked for, or its handle's first label made lowercase with dashes, 63 characters at most (`InvalidHandle`, `HandleNotAvailable`). It refuses an account someone else is moving (`AlreadyHere`) |
+| `POST org.atgrp.internal.migrateActivate`    | on the destination, switches it on and answers how many `spaces` it has. Until the DID document names this host and the signing key made here, it fails `NotYet`, so ask again once the directory catches up. A DID document it can't read is `SourceUnreadable` |
+| `GET org.atgrp.internal.checkImport`         | shows what moving an account here would make of it: its `handle`, `address`, `label`, whether it `keeps` its handle, its `pds`, and a `refused` reason. The account keeps its handle only if it isn't `handle.invalid`, isn't under `HANDLE_DOMAIN` or a domain its old server gives out (`availableUserDomains`), and still names the account. To whoever is moving the account, it answers `recommendedCreds` too (`NotPlc`) |
+| `POST org.atgrp.internal.importAccount`      | starts moving an account here, for a founder (`NotAllowed`), never their own account (`SameAccount`), and only a `did:plc` (`NotPlc`). Its address is the label asked for, or else its handle's first label, either made lowercase, each run of other characters a dash, and cut to 63 characters (`InvalidHandle`, `HandleNotAvailable`). The group's about record takes its name and description from the account's `app.bsky.actor.profile`, with the label as the name if it has none. It refuses an account someone else is moving (`AlreadyHere`) |
 | `POST org.atgrp.internal.importAccountSpace` | brings over one of its spaces while the move waits, a part at a time: `meta`, then each `blob`, then `repo`. An archive is 100 MiB at most, and a file `BLOB_UPLOAD_LIMIT` (`TooLarge`). It refuses the group's own meta and members spaces (`SpaceReserved`), a space it doesn't own (`NotSpaceOwner`), a bad archive (`InvalidArchive`), and a repo before its space's meta (`NotFound`) |
 | `POST org.atgrp.internal.completeImport`     | finishes the move with the operation the account's server signed. It must name this host as PDS, the keys made here, this host's rotation key and the handle here (`InvalidOperation`) |
 | `GET org.atgrp.internal.getAccountMove`      | shows the account the caller signed in to from the console to move |
-| `POST org.atgrp.internal.startAccountMove`   | starts that move                                                   |
+| `POST org.atgrp.internal.startAccountMove`   | starts that move. An account server whose `describeServer` can't be read stops it |
 | `POST org.atgrp.internal.finishAccountMove`  | finishes it with the code the account's server emailed (`NotStarted`) |
 | `POST org.atgrp.internal.cancelAccountMove`  | stops it                                                           |
 

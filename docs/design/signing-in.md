@@ -65,8 +65,9 @@ scope of `atproto transition:generic` (the repo, blobs and other
 services, never a space). A privileged one adds `transition:chat.bsky`.
 
 The host can't narrow a scope that broad, so it follows the maker
-bluntly. Once the maker stops holding `repo:*`, the host forgets every
-app password they made in that group, and their sessions, for good.
+bluntly. The next time it checks the maker (at each sign-in, use,
+refresh or listing) and finds they no longer hold `repo:*`, it forgets
+every app password they made in that group, and their sessions, for good.
 
 ### Apps that start groups
 
@@ -95,10 +96,14 @@ part of the request the member's roles grant at that moment:
 - `space:*?...` becomes one scope per space the roles read, with the
   collections they may write there.
 - `manage=` is kept if the roles or the space's policy let the member
-  manage spaces of that type, and `blob:` only if something kept writes.
+  manage spaces of that type. Only the `space.create` role grants
+  `create`, since a policy grants just `update` and `delete`. `blob:` is
+  kept only if something kept writes.
+- `space:org.atgrp.inbox?...` for someone else's inbox is kept when the
+  roles hold `invite` and the scope asks to write invites alone.
 
-Everything else is withheld, such as `identity:`, `account:` and a
-space scope for another authority. The `rpc:` scopes come below.
+Everything else is withheld, such as `identity:`, `account:` and any
+other space scope for another authority. The `rpc:` scopes come below.
 
 The host's four
 [permission sets](https://atproto.com/guides/permission-sets) for a
@@ -107,9 +112,10 @@ group session are upper bounds. `authManageAdmin` holds
 keeps the parts the roles grant, under a tier's name when they make up a
 whole one. So a moderator whose app asks for `authManageAdmin` gets
 `authModerate`. Another app's set is read as that app publishes it,
-through its `_lexicon` TXT record (over `DNS_OVER_HTTPS`). Its repo parts
-are kept as `repo:` scopes would be, and its space permissions give a
-group session nothing. A set that doesn't resolve is withheld.
+through its `_lexicon` TXT record (over `DNS_OVER_HTTPS`). Its repo and
+`rpc` parts are kept as `repo:` and `rpc:` scopes would be, and its space
+permissions give a group session nothing. A set that doesn't resolve is
+withheld.
 
 Last, the host expands each set into the scopes it held at approval and
 turns `authority=self` into the group's DID. So a set that grows later
@@ -126,8 +132,10 @@ it as the group (`Forbidden` otherwise). In a space, its policy decides
 
 The checks run under the group's write lock, with the commit, and a
 group's commits run one at a time. So no change to the member's roles
-slips in between the check and the write. A member whose roles shrink
-gives every app they signed in less at once. A member who leaves or is
+slips in between the check and the write. An invite is the exception.
+Its checks run just before its write to the inbox, outside the lock. A
+member whose roles shrink gives every app they signed in less at once.
+A member who leaves or is
 removed ends every grant they approved, MCP grants included.
 
 A switched-off group refuses writes and uploads. Its apps' tokens still
@@ -142,7 +150,7 @@ To read a space, an app buys a delegation token with
 `getDelegationToken`, for a scope that reads the space and a member who
 reads it now, and the host keeps it as the grant's. When the grant ends
 or its member comes to read less, the host revokes what it bought
-([spaces](spaces.md#giving-out-credentials)).
+([spaces](spaces.md#reading-a-space-through-the-host)).
 
 An app calls the host's own methods as the group with `rpc:` scopes. At
 approval the host keeps one only for a method its sets list, aimed at
@@ -181,8 +189,8 @@ cookie, and the host honours the callback only there. So a link to
 someone else's approval can't sign a person in as them.
 
 A signed-in person holds a cookie with their DID and its expiry, signed
-with an HMAC, which lasts 30 days and needs nothing stored. Signing out
-records the time, and any cookie signed before a DID's last sign-out
+with an HMAC, which lasts 30 days. The host stores no session for it,
+only the time of each DID's last sign-out. Any cookie signed before that
 names no one, in any browser. On https the cookie takes the `__Host-`
 prefix, so a group's address can't set one, and a request whose `Origin`
 isn't the console's names no one. Moving an account here asks a wider
@@ -193,8 +201,10 @@ scope ([moving](moving.md)).
 The console doesn't run OAuth against its own host. To write as a group,
 it asks `getGroupAuth` for one space, as the member, with a DPoP proof.
 It gets a 15-minute token that's never refreshed, scoped to what the
-space's policy lets the member's roles write, and checked at each write
-like any grant. An MCP tool that writes runs the same way.
+space's policy lets the member's roles write (in the members space, the
+roles' own writes too), and checked at each write like any grant. Asked
+for someone's inbox, it gets a token that writes invites there if the
+roles hold `invite`. An MCP tool that writes runs the same way.
 
 ## Seeing and ending grants
 
@@ -203,8 +213,10 @@ with `listGroupTokens` and ends any with `revokeGroupToken`. An app ends
 its own at `/oauth/revoke`. Beside the grants, `listGroupTokens` returns
 the group's activity log, which shows who did what through which app.
 
-Tokens are 32 random bytes, and the host stores only their SHA-256. So
-revoking a grant deletes its row, and the next call with its token
+OAuth, `getGroupAuth` and MCP tokens are 32 random bytes, and the host
+stores only their SHA-256. An app password's session tokens are JWTs
+signed with a key derived from the rotation key, found by their hash.
+So revoking a grant deletes its row, and the next call with its token
 fails, with no token left to run until it lapses. DPoP nonces need
 nothing stored. Each is an HMAC of a three-minute time step, and the
 host checks one by computing it again (accepting one step either side).

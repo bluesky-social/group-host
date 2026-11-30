@@ -9,7 +9,9 @@ atproto's answer is a space, a non-public store of records whose
 authority DID decides who reads and writes. Each writer keeps their own
 repo in it on their own PDS ([spaces](https://atproto.com/guides/spaces)),
 and a space is named `at:space/<authority>/<type>/<skey>`
-([space data](https://atproto.com/guides/spaces-data)). The host is the
+([space data](https://atproto.com/guides/spaces-data)). A space's type
+is any NSID, but a member's PDS grants an app a type only once it can
+read that type's published schema. The host is the
 authority of each group's spaces. It also keeps the group's own repo in
 each space the group writes in, as any PDS does.
 
@@ -113,11 +115,9 @@ The group is a writer too, in its own spaces and in others, such as
 an invite in the invitee's inbox space
 ([membership](membership.md#invites)). Its repo there has records and a
 revision but no signed tree, and a set hash over the records names its
-state. After each write the host tells the authority with
-`notifyRepoUpdate`, retried for a day. `getRecord`, `getRepo`,
-`getLatestCommit` and `listRepoOps` sign their answer with a secret
-agreed against the group's `#atproto_kem` key, which proves to that
-reader alone that this host answered.
+state. For its own spaces the host records each write at once,
+internally. An authority elsewhere hears of it by `notifyRepoUpdate`,
+retried for a day.
 
 ## Reading a space through the host
 
@@ -142,6 +142,11 @@ The credential is the group's, so it reads everything there, but only
 while the app's grant lasts and its member reads. When either ends, the
 host revokes its credentials and withdraws its registrations.
 
+`getRecord`, `getRepo`, `getLatestCommit` and `listRepoOps` on the
+group's own repo sign their answer with a secret agreed against the
+group's `#atproto_kem` key, which proves to that reader alone that this
+host answered.
+
 ## Reaching other servers
 
 A member's DID document ([DIDs](https://atproto.com/specs/did)) or a
@@ -149,6 +154,10 @@ syncer can name any server. So the host reaches them all through a
 guard that allows only public addresses over https and follows no
 redirects, and no one can aim it at its own network. When `PUBLIC_URL`
 is http, for local work, the guard allows any address.
+
+The host keeps a member's DID document 5 minutes, and fetches it again
+when a kept key rejects a signature. It reads a document up to 256 KiB
+and refuses a `did:web` with a path.
 
 ## Ending a space or a group
 

@@ -49,7 +49,7 @@ path{fill:none;stroke-linecap:round}
 <text x="386" y="270" class="f-muted" font-size="16" text-anchor="middle">of a write there</text>
 <path d="M558.95 20.28 C618.97 21.05, 678.93 20.18, 858.91 19.02 M560.71 20.37 C668.51 21.33, 777.4 21.56, 860.1 20.59 M858.12 18.26 C858.79 41.74, 858.54 61.76, 859.64 91.22 M859.06 20.41 C859.66 44.77, 859.06 71.25, 860.92 89.99 M861.39 90.27 C781.18 92.33, 699.69 91.42, 559.43 90.84 M859.97 89.67 C743.22 90.24, 625.35 89.79, 559.97 90.52 M559.75 89.22 C561.2 68.71, 559.75 50.45, 558.06 19.5 M559.71 90.97 C560.49 64, 559.09 36.93, 559.49 20.8" class="s-ink" stroke-width="1.6"/>
 <text x="710" y="50" class="f-ink" font-size="18" text-anchor="middle">an app a member</text>
-<text x="710" y="74" class="f-ink" font-size="18" text-anchor="middle">signed in to as "hikers"</text>
+<text x="710" y="74" class="f-ink" font-size="18" text-anchor="middle">signed in as hikers</text>
 <path d="M641.43 93.35 C632.29 109.6, 623.96 125.93, 599.72 177.06 M639.32 93.76 C626.27 125.47, 610.54 156.73, 600.55 176.55" class="s-ink" stroke-width="1.8"/>
 <path d="M600.19 174.9 C601.14 172.16, 600.7 170.23, 600.22 162.65 M599.79 175.37 C600.19 172.98, 599.65 171.07, 600.25 163.2" class="s-ink" stroke-width="1.8"/>
 <path d="M599.44 176.83 C601.81 175.38, 603.38 172.63, 609.26 169.5 M600.02 176.19 C602.21 173.82, 605.2 172.47, 610.08 168.34" class="s-ink" stroke-width="1.8"/>

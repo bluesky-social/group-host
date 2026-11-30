@@ -8,7 +8,8 @@ console and in every app a member signed in as the group.
 ## Members and the members space
 
 A space is a set of records that only the accounts its policy names may
-read ([spaces](https://atproto.com/guides/spaces)). A member is anyone
+read, unless the policy sets `publicRead`
+([spaces](https://atproto.com/guides/spaces)). A member is anyone
 with an `org.atgrp.membership` record, keyed by their DID, in the
 group's members space (`at:space/<group>/org.atgrp.members/self`). Its
 policy gives the `member` role read and write, and `updateSpace` refuses
@@ -22,9 +23,10 @@ side, an `org.atgrp.confirmation` in their own repo in the space, which
 changes nothing they may do.
 
 Roles and memberships are ordinary records written as the group. The
-host has no methods of its own for changing them, and writes a
+host has no methods of its own for changing them. It writes a
 membership itself only when someone joins, and for the founder and
-stewards when a group is made. `getGroup` gives a member just
+stewards when a group is made, and deletes one itself when someone
+leaves. `getGroup` gives a member just
 `memberCount`, so showing a group's size doesn't mean fetching the
 roster.
 
@@ -42,7 +44,8 @@ and `group.configure`, and a permission answers each. `admit`,
 membership, so any permission that writes memberships carries them. A
 [permission set](https://atproto.com/guides/permission-sets) counts as
 every permission it lists, so `authManageMembers` carries all four
-member actions. A role may also carry `repo:<collection>`, a
+member actions (`invite`, `admit`, `role.assign` and `eject`). A role
+may also carry `repo:<collection>`, a
 collection of the group's public repo its holders may write. The API
 reference lists the actions and sets.
 
@@ -104,7 +107,9 @@ editor in advance which permissions and sets they hold enough of to give.
 Someone asks to join with `requestJoin`, and the group's `joinPolicy`
 (in its `org.atgrp.config`) decides what happens. With `open`, they get
 in. With `approval` (the default), they wait for a member who holds
-`admit`. With `invite`, only an invitation gets them in.
+`admit`. With `invite`, only an invitation gets new people in. A request
+left waiting from before the policy changed still waits, and an admitter
+may still let that person in.
 
 A request isn't a record, since the asker isn't a member and the members
 space is for members. The host keeps it in its own database, one per
@@ -124,9 +129,12 @@ a day.
 An invite means the group has already said yes. It has to reach someone
 outside the group, so the group writes it where they already look, their
 inbox (`at:space/<invitee>/org.atgrp.inbox/self`). That's a space under
-their own DID at their own PDS. Their app makes it with a policy that
-lets any account write and names no members, so any group may write
-there and only its owner reads it. The invite is an `org.atgrp.invite`
+their own DID at their own PDS. Their app makes it with
+`createSpace` at their PDS (a permission `authParticipate` carries),
+under a `com.atproto.memberspace.policy` that sets `publicWrite` and
+names no members. So any group may write there and only its owner reads
+it. The console never makes an inbox, and shows invites from the host's
+list instead. The invite is an `org.atgrp.invite`
 record in the group's repo in that inbox, with an optional message and
 expiry.
 
@@ -145,7 +153,8 @@ whatever the join policy. It writes the membership first and takes the
 invite back after, so a failed join leaves the invite waiting. The
 invitee refuses with `declineInvite`, and the group may invite them
 again. An expired invite admits nobody, and the host takes it back
-within the hour. Some apps can't read a person's inbox, so
+within the hour, after which the group may invite them again. Some apps
+can't read a person's inbox, so
 `getActorInvites` lists the caller's waiting invites from groups here.
 
 ## Leaving and being removed
@@ -154,16 +163,18 @@ A member leaves with `leaveGroup`. A holder of `eject` puts a member out
 by deleting their membership as the group, if every role the member
 holds is one the ejecter may assign.
 
-Either way, the host first revokes the space credentials the group
-issued them, so if that fails they're still in and it can be tried
-again. Revocation is immediate for repos on this host, and writers on
-other PDSes are sent `com.atproto.space.notifyCredentialsRevoked`
-([space sync](https://atproto.com/guides/space-sync)). Once the
-membership goes, the host ends the OAuth grants they approved for the
-group and their MCP clients' grants, with every session those began,
-and drops their app passwords for the group. It takes them off the
-writers of each of the group's spaces and tells each space's syncers.
-With no roles, no space's policy grants them anything.
+Either way, the host revokes the space credentials the group issued
+them, ends the OAuth grants they approved for the group and their MCP
+clients' grants, with every session those began, and drops their app
+passwords for the group. It takes them off the writers of each of the
+group's spaces and tells each space's syncers. Leaving ends all of that
+before the membership goes. An ejection revokes credentials before the
+membership goes and ends the grants and app passwords after. Either way,
+if revocation fails they're still in and it can be tried again.
+Revocation is immediate for repos on this host, and writers on other
+PDSes are sent `com.atproto.space.notifyCredentialsRevoked`
+([space sync](https://atproto.com/guides/space-sync)). With no roles, no
+space's policy grants them anything.
 
 What they wrote stays theirs, in their own repos at their own PDSes,
 though the group's index forgets it at once. An ejection is kept in the
