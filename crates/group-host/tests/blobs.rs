@@ -69,7 +69,11 @@ async fn serves_a_blob_once_a_record_references_it() {
     let (_, listed) = h
         .get("com.atproto.sync.listBlobs", &format!("did={did}"))
         .await;
-    assert_eq!(listed, json!({"cids": [cid], "cursor": null}));
+    assert_eq!(
+        listed,
+        json!({ "cids": [cid] }),
+        "the last page names no cursor"
+    );
 
     // The commit's event names the blob.
     let events = h.host.store.events_after(0, 100).unwrap();

@@ -5,7 +5,7 @@
 //! credentials are revoked.
 
 use crate::Host;
-use crate::api::{Params, invalid, page, param};
+use crate::api::{Params, invalid, page, paged, param};
 use crate::store::{Account, Record, SpaceHead};
 use crate::time::now_millis;
 use crate::xrpc::XrpcError;
@@ -333,7 +333,7 @@ pub async fn list_records(
             entry
         })
         .collect();
-    let body = json!({"records": records, "cursor": cursor});
+    let body = paged(json!({ "records": records }), cursor);
     Ok(private(Json(body).into_response(), None))
 }
 
@@ -420,7 +420,7 @@ pub async fn list_repo_ops(
             entry
         })
         .collect();
-    let body = json!({"ops": ops, "cursor": cursor, "commit": commit_json(&commit)});
+    let body = paged(json!({"ops": ops, "commit": commit_json(&commit)}), cursor);
     Ok(private(
         Json(body).into_response(),
         Some((&mac, commit.header())),
@@ -481,7 +481,7 @@ pub async fn list_blobs(
         .map(ToString::to_string);
     let cids: Vec<String> = cids.iter().map(ToString::to_string).collect();
     Ok(private(
-        Json(json!({"cids": cids, "cursor": cursor})).into_response(),
+        Json(paged(json!({ "cids": cids }), cursor)).into_response(),
         None,
     ))
 }

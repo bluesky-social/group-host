@@ -654,7 +654,8 @@ async fn serves_and_lists_a_spaces_blobs() {
     let (listed, _) = f.get("com.atproto.space.listBlobs", "", COMMIT_MAC).await;
     assert_eq!(
         listed.json(),
-        json!({"cids": [link(&picture)], "cursor": null})
+        json!({ "cids": [link(&picture)] }),
+        "the last page names no cursor"
     );
     let (page, _) = f
         .get("com.atproto.space.listBlobs", "&limit=1", COMMIT_MAC)

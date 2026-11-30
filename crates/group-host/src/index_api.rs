@@ -5,7 +5,7 @@
 //! `!takedown` label (`takedown.rs`) it serves to nobody.
 
 use crate::Host;
-use crate::api::{Params, invalid, page, param};
+use crate::api::{Params, invalid, page, paged, param};
 use crate::authority::Access::Write;
 use crate::group_api::{group_of, signed_in};
 use crate::rbac::INTERNAL;
@@ -162,7 +162,7 @@ pub async fn list_space_records(
             break;
         }
     }
-    Ok(Json(json!({"records": records, "cursor": cursor})))
+    Ok(Json(paged(json!({ "records": records }), cursor)))
 }
 
 /// A picture or file in one of the group's spaces, read from whoever wrote

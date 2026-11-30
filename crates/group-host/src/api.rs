@@ -41,6 +41,16 @@ pub(crate) fn invalid_cursor() -> XrpcError {
     )
 }
 
+/// `body`, a page of a list, with the `cursor` to the next page where there
+/// is one. A lexicon's cursor is a string: the last page has none, never
+/// null, which a client checking the answer against the lexicon refuses.
+pub(crate) fn paged(mut body: Value, cursor: Option<String>) -> Value {
+    if let Some(cursor) = cursor {
+        body["cursor"] = cursor.into();
+    }
+    body
+}
+
 /// The parameter `name`, which the method needs.
 pub(crate) fn param<'a>(params: &'a Params, name: &str) -> Result<&'a str, XrpcError> {
     params
@@ -174,7 +184,7 @@ pub async fn list_records(State(host): State<Arc<Host>>, Query(p): Query<Params>
         .filter(|_| records.len() == limit as usize)
         .map(|r| r.rkey.clone());
     let records: Vec<Value> = records.iter().map(|r| view(&did, r)).collect();
-    Ok(Json(json!({"records": records, "cursor": cursor})))
+    Ok(Json(paged(json!({ "records": records }), cursor)))
 }
 
 pub async fn get_repo(
@@ -235,7 +245,7 @@ pub async fn list_repos(State(host): State<Arc<Host>>, Query(p): Query<Params>) 
             repo
         })
         .collect();
-    Ok(Json(json!({"repos": repos, "cursor": cursor})))
+    Ok(Json(paged(json!({ "repos": repos }), cursor)))
 }
 
 /// The DID a handle names: an account's here, or for someone signed in,
@@ -318,7 +328,7 @@ pub async fn list_blobs(State(host): State<Arc<Host>>, Query(p): Query<Params>) 
         .filter(|_| cids.len() == limit as usize)
         .map(ToString::to_string);
     let cids: Vec<String> = cids.iter().map(ToString::to_string).collect();
-    Ok(Json(json!({"cids": cids, "cursor": cursor})))
+    Ok(Json(paged(json!({ "cids": cids }), cursor)))
 }
 
 /// The host's own DID document, when its DID is a `did:web` of its address.

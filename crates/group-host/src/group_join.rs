@@ -12,7 +12,7 @@
 //! ask again and the group need not say.
 
 use crate::Host;
-use crate::api::{Params, invalid_cursor, page, param};
+use crate::api::{Params, invalid_cursor, page, paged, param};
 use crate::group::meta_space;
 use crate::group_api::{doing, group_of, signed_in};
 use crate::group_invites::invite_uri;
@@ -163,7 +163,7 @@ pub async fn list_join_requests(
         .filter(|_| waiting.len() == limit as usize)
         .map(|r| r.seq.to_string());
     let requests: Vec<Value> = waiting.iter().map(request_view).collect();
-    Ok(Json(json!({"requests": requests, "cursor": cursor})))
+    Ok(Json(paged(json!({ "requests": requests }), cursor)))
 }
 
 /// Turns down one who asked, for one holding `admit`, or an app signed in

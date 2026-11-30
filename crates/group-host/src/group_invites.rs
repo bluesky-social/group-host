@@ -13,7 +13,7 @@
 //! the group's join policy, with its default roles.
 
 use crate::Host;
-use crate::api::{Params, invalid, page, param};
+use crate::api::{Params, invalid, page, paged, param};
 use crate::group::meta_space;
 use crate::group_api::{group_of, signed_in};
 use crate::group_members::{Members, acting};
@@ -410,7 +410,7 @@ pub async fn list_invites(
             view
         })
         .collect();
-    Ok(Json(json!({"invites": invites, "cursor": cursor})))
+    Ok(Json(paged(json!({ "invites": invites }), cursor)))
 }
 
 /// The caller's own invites waiting, from the groups here, newest first;
