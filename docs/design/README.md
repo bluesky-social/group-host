@@ -52,6 +52,8 @@ under `org.atgrp.internal.*`, and may change.
 | `web/` | the console, a SvelteKit app where people start and run groups and approve apps. |
 | `Dockerfile`, `deploy/` | one image of the host, the console and the command, and the compose file that runs it ([deploying](../deploying.md)) |
 | `lexicons/` | the schemas of the records and methods. The host checks every `org.atgrp.*` method's parameters and input against its schema before the handler runs. It also checks a record of our own collections that an app writes as a group before it keeps it. |
+| `examples/read-a-group` | an app that reads a group as anyone may, then signs in as the group, as an app built on atproto's TypeScript packages does, and reads its spaces and the host's methods. Its README says how to run it. |
+| `examples/join-a-group` | an app that joins a group for a person, signed in at their own PDS: it makes their inbox, reads the group's invite there, asks the host to let them in, and confirms the membership in their own repo. Its README says how to run it. |
 
 ## The pages
 

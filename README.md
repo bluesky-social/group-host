@@ -91,7 +91,9 @@ are two ways for people to use it:
   `/mcp` (`crates/group-host-mcp`).
 
 The schemas are in `lexicons/`, the image and compose file in
-`Dockerfile` and `deploy/`, and the test harness in `harness/`. The
+`Dockerfile` and `deploy/`, and the test harness in `harness/`. Two small
+apps in `examples/` use the host as any app would: one signs in as a group
+and reads it, the other joins a group for a person. The
 `atproto` and `atproto-client` crates live in
 [their own repository](https://knotless.dev/chadtmiller.com/atproto).
 [The pieces](docs/design/README.md#the-pieces) has the full table.
@@ -155,8 +157,8 @@ The pages under `docs/` are also built into a site by `docs-site/`.
 just test     # every workspace test
 just t <args> # only the tests those cargo test args pick
 just cov      # 100% line and function coverage gate
-just lint     # rustfmt, oxfmt, clippy, cargo-deny, console checks, svelte-check
-just fmt      # format Rust with rustfmt and web/harness/docs-site with oxfmt
+just lint     # rustfmt, oxfmt, clippy, cargo-deny, console checks, svelte-check, the examples' types
+just fmt      # format Rust with rustfmt and web/harness/docs-site/examples with oxfmt
 just lex      # lint lexicons with goat and check growth against main
 just docs     # check relative links, #anchor slugs, and guide screenshots
 just e2e      # run the console's end-to-end flows in Chromium with Playwright

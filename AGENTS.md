@@ -79,6 +79,9 @@ right, and come before the code they test.
   (`docs/development.md`).
 - `harness/`: the checks beside the tests, and the console's flows end to
   end (`harness/e2e`).
+- `examples/`: apps that use a group host as any app would, on atproto's
+  own packages; `read-a-group` signs in as a group and reads it, and
+  `join-a-group` joins one for a person, at their own PDS.
 
 ## Commands and tools
 
@@ -212,7 +215,8 @@ pulls into it or into a `feature/` branch:
   (`harness/changes.sh`, Versioning below).
 - `test`: every test, under the 100% gate of lines and functions.
 - `web`: oxfmt's format, the component layers, dialogs' titles, words
-  as messages, svelte-check (failing on any warning), and the build.
+  as messages, svelte-check (failing on any warning), the build, and
+  that each app under `examples/` still types against the lexicons.
 - `lexicons`: `just lex`.
 - `e2e`: `just e2e`, the console in Chromium over the reference PDS,
   then `just shots --check`: each guide's pictures drawn again, failing

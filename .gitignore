@@ -10,3 +10,5 @@
 /data
 .DS_Store
 /web/src/lib/paraglide
+/examples/*/node_modules
+/examples/*/lexicons

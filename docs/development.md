@@ -233,7 +233,8 @@ denied, `cargo deny check`, the console's component layers
 (`harness/layers.mjs`), a check that no dialog's title holds a name or
 anything typed (`harness/dialogs.mjs`), a check that no component writes
 words into its markup rather than saying a message
-(`harness/strings.mjs`), and svelte-check.
+(`harness/strings.mjs`), svelte-check, and that each example app under
+`examples/` still types against the lexicons.
 
 `cargo deny check` holds the dependencies to `deny.toml`: no advisory of
 the RustSec database, unmaintained and unsound crates and yanked
@@ -250,8 +251,8 @@ refuses unsafe code in every target, tests too. A new crate takes them
 with `[lints] workspace = true`.
 
 `just fmt` formats everything the checks hold to a format. It formats
-the Rust with rustfmt, and the console, the harness and the docs site
-with [oxfmt](https://oxc.rs/docs/guide/usage/formatter), set in
+the Rust with rustfmt, and the console, the harness, the docs site and
+the examples with [oxfmt](https://oxc.rs/docs/guide/usage/formatter), set in
 `.oxfmtrc.json` (two spaces, single quotes, 100 columns, `.svelte` files
 included). An agent doesn't need to run it, since
 `.claude/settings.json` has Claude Code format each file as it's

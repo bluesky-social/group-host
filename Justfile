@@ -6,7 +6,7 @@ cargo := "env PATH='" + toolchain + ":" + env_var('PATH') + "' rustup run stable
 ignore := "(tests/|harness/)"
 # oxfmt, from the console's packages, and what it formats.
 oxfmt := "web/node_modules/.bin/oxfmt"
-js := "web harness docs-site"
+js := "web harness docs-site examples"
 
 # Install the web pages' packages, the harness's (the reference PDS the
 # tests reach the network through), coverage tools, and cargo-deny for
@@ -72,10 +72,11 @@ lint:
     node harness/dialogs.mjs
     node harness/strings.mjs
     cd web && npm run check
+    for d in examples/*/; do (cd "$d" && npm run check) || exit 1; done
 
-# Formats the Rust (rustfmt) and the console's, the harness's
-# and the docs site's code (oxfmt, by .oxfmtrc.json), as `lint` and the
-# checks expect.
+# Formats the Rust (rustfmt) and the console's, the harness's, the docs
+# site's and the examples' code (oxfmt, by .oxfmtrc.json), as `lint` and
+# the checks expect.
 fmt:
     {{cargo}} fmt --all
     {{oxfmt}} {{js}}

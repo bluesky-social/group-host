@@ -24,7 +24,7 @@ const run = (cmd, args) => {
 if (path.endsWith('.rs')) {
   run('rustup', ['run', 'stable', 'rustfmt', '--edition', '2024', path]);
 } else if (
-  /^(web|harness|docs-site)\//.test(path) &&
+  /^(web|harness|docs-site|examples)\//.test(path) &&
   !path.includes('node_modules/') &&
   /\.(svelte|ts|js|mjs|cjs|css|json)$/.test(path)
 ) {
