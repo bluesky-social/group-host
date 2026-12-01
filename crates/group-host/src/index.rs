@@ -23,7 +23,7 @@ use atproto::space::LtHash;
 use atproto::space_auth::{self, Kind, Make};
 use atproto::{Cid, Curve, Keypair, PublicKey, Value, did, drisl};
 use atproto_client::identity;
-use atproto_client::space::{self, Credential};
+use atproto_client::space::{self, Credential, OplogFrom};
 use atproto_client::xrpc::Xrpc;
 use serde_json::Value as Json;
 use std::collections::BTreeMap;
@@ -179,15 +179,14 @@ impl Host {
     async fn read_on(&self, remote: &Remote, from: &SpaceHead) -> Result<()> {
         let hash = LtHash::from_state(&from.state)?;
         let writer = (remote.did.as_str(), &remote.kem);
-        let since = (Some(from.rev.as_str()), None);
-        let read = space::list_repo_ops(
-            &remote.at,
-            &remote.credential,
-            writer,
-            since,
+        // Read to the head in one call: no page is left to read on.
+        let start = OplogFrom {
+            since: Some(from.rev.clone()),
+            cursor: None,
             hash,
-            usize::MAX,
-        );
+            pending: Vec::new(),
+        };
+        let read = space::list_repo_ops(&remote.at, &remote.credential, writer, start, usize::MAX);
         let oplog = read.await?;
         let (changed, unreadable) = oplog.changes(|_| true)?;
         // A record that is not what its write made was written again
