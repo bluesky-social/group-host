@@ -259,6 +259,10 @@ async fn lets_a_page_anywhere_read_a_space() {
             .request(reqwest::Method::OPTIONS, format!("{}/xrpc/{nsid}", h.url))
             .header("origin", "https://hall.groups.test")
             .header("access-control-request-method", "GET")
+            .header(
+                "access-control-request-headers",
+                "authorization, atproto-space-audience, signature-input, signature, accept-signature",
+            )
             .send()
             .await
             .unwrap();

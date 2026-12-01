@@ -18,9 +18,8 @@ use crate::time::now_millis;
 use atproto::{dpop, jose};
 use axum::Json;
 use axum::extract::rejection::FormRejection;
-use axum::extract::{Form, Query, Request as HttpRequest, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
-use axum::middleware::Next;
+use axum::extract::{Form, Query, State};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -104,34 +103,6 @@ fn failed(host: &Host, e: OAuthError) -> Response {
         .parse()
         .expect("base64url is a header value");
     res.headers_mut().insert("dpop-nonce", nonce);
-    res
-}
-
-/// Lets a page anywhere reach the authorization server, and the methods
-/// an app calls as a group, proxied ones among them, as an app in a
-/// browser does: its requests carry no cookies, so any origin may.
-pub async fn cors(req: HttpRequest, next: Next) -> Response {
-    let mut res = if req.method() == Method::OPTIONS {
-        StatusCode::NO_CONTENT.into_response()
-    } else {
-        next.run(req).await
-    };
-    let headers = res.headers_mut();
-    for (k, v) in [
-        (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
-        (header::ACCESS_CONTROL_ALLOW_METHODS, "GET, POST, OPTIONS"),
-        (
-            header::ACCESS_CONTROL_ALLOW_HEADERS,
-            "content-type, dpop, authorization, atproto-proxy, atproto-accept-labelers",
-        ),
-        (
-            header::ACCESS_CONTROL_EXPOSE_HEADERS,
-            "dpop-nonce, www-authenticate, retry-after, ratelimit-limit, ratelimit-remaining, ratelimit-reset, ratelimit-policy, atproto-repo-rev, atproto-content-labelers",
-        ),
-        (header::ACCESS_CONTROL_MAX_AGE, "600"),
-    ] {
-        headers.insert(k, HeaderValue::from_static(v));
-    }
     res
 }
 

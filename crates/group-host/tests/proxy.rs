@@ -903,6 +903,10 @@ async fn refuses_what_it_never_proxies() {
             reqwest::Method::OPTIONS,
             format!("{}/xrpc/test.grain.x", h.url),
         )
+        .header(
+            "access-control-request-headers",
+            "authorization, dpop, atproto-proxy",
+        )
         .send()
         .await
         .unwrap();

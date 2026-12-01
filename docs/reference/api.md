@@ -530,10 +530,15 @@ so `getRepoStatus` answers `RepoNotFound`, as for any DID not here.
 
 ## From a browser
 
-The OAuth routes, the `/mcp` routes, and the methods an app calls with a
-token (the writes, the sessions, `provisionGroup`, `getGroupAuth`) answer
-any origin. So do the methods a space is read by. Those are its
-authority's `authorizeSpaceSync` and `listWriters`, and the reads of a
-repo in it (`getRepo`, `listRepoOps` and the rest), which an app's page
-makes. The rest are for the console,
-at its own origin.
+Every route answers any origin, as a PDS does: a browser app signed in
+as a group calls the host as its PDS, reading its repo
+(`describeRepo`, `getRecord`, `listRecords`), writing, and calling
+other services through it, and reads a space from its authority and its
+writers' repos. A preflight (`OPTIONS`) answers 204, allowing `GET` and
+`POST` and the headers it asks to send, and spends no
+[limit](../design/limits.md). Each answer, a refusal among them,
+exposes `dpop-nonce`, `www-authenticate`, the rate limit's headers,
+`atproto-repo-rev` and `atproto-content-labelers`; an answer with a
+space's MAC exposes the MAC's headers instead. No route allows
+credentials, so a page elsewhere never reads an answer sent with the
+console's cookie.

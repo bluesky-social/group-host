@@ -692,3 +692,45 @@ async fn proves_a_record_or_its_absence_from_the_signed_commit() {
         (400, Some("RepoDeactivated"))
     );
 }
+
+#[tokio::test]
+async fn a_page_anywhere_reads_a_repo_and_hears_why_not() {
+    let h = start(&[], false).await;
+    h.host.create_account(RIDERS).await.unwrap();
+    // A browser app signed in as a group asks of it what it asks a PDS.
+    for nsid in [
+        "com.atproto.server.describeServer",
+        "com.atproto.repo.describeRepo",
+        "com.atproto.repo.getRecord",
+        "com.atproto.repo.listRecords",
+        "com.atproto.identity.resolveHandle",
+        "org.atgrp.internal.getGroup",
+    ] {
+        let res = h
+            .http
+            .request(reqwest::Method::OPTIONS, format!("{}/xrpc/{nsid}", h.url))
+            .header("origin", "https://app.test")
+            .header("access-control-request-method", "GET")
+            .header("access-control-request-headers", "authorization, dpop")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 204, "{nsid}");
+        assert_eq!(res.headers()["access-control-allow-origin"], "*", "{nsid}");
+        let allowed = res.headers()["access-control-allow-headers"]
+            .to_str()
+            .unwrap();
+        assert!(allowed.contains("authorization"), "{allowed}");
+        assert!(allowed.contains("dpop"), "{allowed}");
+    }
+    let read = |path: String| h.http.get(path).header("origin", "https://app.test").send();
+    let repo = format!("{}/xrpc/com.atproto.repo.describeRepo?repo={RIDERS}", h.url);
+    let res = read(repo).await.unwrap();
+    assert_eq!(res.status(), 200);
+    assert_eq!(res.headers()["access-control-allow-origin"], "*");
+    // A refusal from before any handler runs is read there too.
+    let group = format!("{}/xrpc/org.atgrp.internal.getGroup", h.url);
+    let res = read(group).await.unwrap();
+    assert_eq!(res.status(), 400);
+    assert_eq!(res.headers()["access-control-allow-origin"], "*");
+}

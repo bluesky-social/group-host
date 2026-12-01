@@ -75,6 +75,7 @@ async fn lets_a_page_anywhere_reach_it() {
         .request(reqwest::Method::OPTIONS, format!("{}/oauth/par", h.url))
         .header("origin", "https://app.test")
         .header("access-control-request-method", "POST")
+        .header("access-control-request-headers", "content-type, dpop")
         .send()
         .await
         .unwrap();

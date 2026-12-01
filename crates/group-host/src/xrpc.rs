@@ -6,8 +6,6 @@ use crate::limits::Spent;
 use atproto_server::{Error, RateLimit};
 use axum::body::{Body, Bytes};
 use axum::http::StatusCode;
-use axum::http::header::ACCESS_CONTROL_ALLOW_ORIGIN;
-use axum::response::Response;
 use std::fmt::Display;
 
 /// What went wrong inside the host: the database, or a server it asked.
@@ -28,17 +26,6 @@ impl From<Spent> for Error {
         };
         Error::rate_limited(limit, spent.retry_after.unsigned_abs())
     }
-}
-
-/// A refusal past a limit, readable by a browser app on any origin, which
-/// is to wait as its headers say.
-pub async fn open_when_limited(mut res: Response) -> Response {
-    let limited = res.extensions().get::<Error>();
-    if limited.is_some_and(|e| e.rate_limit.is_some()) {
-        let any = axum::http::HeaderValue::from_static("*");
-        res.headers_mut().insert(ACCESS_CONTROL_ALLOW_ORIGIN, any);
-    }
-    res
 }
 
 /// A request's body, at most `limit` bytes, read once its caller is known

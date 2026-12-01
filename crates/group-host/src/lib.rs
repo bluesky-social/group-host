@@ -220,13 +220,54 @@ pub fn resolver(config: &Config, guarded: Guarded) -> Resolver {
 }
 
 /// The host's routes, each request logged and counted
-/// ([`observe`]), and spent from its client's limits ([`limits`]), a
-/// refusal past one readable on any origin.
+/// ([`observe`]), open to any origin ([`open`]), and spent from its
+/// client's limits ([`limits`]).
 pub fn router(host: Arc<Host>) -> Router {
     let observing = axum::middleware::from_fn_with_state(host.clone(), observe::observe);
     let limiting = axum::middleware::from_fn_with_state(host.clone(), limits::by_address);
-    let open = axum::middleware::map_response(xrpc::open_when_limited);
+    let open = axum::middleware::from_fn(open);
     routes(host).layer(limiting).layer(open).layer(observing)
+}
+
+/// Lets a page anywhere call the host, as a browser app signed in as a
+/// group calls its PDS, or reads a space: every answer, a refusal among
+/// them, and every preflight, which spends no limit, allowing the
+/// headers it asks to send, as the reference PDS does. It allows no
+/// credentials, so no page elsewhere reads what the console's cookie
+/// would show. An answer that names the headers it exposes (a space's
+/// MAC) keeps its own.
+async fn open(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::http::{HeaderValue, Method, StatusCode, header};
+    use axum::response::IntoResponse;
+    let asked = req
+        .headers()
+        .get(header::ACCESS_CONTROL_REQUEST_HEADERS)
+        .cloned();
+    let mut res = if req.method() == Method::OPTIONS {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        next.run(req).await
+    };
+    let headers = res.headers_mut();
+    for (k, v) in [
+        (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+        (header::ACCESS_CONTROL_ALLOW_METHODS, "GET, POST, OPTIONS"),
+        (header::ACCESS_CONTROL_MAX_AGE, "600"),
+    ] {
+        headers.insert(k, HeaderValue::from_static(v));
+    }
+    if let Some(asked) = asked {
+        headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, asked);
+    }
+    headers
+        .entry(header::ACCESS_CONTROL_EXPOSE_HEADERS)
+        .or_insert(HeaderValue::from_static(
+            "dpop-nonce, www-authenticate, retry-after, ratelimit-limit, ratelimit-remaining, ratelimit-reset, ratelimit-policy, atproto-repo-rev, atproto-content-labelers",
+        ));
+    res
 }
 
 /// The host's routes, as the MCP server calls them for a tool, within
@@ -542,7 +583,7 @@ pub(crate) fn routes(host: Arc<Host>) -> Router {
         .with_state(host)
 }
 
-/// The OAuth endpoints an app reaches from a browser, open to any origin.
+/// The OAuth endpoints, and the MCP server's.
 fn oauth_routes() -> Router<Arc<Host>> {
     Router::new()
         .route(
@@ -576,12 +617,10 @@ fn oauth_routes() -> Router<Arc<Host>> {
             "/xrpc/org.atgrp.internal.revokeConnectedApp",
             post(mcp::revoke_connected_app),
         )
-        .layer(axum::middleware::from_fn(oauth::cors))
 }
 
 /// What a space's member reads it by, from its authority and from each
-/// writer's repo here: open to any origin, as lex-space reads a space in
-/// a browser.
+/// writer's repo here, as lex-space reads a space in a browser.
 fn space_routes() -> Router<Arc<Host>> {
     Router::new()
         .route(
@@ -614,11 +653,9 @@ fn space_routes() -> Router<Arc<Host>> {
             "/xrpc/com.atproto.space.listWriters",
             get(authority_api::list_writers),
         )
-        .layer(axum::middleware::from_fn(space_api::cors))
 }
 
-/// The methods an app calls with a token, as the group: open to any
-/// origin, as the OAuth endpoints are.
+/// The methods an app calls with a token, as the group.
 fn token_routes() -> Router<Arc<Host>> {
     let x = |nsid: &str| format!("/xrpc/{nsid}");
     Router::new()
@@ -708,7 +745,6 @@ fn token_routes() -> Router<Arc<Host>> {
         )
         // Any other method, proxied where `atproto-proxy` says.
         .route("/xrpc/{nsid}", get(proxy::proxy).post(proxy::proxy))
-        .layer(axum::middleware::from_fn(oauth::cors))
 }
 
 /// The commit the host was built from: `GROUP_HOST_COMMIT` as it was
