@@ -13,9 +13,10 @@ use crate::store::Indexed;
 use crate::time::iso;
 use crate::xrpc::internal;
 use atproto::space::SpaceRef;
-use atproto::space_auth::{self, Kind, Make, sign_request};
-use atproto::{Cid, Curve, Keypair, drisl};
+use atproto::{Cid, drisl};
 use atproto_client::identity;
+use atproto_client::space;
+use atproto_client::xrpc::Xrpc;
 use atproto_server::Error;
 use axum::Json;
 use axum::extract::{Query, State};
@@ -236,46 +237,11 @@ impl Host {
         }
         let doc = self.identity.document_now(repo).await.ok()?;
         let pds = identity::pds(repo, &doc, self.guarded.guard()).ok()?;
-        let asked = self
-            .guarded
-            .get(&format!("{pds}/xrpc/com.atproto.space.getBlob"));
-        let asked = asked.ok()?;
-        let key = Keypair::generate(Curve::P256);
-        let signing = self.store.account(group).ok()??.signing;
-        let kid = key.public().did_key();
-        let make = Make {
-            iss: group,
-            sub: space,
-            key_id: Some(&kid),
-            ..Make::default()
-        };
-        let now = crate::time::now_millis() as u64 / 1000;
-        let credential = space_auth::create(Kind::Credential, &make, &signing, now).ok()?;
-        let authorization = format!("Atproto-Space-Credential {credential}");
-        let mut req = asked.query(&[("space", space), ("repo", repo), ("cid", &cid.to_string())]);
-        for (k, v) in sign_request(&key, &authorization, repo).ok()? {
-            req = req.header(k, v);
-        }
-        let res = req.send().await.ok()?.error_for_status().ok()?;
-        let mime = res
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok());
-        let mime = mime.unwrap_or("application/octet-stream").to_string();
-        let bytes = capped(res, FILE_AT_MOST).await?;
+        let at = Xrpc::new(self.guarded.clone(), &pds).at_most(FILE_AT_MOST);
+        let credential = self.own_credential(group, space).ok()?;
         // What the writer sent must be the file asked for.
-        (Cid::of_raw(&bytes) == *cid).then_some((mime, bytes))
+        let blob = space::get_blob(&at, &credential, repo, cid).await.ok()?;
+        let mime = blob.mime_type.unwrap_or("application/octet-stream".into());
+        Some((mime, blob.bytes.to_vec()))
     }
-}
-
-/// A response's bytes, if they are no more than `max`.
-pub(crate) async fn capped(mut res: reqwest::Response, max: usize) -> Option<Vec<u8>> {
-    let mut bytes = Vec::new();
-    while let Some(chunk) = res.chunk().await.ok()? {
-        bytes.extend_from_slice(&chunk);
-        if bytes.len() > max {
-            return None;
-        }
-    }
-    Some(bytes)
 }

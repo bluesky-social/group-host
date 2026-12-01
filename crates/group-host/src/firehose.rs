@@ -5,14 +5,17 @@
 //! And the relays, asked to read it.
 
 use crate::Host;
+use crate::api::ANSWER_AT_MOST;
 use crate::store::Sequenced;
 use atproto::stream::Frame;
 use atproto::{Value, drisl};
+use atproto_client::xrpc::Xrpc;
 use atproto_server::Error;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
+use serde::de::IgnoredAny;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,6 +25,8 @@ const PAGE: u32 = 500;
 
 /// How long between asking the relays to read the firehose.
 pub const CRAWL_EVERY: Duration = Duration::from_secs(20 * 60);
+
+const REQUEST_CRAWL: &str = "com.atproto.sync.requestCrawl";
 
 /// Asks each relay `PDS_CRAWLERS` names to read the firehose
 /// (`requestCrawl`), now and then every `every`, whether or not anything
@@ -35,9 +40,9 @@ pub async fn crawling(host: Arc<Host>, every: Duration) {
     let body = serde_json::json!({ "hostname": hostname.unwrap_or_default() });
     loop {
         for crawler in &host.config.crawlers {
-            let url = format!("{crawler}/xrpc/com.atproto.sync.requestCrawl");
-            let asked = host.http.post(url).json(&body).send().await;
-            match asked.and_then(|r| r.error_for_status()) {
+            let relay = Xrpc::new(host.http.clone(), crawler).at_most(ANSWER_AT_MOST);
+            let asked = relay.procedure::<IgnoredAny>(REQUEST_CRAWL, Some(&body), None);
+            match asked.await {
                 Ok(_) => tracing::info!(crawler, "asked the relay to crawl"),
                 Err(e) => tracing::warn!(crawler, error = %e, "requestCrawl failed"),
             }

@@ -37,8 +37,8 @@ use anyhow::Result;
 use atproto::did;
 use atproto::space::SPACE_URI_PREFIX;
 use atproto_client::oauth::{self as login, Session, SessionStore, StoreError};
-use atproto_client::service_auth;
 use atproto_client::xrpc::{self, Auth, Xrpc};
+use atproto_client::{service_auth, space};
 use atproto_server::Error;
 use axum::Json;
 use axum::extract::{Query, RawQuery, State};
@@ -323,12 +323,8 @@ impl Host {
         let mut spaces = Vec::new();
         // Only a server that says it holds spaces has any to bring: most do
         // not yet, and answer for a method they lack in no one way.
-        let url = format!("{}/xrpc/com.atproto.server.describeServer", m.pds);
-        let described = self
-            .public_json(&url, "its server")
-            .await
-            .map_err(upstream)?;
-        let holds = described["spacesAlpha"] == true;
+        let pds = Xrpc::new(self.guarded.clone(), &m.pds).at_most(ANSWER_AT_MOST);
+        let holds = space::spaces_alpha(&pds).await.map_err(upstream)?;
         let mut cursor = holds.then_some(String::new());
         while let Some(after) = cursor.take() {
             let mut page = vec![("limit", "100")];

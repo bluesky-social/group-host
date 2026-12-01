@@ -692,10 +692,7 @@ async fn takes_in_nothing_it_cannot_check() {
     let said = from_fake(&b, &alice, fake, &key).await;
     assert_eq!(error(&said), (502, "SourceUnreadable"), "{}", said.1);
     let message = said.1["message"].as_str().unwrap();
-    assert!(
-        message.contains("getRepo answered 404 Not Found"),
-        "{message}"
-    );
+    assert!(message.contains("getRepo: RepoNotFound (404)"), "{message}");
     // A file that is not what it says.
     let fake = Arc::new(Fake::default());
     let other = Cid::of_raw(b"other");

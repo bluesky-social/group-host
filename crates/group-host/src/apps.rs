@@ -13,8 +13,8 @@
 
 use crate::Host;
 use crate::api::Params;
-use crate::index_api::capped;
 use crate::time::now_millis;
+use crate::xrpc::capped;
 use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::{StatusCode, header};

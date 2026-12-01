@@ -1,6 +1,6 @@
 //! XRPC's failures, as atproto's servers answer them: atproto-server's
 //! [`Error`], an HTTP status and `{error, message}`, and the host's ways
-//! of making one.
+//! of making one; and bodies read up to a limit.
 
 use crate::limits::Spent;
 use atproto_server::{Error, RateLimit};
@@ -50,4 +50,18 @@ pub async fn read_body(body: Body, limit: u64, too_large: &'static str) -> Resul
         let said = format!("a body of {limit} bytes at most, read whole: {e}");
         Error::new(StatusCode::PAYLOAD_TOO_LARGE, too_large, said)
     })
+}
+
+/// A response's bytes, if they are no more than `max`: a document or a
+/// picture fetched over plain HTTP, where an XRPC call's answer is
+/// capped by `Xrpc::at_most`.
+pub(crate) async fn capped(mut res: reqwest::Response, max: usize) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = res.chunk().await.ok()? {
+        bytes.extend_from_slice(&chunk);
+        if bytes.len() > max {
+            return None;
+        }
+    }
+    Some(bytes)
 }

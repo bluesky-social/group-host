@@ -28,25 +28,28 @@
 //! `com.atproto.memberspace.member` policy state; and its writers.
 
 use crate::Host;
-use crate::api::{ANSWER_AT_MOST, Params, REPO_AT_MOST, invalid, param, too_much};
+use crate::api::{ANSWER_AT_MOST, Params, REPO_AT_MOST, invalid, param};
 use crate::group::did_rkey;
 use crate::group_api::signed_in;
 use crate::import_space::MEMBER;
-use crate::index_api::capped;
 use crate::rbac::INTERNAL;
 use crate::repo::{Asked, Write};
 use crate::store::{Account, Space, Store};
 use crate::time::now_millis;
 use crate::xrpc::internal;
 use anyhow::Result;
+use atproto::mst::{Blocks, Tree};
 use atproto::service_auth::{self, Claims};
 use atproto::space::{
     LtHash, SPACE_META, SPACE_META_VERSION, SpaceRef, element, read_space_meta, read_star, star,
     write_star,
 };
-use atproto::{Cid, Curve, Keypair, car, did, drisl, jose, mst::Tree};
+use atproto::{Cid, Curve, Keypair, PublicKey, did, drisl, jose};
+use atproto_client::sync;
+use atproto_client::xrpc::Xrpc;
 use atproto_server::Error;
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -61,16 +64,11 @@ type Answer = Result<Json<Value>, Error>;
 const EXPORT_FOR: i64 = 60 * 60_000;
 /// The method the group's service token is for.
 pub const RECEIVE: &str = "org.atgrp.internal.migrateReceive";
+/// The method the group's export is pulled with.
+const EXPORT: &str = "org.atgrp.internal.migrateExport";
 
 fn refused(error: &'static str, message: impl Into<String>) -> Error {
     Error::new(StatusCode::BAD_REQUEST, error, message)
-}
-
-/// A JSON answer of the group's host, read up to `ANSWER_AT_MOST`.
-async fn json_at_most(res: reqwest::Response) -> Result<Value, Error> {
-    let read = capped(res, ANSWER_AT_MOST).await;
-    let bytes = read.ok_or(source(too_much(ANSWER_AT_MOST)))?;
-    serde_json::from_slice(&bytes).map_err(source)
 }
 
 fn source(why: impl std::fmt::Display) -> Error {
@@ -326,23 +324,20 @@ pub(crate) fn create(path: &str, value: &[u8]) -> Option<Write> {
     })
 }
 
-/// The records of a repo's CAR, once its commit is `group`'s, at a TID,
-/// signed by `key` (`atproto::Commit::verified`), and its tree and records
-/// are whole.
-pub(crate) fn repo_writes(
-    bytes: &[u8],
-    group: &str,
-    key: &atproto::PublicKey,
-) -> Option<Vec<Write>> {
-    let repo = car::read(bytes).ok()?;
-    let root = repo.roots.first()?;
-    let commit = atproto::Commit::verified(repo.blocks.get(root)?, group, key).ok()?;
-    let tree = Tree::read(commit.data, &repo.blocks).ok()?;
-    let leaves = tree.leaves();
-    leaves
-        .into_iter()
-        .map(|(path, cid)| create(path, repo.blocks.get(&cid)?))
-        .collect()
+/// The records of `did`'s repo, as the host `at` calls answers
+/// `getRepo` (`atproto_client::sync`), once its commit is `did`'s, signed
+/// by `key`, and its tree and records are whole: one that is not is
+/// `sync::Error::Invalid`.
+pub(crate) async fn repo_writes(
+    at: &Xrpc,
+    did: &str,
+    key: &PublicKey,
+) -> Result<Vec<Write>, sync::Error> {
+    let export = sync::get_repo(at, did, key, Blocks::new()).await?;
+    let (_, records) = export.records().await?;
+    let writes = records.iter().map(|(path, value)| create(path, value));
+    let not_drisl = sync::Error::Invalid("a record that is not DRISL".into());
+    writes.collect::<Option<_>>().ok_or(not_drisl)
 }
 
 /// The records of `group`'s repo in `space`, from its STAR archive, once
@@ -385,33 +380,21 @@ pub fn handle_here(handle: &str, address: Option<&str>, domain: &str) -> (String
 }
 
 impl Host {
-    /// GETs `part` of the group's export from its host at `pds`.
+    /// `part` of the group's export from its host at `pds`, read up to
+    /// `at_most` bytes: an answer other than a success is the host's to
+    /// say, not read as one.
     async fn pull(
         &self,
-        pds: &str,
-        group: &str,
-        token: &str,
+        (pds, group, token): (&str, &str, &str),
         extra: &[(&str, &str)],
-    ) -> Result<reqwest::Response, Error> {
-        let url = format!("{pds}/xrpc/org.atgrp.internal.migrateExport");
+        at_most: usize,
+    ) -> Result<Bytes, Error> {
         let mut query = vec![("group", group), ("token", token)];
         query.extend_from_slice(extra);
-        self.ask_source(&url, &query).await
-    }
-
-    /// GETs `url` of the group's host, with `query`: an answer other than
-    /// a success is the host's to say, not read as one.
-    async fn ask_source(
-        &self,
-        url: &str,
-        query: &[(&str, &str)],
-    ) -> Result<reqwest::Response, Error> {
-        let asked = self.guarded.get(url).map_err(source)?;
-        let res = asked.query(query).send().await.map_err(source)?;
-        if !res.status().is_success() {
-            return Err(source(format!("{url} answered {}", res.status())));
-        }
-        Ok(res)
+        let at = Xrpc::new(self.guarded.clone(), pds).at_most(at_most);
+        let read = at.query_raw(EXPORT, &query, None).await;
+        read.map(|(_, body)| body)
+            .map_err(|e| source(format!("{EXPORT}: {e}")))
     }
 }
 
@@ -536,12 +519,15 @@ pub async fn migrate_receive(
     };
 
     // Its public repo, checked against the group's key.
-    let url = format!("{pds}/xrpc/com.atproto.sync.getRepo");
-    let res = host.ask_source(&url, &[("did", group)]).await?;
-    let read = capped(res, REPO_AT_MOST).await;
-    let bytes = read.ok_or(source(too_much(REPO_AT_MOST)))?;
-    let writes = repo_writes(&bytes, group, &key);
-    let writes = writes.ok_or(source("a repo that is not the group's, signed and whole"))?;
+    let at = Xrpc::new(host.guarded.clone(), &pds).at_most(REPO_AT_MOST);
+    let writes = match repo_writes(&at, group, &key).await {
+        Ok(writes) => writes,
+        Err(sync::Error::Invalid(why)) => {
+            let why = format!("a repo that is not the group's, signed and whole: {why}");
+            return Err(source(why));
+        }
+        Err(e) => return Err(source(format!("getRepo: {e}"))),
+    };
 
     let account = take_in(&host, group, &handle, &here).await?;
     let received = receive(&host, group, &me, &pds, token, snapshot, writes).await;
@@ -582,17 +568,17 @@ async fn receive(
     };
 
     // Its files first: its records hold them.
-    let res = host.pull(pds, group, token, &[("part", "blobs")]).await?;
-    let listed: Value = json_at_most(res).await?;
+    let from = (pds, group, token);
+    let listed = host
+        .pull(from, &[("part", "blobs")], ANSWER_AT_MOST)
+        .await?;
+    let listed: Value = serde_json::from_slice(&listed).map_err(source)?;
     let blobs = listed["blobs"].as_array().cloned().unwrap_or_default();
     for blob in &blobs {
         let cid = blob["cid"].as_str().unwrap_or_default();
-        let res = host
-            .pull(pds, group, token, &[("part", "blob"), ("cid", cid)])
-            .await?;
         let most = host.config.blob_upload_limit as usize;
-        let read = capped(res, most).await;
-        let bytes = read.ok_or(source(too_much(most)))?;
+        let asked = [("part", "blob"), ("cid", cid)];
+        let bytes = host.pull(from, &asked, most).await?;
         if Cid::of_raw(&bytes).to_string() != cid {
             return Err(source(format!("the file {cid} is not what it says")));
         }
@@ -615,18 +601,12 @@ async fn receive(
         if space.authority != group {
             return Err(invalid(format!("{uri} is not one of the group's spaces")));
         }
-        let res = host
-            .pull(pds, group, token, &[("part", "meta"), ("space", uri)])
-            .await?;
-        let read = capped(res, REPO_AT_MOST).await;
-        let bytes = read.ok_or(source(too_much(REPO_AT_MOST)))?;
+        let meta = [("part", "meta"), ("space", uri.as_str())];
+        let bytes = host.pull(from, &meta, REPO_AT_MOST).await?;
         let meta = read_space_meta(&bytes).map_err(source)?;
         host.keep_space_meta(group, meta)?;
-        let res = host
-            .pull(pds, group, token, &[("part", "repo"), ("space", uri)])
-            .await?;
-        let read = capped(res, REPO_AT_MOST).await;
-        let bytes = read.ok_or(source(too_much(REPO_AT_MOST)))?;
+        let repo = [("part", "repo"), ("space", uri.as_str())];
+        let bytes = host.pull(from, &repo, REPO_AT_MOST).await?;
         let writes = space_writes(&bytes, group, uri);
         let writes = writes.ok_or(source(format!(
             "the group's repo in {uri} is not what its commit says"

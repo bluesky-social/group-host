@@ -290,7 +290,7 @@ async fn answer(res: reqwest::Response) -> Response {
         });
         return out.body(Body::from_stream(chunks)).expect("a response");
     }
-    let said = crate::index_api::capped(res, FAILURE_AT_MOST).await;
+    let said = crate::xrpc::capped(res, FAILURE_AT_MOST).await;
     let said: Value = serde_json::from_slice(&said.unwrap_or_default()).unwrap_or_default();
     let code = status.as_u16();
     let named = NAMES

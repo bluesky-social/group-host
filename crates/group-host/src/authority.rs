@@ -18,7 +18,7 @@
 //! or a day has passed, as pds.js's `outbox.js` does.
 
 use crate::Host;
-use crate::index_api::capped;
+use crate::api::ANSWER_AT_MOST;
 use crate::rbac::Policy;
 use crate::repo::invalid;
 use crate::space::NOTIFY_REPO_UPDATE;
@@ -33,11 +33,13 @@ use atproto::space_auth::{self, space_host_aud};
 use atproto::{Value, jose, syntax};
 use atproto_client::guard::Guarded;
 use atproto_client::identity;
-use atproto_client::sender::SendError;
+use atproto_client::xrpc::{Auth, Xrpc};
 use atproto_server::Error;
+use axum::body::Bytes;
 use axum::http::StatusCode;
-use futures::future::{OptionFuture, join_all};
+use futures::future::join_all;
 use futures::{StreamExt, stream};
+use serde::de::IgnoredAny;
 use serde_json::{Value as Json, json};
 
 /// What a user would do in a space.
@@ -148,10 +150,15 @@ fn syncer_update(update: &SyncerUpdate) -> Json {
     }
 }
 
-/// What a request's answer says of delivering it.
-fn delivery(sent: Result<reqwest::Response, SendError>) -> Delivery {
-    match sent.map(|r| r.status()) {
-        Ok(s) if s.is_success() => Delivery::Delivered,
+/// `body` posted as JSON to the procedure `nsid` of the host `at` calls,
+/// with `auth` if any: what its answer says of delivering it. A host
+/// refused, not reached, or answering past what is read is as one that
+/// may answer later.
+async fn deliver_to(at: &Xrpc, nsid: &str, body: &Json, auth: Option<&Auth>) -> Delivery {
+    let input = (Bytes::from(body.to_string()), "application/json");
+    let sent = at.procedure_reply(nsid, &[], Some(input), auth).await;
+    match sent.map(|r| r.status) {
+        Ok(200..=299) => Delivery::Delivered,
         Ok(s) if retryable(s) => Delivery::Retry,
         Ok(_) => Delivery::Failed,
         Err(_) => Delivery::Retry,
@@ -171,16 +178,10 @@ struct Syncers {
 impl Syncers {
     /// Tells the syncer at `to` of `update` to `space`, once.
     async fn send(&self, space: &str, to: &Registration, update: &Json) -> Delivery {
-        let url = format!(
-            "{}/xrpc/{NOTIFY_SPACE_UPDATE}",
-            to.endpoint.trim_end_matches('/')
-        );
-        // The syncer chose the endpoint: it is fetched as one not trusted.
-        // A refused endpoint is as one that did not answer.
+        // The syncer chose the endpoint: it is asked as one not trusted.
+        let at = Xrpc::new(self.guarded.clone(), &to.endpoint).at_most(ANSWER_AT_MOST);
         let body = json!({"space": space, "token": to.token, "update": update});
-        let asked = self.guarded.post(&url).ok().map(|a| a.json(&body).send());
-        let sent = OptionFuture::from(asked).await;
-        sent.map_or(Delivery::Retry, delivery)
+        deliver_to(&at, NOTIFY_SPACE_UPDATE, &body, None).await
     }
 
     /// Tells each syncer registered for `space` of `update`, a change to
@@ -494,21 +495,13 @@ impl Host {
         to: &Registration,
     ) -> Result<(), Error> {
         let challenge = jose::random(16);
-        let url = format!(
-            "{}/xrpc/{CONFIRM_REGISTRATION}",
-            to.endpoint.trim_end_matches('/')
-        );
         let body = json!({"space": space, "token": to.token, "challenge": challenge});
-        let echoed = async {
-            // The syncer chose the endpoint: it is fetched as one not
-            // trusted.
-            let asked = self.guarded.post(&url).ok()?;
-            let res = asked.json(&body).send().await.ok()?;
-            let bytes = capped(res, CONFIRMATION_AT_MOST).await?;
-            let said: Json = serde_json::from_slice(&bytes).ok()?;
-            said["challenge"].as_str().map(String::from)
-        };
-        if echoed.await.as_deref() == Some(challenge.as_str()) {
+        // The syncer chose the endpoint: it is asked as one not trusted.
+        let at = Xrpc::new(self.guarded.clone(), &to.endpoint).at_most(CONFIRMATION_AT_MOST);
+        let said = at.procedure::<Json>(CONFIRM_REGISTRATION, Some(&body), None);
+        let said = said.await.unwrap_or_default();
+        let echoed = said["challenge"].as_str();
+        if echoed == Some(challenge.as_str()) {
             return Ok(());
         }
         tracing::warn!(space, endpoint = to.endpoint, "registration not confirmed");
@@ -655,13 +648,11 @@ impl Host {
             LIFETIME,
         );
         let pds = identity::pds(writer, &doc, self.guarded.guard())?;
-        let asked = self.guarded.post(&format!("{pds}/xrpc/{NOTIFY_REVOKED}"))?;
-        let res = asked
-            .bearer_auth(service_auth::sign(signing, &claims))
-            .json(&json!({ "space": space, "credentials": jtis }))
-            .send()
-            .await?;
-        res.error_for_status()?;
+        let at = Xrpc::new(self.guarded.clone(), &pds).at_most(ANSWER_AT_MOST);
+        let auth = Auth::bearer(&service_auth::sign(signing, &claims));
+        let body = json!({ "space": space, "credentials": jtis });
+        let told = at.procedure::<IgnoredAny>(NOTIFY_REVOKED, Some(&body), Some(&auth));
+        told.await?;
         Ok(())
     }
 
@@ -702,11 +693,10 @@ impl Host {
         };
         // An authority not found, or naming no PDS yet, or none to be
         // asked, may be found later.
-        let pds = self.identity.pds(&space.authority).await;
-        let url = pds.map(|pds| format!("{pds}/xrpc/{NOTIFY_REPO_UPDATE}"));
-        let Some(asked) = url.ok().and_then(|url| self.guarded.post(&url).ok()) else {
+        let Ok(pds) = self.identity.pds(&space.authority).await else {
             return Delivery::Retry;
         };
+        let at = Xrpc::new(self.guarded.clone(), &pds).at_most(ANSWER_AT_MOST);
         let aud = space_host_aud(&space.authority);
         let token = service_auth::sign(
             &account.signing,
@@ -724,8 +714,7 @@ impl Host {
             "repoRev": notice.rev,
             "data": Value::Bytes(notice.data.clone()).to_json(),
         });
-        let sent = asked.bearer_auth(token).json(&body).send().await;
-        delivery(sent)
+        deliver_to(&at, NOTIFY_REPO_UPDATE, &body, Some(&Auth::bearer(&token))).await
     }
 
     /// Tries `notice`, and keeps what came of it: owed no more, or owed
@@ -765,6 +754,6 @@ impl Host {
 }
 
 /// Whether a refusal says the same request may land later.
-fn retryable(status: StatusCode) -> bool {
-    matches!(status.as_u16(), 408 | 425 | 429) || status.is_server_error()
+fn retryable(status: u16) -> bool {
+    matches!(status, 408 | 425 | 429 | 500..=599)
 }

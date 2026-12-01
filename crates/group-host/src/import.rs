@@ -24,11 +24,10 @@
 //! while the move is pending.
 
 use crate::Host;
-use crate::api::{ANSWER_AT_MOST, Params, REPO_AT_MOST, invalid, param, too_much};
+use crate::api::{ANSWER_AT_MOST, Params, REPO_AT_MOST, invalid, param};
 use crate::group::NewGroup;
 use crate::group_api::{for_host, signed_in};
 use crate::import_space::keeps;
-use crate::index_api::capped;
 use crate::migration::{creds, repo_writes, take_in};
 use crate::rbac::INTERNAL;
 use crate::repo::{Asked, Write};
@@ -40,10 +39,12 @@ use atproto::plc::Signed;
 use atproto::service_auth;
 use atproto::{Cid, PublicKey, did};
 use atproto_client::service_auth::{Error as Unverified, verify_with};
+use atproto_client::sync;
+use atproto_client::xrpc::Xrpc;
 use atproto_server::Error;
 use axum::Json;
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode};
 use futures::StreamExt;
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
@@ -54,6 +55,8 @@ type Answer = Result<Json<Value>, Error>;
 
 /// The method an account's token for moving here is for.
 const CREATE_ACCOUNT: &str = "com.atproto.server.createAccount";
+/// What an account's server says of itself.
+const DESCRIBE_SERVER: &str = "com.atproto.server.describeServer";
 /// The longest name and description a group's profile holds, in
 /// characters: no more graphemes than its lexicon lets it have, and so no
 /// more bytes.
@@ -229,10 +232,11 @@ impl Host {
         if handle == "handle.invalid" || under(handle, &self.config.handle_domain) {
             return false;
         }
-        let url = format!("{pds}/xrpc/com.atproto.server.describeServer");
         // A server that cannot say which domains it gives out may give out
         // this one: the handle is not kept on a guess.
-        let Ok(described) = self.public_json(&url, "its server").await else {
+        let at = Xrpc::new(self.guarded.clone(), pds).at_most(ANSWER_AT_MOST);
+        let described = at.query::<Value>(DESCRIBE_SERVER, &[], None).await;
+        let Ok(described) = described else {
             return false;
         };
         let domains = described["availableUserDomains"].as_array();
@@ -243,66 +247,31 @@ impl Host {
         self.names(handle, did).await
     }
 
-    /// GETs `url` of the account's server, with `query`.
-    async fn ask_server(
-        &self,
-        url: &str,
-        query: &[(&str, &str)],
-    ) -> Result<reqwest::Response, Error> {
-        let asked = self.guarded.get(url).map_err(upstream)?;
-        let res = asked.query(query).send().await.map_err(upstream)?;
-        if !res.status().is_success() {
-            return Err(upstream(format!("{url} answered {}", res.status())));
-        }
-        Ok(res)
-    }
-
-    /// Every file `did` holds at `pds`, copied four at a time: how many
-    /// came. One that does not, or is not what it says, is left out, as a
-    /// file deleted there is.
-    async fn copy_blobs(&self, did: &str, pds: &str) -> Result<usize, Error> {
-        let list = format!("{pds}/xrpc/com.atproto.sync.listBlobs");
-        let mut cids: Vec<String> = Vec::new();
-        let mut cursor: Option<String> = None;
-        loop {
-            let mut query = vec![("did", did), ("limit", "1000")];
-            query.extend(cursor.as_deref().map(|c| ("cursor", c)));
-            let res = self.ask_server(&list, &query).await?;
-            let read = capped(res, ANSWER_AT_MOST).await;
-            let read = read.ok_or(upstream(too_much(ANSWER_AT_MOST)))?;
-            let page: Value = serde_json::from_slice(&read).map_err(upstream)?;
-            let listed = page["cids"].as_array().cloned().unwrap_or_default();
-            let next = page["cursor"].as_str().filter(|_| !listed.is_empty());
-            cursor = next.map(String::from);
-            cids.extend(listed.iter().filter_map(|c| c.as_str().map(String::from)));
-            if cursor.is_none() {
-                break;
-            }
-        }
-        let get = format!("{pds}/xrpc/com.atproto.sync.getBlob");
+    /// Every file `did` holds at `at`, its server, copied four at a time:
+    /// how many came. One that does not, or is not what it says, is left
+    /// out, as a file deleted there is.
+    async fn copy_blobs(&self, did: &str, at: &Xrpc) -> Result<usize, Error> {
+        let listing = sync::list_blobs(at, did).all().await;
+        let cids = listing.map_err(|e| upstream(format!("listBlobs: {e}")))?;
+        let most = self.config.blob_upload_limit as usize;
+        let at = at.clone().at_most(most);
         let copies: Vec<_> = cids
             .iter()
-            .map(|cid| self.copy_blob(did, &get, cid))
+            .map(|cid| self.copy_blob(did, &at, cid))
             .collect();
         let copies = futures::stream::iter(copies).buffer_unordered(4);
         let came: Vec<bool> = copies.collect().await;
         Ok(came.into_iter().filter(|c| *c).count())
     }
 
-    /// The file `cid` of `did`'s, from `url`, kept: whether it came, as
+    /// The file `cid` of `did`'s, from `at`, kept: whether it came, as
     /// what it says it is.
-    async fn copy_blob(&self, did: &str, url: &str, cid: &str) -> bool {
+    async fn copy_blob(&self, did: &str, at: &Xrpc, cid: &str) -> bool {
         let came = async {
-            let res = self.ask_server(url, &[("did", did), ("cid", cid)]).await?;
-            let mime = res.headers().get(header::CONTENT_TYPE).cloned();
-            let mime = mime.and_then(|m| m.to_str().ok().map(String::from));
-            let most = self.config.blob_upload_limit as usize;
-            let read = capped(res, most).await;
-            let bytes = read.ok_or(upstream(too_much(most)))?;
-            if Cid::of_raw(&bytes).to_string() != cid {
-                return Err(upstream(format!("the file {cid} is not what it says")));
-            }
-            self.upload_blob(did, &bytes, &mime.unwrap_or_default())
+            let cid = Cid::parse(cid).map_err(upstream)?;
+            let blob = sync::get_blob(at, did, &cid).await.map_err(upstream)?;
+            let mime = blob.mime_type.unwrap_or_default();
+            self.upload_blob(did, &blob.bytes, &mime)
         };
         let came = came.await;
         if let Err(e) = &came {
@@ -316,17 +285,19 @@ impl Host {
     /// files, and its profile. A record this host would not keep (one not
     /// of its collection's type) is left out.
     async fn copy(&self, did: &str, plan: &Plan) -> Result<(usize, usize, Value), Error> {
+        let at = Xrpc::new(self.guarded.clone(), &plan.pds).at_most(ANSWER_AT_MOST);
         // Its files first: its records hold them.
-        let blobs = self.copy_blobs(did, &plan.pds).await?;
-        let url = format!("{}/xrpc/com.atproto.sync.getRepo", plan.pds);
-        let res = self.ask_server(&url, &[("did", did)]).await?;
-        let read = capped(res, REPO_AT_MOST).await;
-        let bytes = read.ok_or(upstream(too_much(REPO_AT_MOST)))?;
-        let Some(writes) = repo_writes(&bytes, did, &plan.key) else {
-            return Err(refused(
-                "InvalidRepo",
-                "its repo is not the account's, signed and whole",
-            ));
+        let blobs = self.copy_blobs(did, &at).await?;
+        let at = at.at_most(REPO_AT_MOST);
+        let writes = match repo_writes(&at, did, &plan.key).await {
+            Ok(writes) => writes,
+            Err(sync::Error::Invalid(_)) => {
+                return Err(refused(
+                    "InvalidRepo",
+                    "its repo is not the account's, signed and whole",
+                ));
+            }
+            Err(e) => return Err(upstream(format!("getRepo: {e}"))),
         };
         let total = writes.len();
         let writes: Vec<Write> = writes.into_iter().filter(keeps).collect();

@@ -6,8 +6,8 @@
 //! Its checks follow @atproto/oauth-provider's.
 
 use crate::Host;
-use crate::index_api::capped;
 use crate::oauth::OAuthError;
+use crate::xrpc::capped;
 use atproto::jose;
 use atproto::oauth::{self, CLIENT_ASSERTION_TYPE};
 use atproto_client::sender::SendError;
