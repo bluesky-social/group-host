@@ -39,6 +39,7 @@ use anyhow::Result;
 use atproto::Cid;
 use atproto::space::{Commit, LtHash, SpaceMeta, SpaceRef, element, read_space_meta, read_star};
 use atproto::{Value, syntax};
+use atproto_client::space::Repo;
 use atproto_server::Error;
 use axum::Json;
 use axum::body::Body;
@@ -46,6 +47,7 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use rusqlite::params;
 use serde_json::json;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// The most an archive brought in may be, in bytes; a file is held to
@@ -194,7 +196,13 @@ impl Host {
     pub(crate) fn import_space_meta(&self, did: &str, bytes: &[u8]) -> Result<String, Error> {
         let meta = read_space_meta(bytes);
         let meta = meta.map_err(|e| refused("InvalidArchive", e.to_string()))?;
-        // Its group makes these two as it is made.
+        self.take_space_meta(did, meta)
+    }
+
+    /// A space `did` governs and brings here, as `meta` holds it: kept as
+    /// [`Host::keep_space_meta`] keeps it, unless it is one its group
+    /// makes as it is made.
+    pub(crate) fn take_space_meta(&self, did: &str, meta: SpaceMeta) -> Result<String, Error> {
         if [meta_space(did), members_space(did)].contains(&meta.space) {
             return Err(refused(
                 "SpaceReserved",
@@ -238,6 +246,47 @@ impl Host {
     ) -> Result<(String, usize), Error> {
         let read = read_star(bytes).map_err(|e| refused("InvalidArchive", e.to_string()));
         let (commit, records) = read?;
+        let mut hash = LtHash::default();
+        let mut writes = Vec::new();
+        for (path, value) in &records {
+            // `read_star` takes only `collection/rkey` keys.
+            let (collection, rkey) = path.split_once('/').expect("a record path");
+            hash.add(&element(collection, rkey, &Cid::of_cbor(value)));
+            writes.extend(create(path, value).filter(keeps));
+        }
+        let whole = hash.digest() == commit.data;
+        let held = records.keys().map(String::as_str).collect();
+        self.keep_space_repo(did, commit, (writes, &held), whole)
+    }
+
+    /// `did`'s repo in a space, as its own server read it whole: kept as
+    /// [`Host::import_space_repo`] keeps an archive's.
+    pub(crate) fn take_space_repo(&self, did: &str, repo: Repo) -> Result<(String, usize), Error> {
+        let path = |collection: &str, rkey: &str| format!("{collection}/{rkey}");
+        let unreadable = repo.unreadable.iter().map(|u| path(&u.collection, &u.rkey));
+        let read = repo.records.iter().map(|r| path(&r.collection, &r.rkey));
+        let paths: Vec<String> = read.chain(unreadable).collect();
+        let held = paths.iter().map(String::as_str).collect();
+        let writes = repo.records.into_iter().map(|r| Write::Create {
+            collection: r.collection,
+            rkey: r.rkey,
+            value: r.value,
+        });
+        let writes = writes.filter(keeps).collect();
+        self.keep_space_repo(did, repo.commit, (writes, &held), true)
+    }
+
+    /// `did`'s repo in a space at `commit`: `writes` made of its records,
+    /// those it `held` that are not here deleted, in place of what an
+    /// earlier try kept, once its records are `whole`, what its commit
+    /// says. How many records it kept.
+    fn keep_space_repo(
+        &self,
+        did: &str,
+        commit: Commit,
+        (mut writes, held): (Vec<Write>, &BTreeSet<&str>),
+        whole: bool,
+    ) -> Result<(String, usize), Error> {
         if commit.repo != did {
             return Err(refused("NotSpaceOwner", "that repo isn't the account's"));
         }
@@ -250,24 +299,16 @@ impl Host {
                 format!("{uri} is the account's: bring its meta before its repos"),
             ));
         }
-        let mut hash = LtHash::default();
-        let mut writes = Vec::new();
-        for (path, value) in &records {
-            // `read_star` takes only `collection/rkey` keys.
-            let (collection, rkey) = path.split_once('/').expect("a record path");
-            hash.add(&element(collection, rkey, &Cid::of_cbor(value)));
-            writes.extend(create(path, value).filter(keeps));
-        }
-        if hash.digest() != commit.data {
+        if !whole {
             return Err(refused(
                 "InvalidArchive",
                 "its records are not what its commit says",
             ));
         }
         let kept = writes.len();
-        let held = self.store.space_paths(did, &uri);
-        let gone = held.map_err(internal)?;
-        let gone = gone.keys().filter(|p| !records.contains_key(*p)).map(|p| {
+        let here = self.store.space_paths(did, &uri);
+        let here = here.map_err(internal)?;
+        let gone = here.keys().filter(|p| !held.contains(p.as_str())).map(|p| {
             let (collection, rkey) = p.split_once('/').expect("a path the host keeps");
             Write::Delete {
                 collection: collection.into(),

@@ -13,10 +13,10 @@
 
 use anyhow::{Context, Result, anyhow, bail};
 use atproto::keys::{Curve, Keypair};
-use atproto::space::{SPACE_URI_PREFIX, SpaceRecordUri, SpaceRef};
+use atproto::space::{SpaceRecordUri, SpaceRef};
 use atproto::{did, dpop};
-use atproto_client::service_auth;
-use atproto_client::xrpc::{self, Auth, Xrpc};
+use atproto_client::xrpc::{self, Auth, Malformed, Xrpc};
+use atproto_client::{service_auth, space};
 use group_host_mcp::{Plan, Tool};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -278,17 +278,23 @@ impl Client {
         said(lxm, &host.url, answer)
     }
 
-    /// The query `nsid` of the person's own PDS, as them, with `params`.
-    async fn own_query(&self, nsid: &str, params: &[(&str, &str)]) -> Result<Value> {
-        let answer = self.pds.query(nsid, params, Some(&self.auth)).await;
-        said(nsid, self.pds.base(), answer)
-    }
-
     /// The procedure `nsid` of the person's own PDS, as them, with `body`,
     /// or none for one that takes none.
     async fn own_call(&self, nsid: &str, body: Option<&Value>) -> Result<Value> {
         let answer = self.pds.procedure(nsid, body, Some(&self.auth)).await;
         said(nsid, self.pds.base(), answer)
+    }
+
+    /// The person as the owner of what they keep in spaces, at their own
+    /// PDS.
+    fn account(&self) -> space::Account {
+        space::Account::new(self.pds.clone(), self.auth.clone(), &self.did)
+    }
+
+    /// What `nsid` of the person's own PDS gave [`Client::account`], or
+    /// why it failed.
+    fn own_space<T>(&self, nsid: &str, read: Result<T, space::Error>) -> Result<T> {
+        read.context(format!("{nsid} at {}", self.pds.base()))
     }
 
     /// The bytes `nsid` of the person's own PDS answers with `params`, and
@@ -301,13 +307,16 @@ impl Client {
         let read = self.pds.query_raw(nsid, params, Some(&self.auth)).await;
         let errored = read.as_ref().err().and_then(xrpc::Error::xrpc);
         let none = errored.is_some_and(|r| r.error == "RepoNotFound");
-        let (headers, bytes) = match none {
+        let reply = match none {
             true => return Ok(None),
             false => said(nsid, self.pds.base(), read)?,
         };
-        let kind = headers.get("content-type").and_then(|v| v.to_str().ok());
+        let kind = reply
+            .headers
+            .get("content-type")
+            .and_then(|v| v.to_str().ok());
         let kind = kind.unwrap_or("application/octet-stream").to_string();
-        Ok(Some((bytes.to_vec(), kind)))
+        Ok(Some((reply.body.to_vec(), kind)))
     }
 
     /// `host`'s procedure `lxm` with `params`, taking `bytes` of `kind`.
@@ -1096,10 +1105,15 @@ async fn activate(me: &Client, to: &Host, group: &str, mut out: String) -> Resul
     Ok(out)
 }
 
-/// The cursor a listing's next page starts after, if it has one.
-fn next(listed: &Value) -> Option<String> {
-    let cursor = text(&listed["cursor"]);
-    (!cursor.is_empty()).then_some(cursor.to_string())
+/// A line for each entry a listing set aside as unreadable: it is left
+/// behind.
+fn left_behind(aside: &[Malformed]) -> String {
+    let mut lines = String::new();
+    for m in aside {
+        let key = m.key.as_deref().unwrap_or("an entry");
+        lines += &format!("left      {key}, unreadable: {}\n", m.why);
+    }
+    lines
 }
 
 /// Moves `account` here to become a group run by `me`, in two runs: one
@@ -1160,29 +1174,27 @@ async fn start_import(
     );
     // Each space it governs or wrote in: a space it governs first, then its
     // files there, then its repo, which holds them.
-    let mut spaces = Vec::new();
     // Only a server that says it holds spaces has any to bring.
-    let described = theirs
-        .own_query("com.atproto.server.describeServer", &[])
-        .await?;
-    let holds = described["spacesAlpha"] == true;
-    let mut cursor = holds.then_some(String::new());
-    while let Some(after) = cursor.take() {
-        let mut page = vec![("limit", "100")];
-        page.extend((!after.is_empty()).then_some(("cursor", after.as_str())));
-        let listed = theirs
-            .own_query("com.atproto.space.listSpaces", &page)
-            .await?;
-        let uris = listed["spaces"].as_array().into_iter().flatten();
-        spaces.extend(uris.map(|s| text(&s["space"]).to_string()));
-        cursor = next(&listed);
+    let holds = space::spaces_alpha(&theirs.pds).await;
+    let holds = said(
+        "com.atproto.server.describeServer",
+        theirs.pds.base(),
+        holds,
+    )?;
+    let listing = holds.then(|| theirs.account().spaces(None, None));
+    let mut spaces = Vec::new();
+    for listing in listing.into_iter() {
+        let (read, aside) =
+            theirs.own_space("com.atproto.space.listSpaces", listing.all().await)?;
+        out += &left_behind(&aside);
+        spaces = read;
     }
     let (mut files, mut records) = (0, 0);
     let bring = &internal("importAccountSpace");
     for space in &spaces {
-        let at = [("space", space.as_str()), ("repo", did)];
-        let governs = space.starts_with(&format!("{SPACE_URI_PREFIX}{did}/"));
-        if governs {
+        let uri = space.to_string();
+        let at = [("space", uri.as_str()), ("repo", did)];
+        if space.authority == did {
             let meta = theirs
                 .own_bytes("com.atproto.space.exportSpaceMeta", &at[..1])
                 .await?;
@@ -1190,22 +1202,25 @@ async fn start_import(
             me.send(host, bring, &[("did", did), ("part", "meta")], meta, &kind)
                 .await?;
         }
-        let mut cursor = Some(String::new());
-        while let Some(after) = cursor.take() {
-            let mut page = at.to_vec();
-            page.extend((!after.is_empty()).then_some(("cursor", after.as_str())));
-            let listed = theirs
-                .own_query("com.atproto.space.listBlobs", &page)
-                .await?;
-            for cid in listed["cids"].as_array().into_iter().flatten() {
-                let at = [at[0], at[1], ("cid", text(cid))];
-                let blob = theirs.own_bytes("com.atproto.space.getBlob", &at).await?;
-                let (bytes, kind) = blob.context(format!("{space} has no file {}", text(cid)))?;
-                me.send(host, bring, &[("did", did), ("part", "blob")], bytes, &kind)
-                    .await?;
-                files += 1;
-            }
-            cursor = next(&listed);
+        let cids = theirs.account().blobs(space).all().await;
+        let (cids, aside) = theirs.own_space("com.atproto.space.listBlobs", cids)?;
+        out += &left_behind(&aside);
+        for cid in &cids {
+            let blob = theirs.account().blob(space, cid).await;
+            let blob = theirs.own_space("com.atproto.space.getBlob", blob)?;
+            let kind = blob
+                .mime_type
+                .as_deref()
+                .unwrap_or("application/octet-stream");
+            me.send(
+                host,
+                bring,
+                &[("did", did), ("part", "blob")],
+                blob.bytes.to_vec(),
+                kind,
+            )
+            .await?;
+            files += 1;
         }
         if let Some((repo, kind)) = theirs.own_bytes("com.atproto.space.getRepo", &at).await? {
             let kept = me
@@ -1311,4 +1326,27 @@ async fn seed(me: &Client, host: &Host, handle: &str, invite: &[String]) -> Resu
         out += &format!("invited    {who}\n");
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn says_each_entry_left_behind() {
+        let space = Malformed {
+            index: 2,
+            key: Some("at://did:plc:a/com.example.forum/main".into()),
+            why: "a space that is none".into(),
+        };
+        let cid = Malformed {
+            index: 0,
+            key: None,
+            why: "a blob's CID that is none".into(),
+        };
+        assert_eq!(
+            left_behind(&[space, cid]),
+            "left      at://did:plc:a/com.example.forum/main, unreadable: a space that is none\nleft      an entry, unreadable: a blob's CID that is none\n"
+        );
+    }
 }

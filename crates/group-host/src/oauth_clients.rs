@@ -85,7 +85,7 @@ fn is_loopback(id: &str) -> bool {
 /// What atproto takes the loopback client `id` to have registered, as
 /// the host names it to the person letting it in.
 fn loopback(id: &str) -> Result<Value, OAuthError> {
-    let mut metadata = oauth::loopback_metadata(id).map_err(|e| invalid_metadata(e.0))?;
+    let mut metadata = oauth::loopback_metadata(id).map_err(|e| invalid_metadata(e.message()))?;
     metadata["client_name"] = "An app on this device".into();
     Ok(metadata)
 }
@@ -265,7 +265,7 @@ impl Host {
                 "this client authenticates with private_key_jwt",
             ));
         };
-        let (header, _) = jose::parts(assertion).map_err(|e| invalid_client(e.0))?;
+        let (header, _) = jose::parts(assertion).map_err(|e| invalid_client(e.message()))?;
         let kid = header["kid"].as_str().unwrap_or_default();
         let uri = client.metadata["jwks_uri"].as_str().unwrap_or_default();
         let (keys, kept) = match client.metadata.get("jwks") {

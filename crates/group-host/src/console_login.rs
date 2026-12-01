@@ -89,7 +89,7 @@ pub(crate) struct Requests(pub Store);
 
 /// A store's failure, as the OAuth client takes it.
 pub(crate) fn unstored(e: anyhow::Error) -> StoreError {
-    StoreError::Failed(format!("{e:#}"))
+    StoreError::Failed(format!("{e:#}").into())
 }
 
 impl StateStore for Requests {

@@ -160,7 +160,7 @@ fn mac(headers: &HeaderMap, account: &Account, profile: &'static str) -> Result<
         .get("accept-signature")
         .and_then(|v| v.to_str().ok());
     let request = read_accept_signature(header.unwrap_or_default(), profile);
-    let request = request.map_err(|e| bad_mac(e.0))?;
+    let request = request.map_err(|e| bad_mac(e.message()))?;
     let request = request
         .ok_or_else(|| bad_mac(format!("a MAC must be asked for with tag \"{profile}\"")))?;
     // The share is a P-256 key, as reading the request checked, and so is
@@ -214,7 +214,10 @@ fn private(mut res: Response, vouched: Option<(&Mac, String)>) -> Response {
             header::ACCESS_CONTROL_EXPOSE_HEADERS,
             expose.parse().unwrap(),
         );
-        for (name, value) in mac_headers(&mac.request, mac.profile, &value, &mac.secret) {
+        // The covered header is the host's own, and the request was read
+        // by `read_accept_signature`: a Dictionary holds both.
+        let vouching = mac_headers(&mac.request, mac.profile, &value, &mac.secret);
+        for (name, value) in vouching.expect("a MAC of a header the host wrote") {
             let name = HeaderName::try_from(name).expect("a MAC header's name");
             headers.insert(name, value.parse().expect("a MAC header is ASCII"));
         }
@@ -292,7 +295,7 @@ pub async fn get_record(
             format!("no record {uri}"),
         )
     })?;
-    let vouched = record_header(&uri, &record.cid.to_string());
+    let vouched = record_header(&uri, &record.cid.to_string()).map_err(internal)?;
     let body = json!({"uri": uri, "cid": record.cid.to_string(), "value": value(&record.value)});
     Ok(private(Json(body).into_response(), Some((&mac, vouched))))
 }
@@ -356,7 +359,8 @@ pub async fn get_repo(
         [(header::CONTENT_TYPE, "application/vnd.dasl.star")],
         star(&commit, &records),
     );
-    Ok(private(res.into_response(), Some((&mac, commit.header()))))
+    let vouched = commit.header().map_err(internal)?;
+    Ok(private(res.into_response(), Some((&mac, vouched))))
 }
 
 pub async fn get_latest_commit(
@@ -368,10 +372,8 @@ pub async fn get_latest_commit(
     let mac = mac(&headers, &asked.account, COMMIT_MAC)?;
     let commit = commit(&asked, &head(&host, &asked)?);
     let body = json!({"commit": commit_json(&commit)});
-    Ok(private(
-        Json(body).into_response(),
-        Some((&mac, commit.header())),
-    ))
+    let vouched = commit.header().map_err(internal)?;
+    Ok(private(Json(body).into_response(), Some((&mac, vouched))))
 }
 
 /// The changes after `since`, a page at a time; each page carries the
@@ -422,10 +424,8 @@ pub async fn list_repo_ops(
         })
         .collect();
     let body = paged(json!({"ops": ops, "commit": commit_json(&commit)}), cursor);
-    Ok(private(
-        Json(body).into_response(),
-        Some((&mac, commit.header())),
-    ))
+    let vouched = commit.header().map_err(internal)?;
+    Ok(private(Json(body).into_response(), Some((&mac, vouched))))
 }
 
 /// A blob a record of the repo in the space references, served as a
@@ -501,7 +501,8 @@ pub(crate) async fn service_caller(
         .and_then(|v| v.to_str().ok())
         .and_then(|a| a.strip_prefix("Bearer "));
     let token = bearer.ok_or_else(|| unauthorized("AuthMissing", "service auth is required"))?;
-    let (_, claims) = service_auth::parts(token).map_err(|e| unauthorized("BadJwt", e.0))?;
+    let (_, claims) =
+        service_auth::parts(token).map_err(|e| unauthorized("BadJwt", e.message()))?;
     if claims.lxm.as_deref() != Some(lxm) {
         return Err(unauthorized(
             "BadJwtLexiconMethod",

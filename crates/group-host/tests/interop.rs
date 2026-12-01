@@ -238,7 +238,10 @@ async fn a_groups_repo_in_a_space_of_the_reference_pds() {
     let mut req = http
         .get(format!("{}/xrpc/com.atproto.space.getRepo", h.url))
         .query(&[("space", space.as_str()), ("repo", group.as_str())])
-        .header("accept-signature", accept_signature(COMMIT_MAC, &share));
+        .header(
+            "accept-signature",
+            accept_signature(COMMIT_MAC, &share).unwrap(),
+        );
     for (k, v) in sign_request(&key, &authorization, &group).unwrap() {
         req = req.header(k, v);
     }
@@ -379,7 +382,10 @@ async fn the_host_as_authority_for_a_member_on_the_reference_pds() {
         .unwrap()
         .into_iter()
         .collect();
-    headers.push(("accept-signature", accept_signature(RECORD_MAC, &share)));
+    headers.push((
+        "accept-signature",
+        accept_signature(RECORD_MAC, &share).unwrap(),
+    ));
     let (status, said, record) = get(
         &net.pds,
         "com.atproto.space.getRecord",

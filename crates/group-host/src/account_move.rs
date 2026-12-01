@@ -35,9 +35,8 @@ use crate::time::now_millis;
 use crate::xrpc::internal;
 use anyhow::Result;
 use atproto::did;
-use atproto::space::SPACE_URI_PREFIX;
 use atproto_client::oauth::{self as login, Session, SessionStore, StoreError};
-use atproto_client::xrpc::{self, Auth, Xrpc};
+use atproto_client::xrpc::{Auth, Malformed, Xrpc};
 use atproto_client::{service_auth, space};
 use atproto_server::Error;
 use axum::Json;
@@ -73,7 +72,7 @@ impl SessionStore for Moves {
         }
     }
 
-    fn delete(&self, did: &str) -> Result<(), StoreError> {
+    fn forget(&self, did: &str) -> Result<(), StoreError> {
         self.0.forget_oauth_session(did).map_err(unstored)
     }
 }
@@ -186,9 +185,17 @@ fn sign_in_again() -> Error {
 
 /// Whether the account's server refused a call as its token lapsed: a 401
 /// that does not ask for a nonce, which the client has sent again with.
-fn lapsed(e: &xrpc::Error) -> bool {
+fn lapsed(e: &space::Error) -> bool {
     e.xrpc()
         .is_some_and(|r| r.status == 401 && r.error != "use_dpop_nonce")
+}
+
+/// Logs the entries a listing of `nsid` for the moving account `did` set
+/// aside as unreadable: they are left behind.
+fn set_aside(did: &str, nsid: &str, malformed: &[Malformed]) {
+    for m in malformed {
+        tracing::warn!(did, nsid, index = m.index, key = ?m.key, why = %m.why, "left behind an entry its server listed that cannot be read");
+    }
 }
 
 impl Host {
@@ -227,7 +234,7 @@ impl Host {
         };
         session.map_err(|e| match e {
             login::Error::NoRefresh(_) => sign_in_again(),
-            e if e.refusal().is_some_and(|r| r.error == "invalid_grant") => sign_in_again(),
+            e if e.oauth().is_some_and(|r| r.error == "invalid_grant") => sign_in_again(),
             // Finished or cancelled while it was refreshed.
             login::Error::Ended(_) => none_here(),
             e => upstream(e),
@@ -252,67 +259,33 @@ impl Host {
     /// more, the session refreshed, if the server takes it as lapsed; of
     /// each answer, at most `at_most` bytes read. `nsid` names it in a
     /// failure.
-    async fn as_moving<T, F>(
+    async fn as_moving<T, E, F>(
         &self,
         (did, nsid, at_most): (&str, &str, usize),
         call: impl Fn(Xrpc, Auth) -> F,
     ) -> Result<T, Error>
     where
-        F: Future<Output = Result<T, xrpc::Error>>,
+        E: Into<space::Error>,
+        F: Future<Output = Result<T, E>>,
     {
         let (pds, auth) = self.moving_at(did, false, at_most).await?;
-        let said = match call(pds, auth).await {
+        let said = match call(pds, auth).await.map_err(Into::into) {
             Err(e) if lapsed(&e) => {
                 let (pds, auth) = self.moving_at(did, true, at_most).await?;
-                call(pds, auth).await
+                call(pds, auth).await.map_err(Into::into)
             }
             said => said,
         };
         said.map_err(|e| upstream(format!("{nsid}: {e}")))
     }
 
-    /// The JSON `nsid` of the account's server answers: a query with
-    /// `query`, or with `body`, a procedure (one that takes none with a
-    /// null body).
-    async fn moving_json(
-        &self,
-        did: &str,
-        nsid: &str,
-        query: &[(&str, &str)],
-        body: Option<&Value>,
-    ) -> Result<Value, Error> {
-        let input = body.filter(|b| !b.is_null());
-        let call = |pds: Xrpc, auth: Auth| async move {
-            match body {
-                None => pds.query(nsid, query, Some(&auth)).await,
-                Some(_) => pds.procedure(nsid, input, Some(&auth)).await,
-            }
-        };
+    /// The JSON the procedure `nsid` of the account's server answers,
+    /// with `body` (one that takes none with a null body).
+    async fn moving_procedure(&self, did: &str, nsid: &str, body: &Value) -> Result<Value, Error> {
+        let input = (!body.is_null()).then_some(body);
+        let call =
+            |pds: Xrpc, auth: Auth| async move { pds.procedure(nsid, input, Some(&auth)).await };
         self.as_moving((did, nsid, ANSWER_AT_MOST), call).await
-    }
-
-    /// The bytes `nsid` of the account's server answers, and their type;
-    /// none where it holds no repo of the account's.
-    async fn moving_bytes(
-        &self,
-        did: &str,
-        nsid: &str,
-        query: &[(&str, &str)],
-    ) -> Result<Option<(Vec<u8>, String)>, Error> {
-        let call = |pds: Xrpc, auth: Auth| async move {
-            let read = pds.query_raw(nsid, query, Some(&auth)).await;
-            let errored = read.as_ref().err().and_then(xrpc::Error::xrpc);
-            match errored.is_some_and(|r| r.error == "RepoNotFound") {
-                true => Ok(None),
-                false => read.map(Some),
-            }
-        };
-        let read = self.as_moving((did, nsid, REPO_AT_MOST), call).await?;
-        Ok(read.map(|(headers, bytes)| {
-            let kind = headers.get("content-type").and_then(|v| v.to_str().ok());
-            let kind = kind.unwrap_or("application/octet-stream").to_string();
-            (bytes.to_vec(), kind)
-        }))
     }
 
     /// The account's spaces, each brought here as its server serves them:
@@ -320,68 +293,46 @@ impl Host {
     /// which holds them. How many spaces, records and files.
     async fn bring_spaces(&self, m: &Session) -> Result<(usize, usize, usize), Error> {
         let did = m.did.as_str();
-        let mut spaces = Vec::new();
         // Only a server that says it holds spaces has any to bring: most do
         // not yet, and answer for a method they lack in no one way.
         let pds = Xrpc::new(self.guarded.clone(), &m.pds).at_most(ANSWER_AT_MOST);
-        let holds = space::spaces_alpha(&pds).await.map_err(upstream)?;
-        let mut cursor = holds.then_some(String::new());
-        while let Some(after) = cursor.take() {
-            let mut page = vec![("limit", "100")];
-            page.extend((!after.is_empty()).then_some(("cursor", after.as_str())));
-            let listed = self
-                .moving_json(did, "com.atproto.space.listSpaces", &page, None)
-                .await?;
-            let uris = listed["spaces"].as_array().into_iter().flatten();
-            spaces.extend(uris.filter_map(|s| s["space"].as_str().map(String::from)));
-            cursor = next(&listed);
+        if !space::spaces_alpha(&pds).await.map_err(upstream)? {
+            return Ok((0, 0, 0));
         }
+        let account = |pds: Xrpc, auth: Auth| space::Account::new(pds, auth, did);
+        let list = |pds, auth| account(pds, auth).spaces(None, None).all();
+        let nsid = "com.atproto.space.listSpaces";
+        let (spaces, aside) = self.as_moving((did, nsid, ANSWER_AT_MOST), list).await?;
+        set_aside(did, nsid, &aside);
         let (mut records, mut files) = (0, 0);
         for space in &spaces {
-            let at = [("space", space.as_str()), ("repo", did)];
-            let governs = space.starts_with(&format!("{SPACE_URI_PREFIX}{did}/"));
-            if governs {
-                let meta = self
-                    .moving_bytes(did, "com.atproto.space.exportSpaceMeta", &at[..1])
-                    .await?;
-                let (meta, _) = meta.ok_or(upstream(format!("{space} exported nothing")))?;
-                self.import_space_meta(did, &meta)?;
+            if space.authority == did {
+                let read = |pds, auth| async move { account(pds, auth).space_meta(space).await };
+                let nsid = "com.atproto.space.exportSpaceMeta";
+                let meta = self.as_moving((did, nsid, REPO_AT_MOST), read).await?;
+                self.take_space_meta(did, meta)?;
             }
-            let mut cursor = Some(String::new());
-            while let Some(after) = cursor.take() {
-                let mut page = at.to_vec();
-                page.extend((!after.is_empty()).then_some(("cursor", after.as_str())));
-                let listed = self
-                    .moving_json(did, "com.atproto.space.listBlobs", &page, None)
-                    .await?;
-                for cid in listed["cids"].as_array().into_iter().flatten() {
-                    let cid = cid.as_str().unwrap_or_default();
-                    let at = [at[0], at[1], ("cid", cid)];
-                    let blob = self
-                        .moving_bytes(did, "com.atproto.space.getBlob", &at)
-                        .await?;
-                    let (bytes, kind) =
-                        blob.ok_or(upstream(format!("{space} has no file {cid}")))?;
-                    self.upload_blob(did, &bytes, &kind)?;
-                    files += 1;
-                }
-                cursor = next(&listed);
+            let list = |pds, auth| account(pds, auth).blobs(space).all();
+            let nsid = "com.atproto.space.listBlobs";
+            let (cids, aside) = self.as_moving((did, nsid, ANSWER_AT_MOST), list).await?;
+            set_aside(did, nsid, &aside);
+            for cid in &cids {
+                let read = |pds, auth| async move { account(pds, auth).blob(space, cid).await };
+                let nsid = "com.atproto.space.getBlob";
+                let blob = self.as_moving((did, nsid, REPO_AT_MOST), read).await?;
+                let kind = blob.mime_type.as_deref();
+                let kind = kind.unwrap_or("application/octet-stream");
+                self.upload_blob(did, &blob.bytes, kind)?;
+                files += 1;
             }
-            if let Some((repo, _)) = self
-                .moving_bytes(did, "com.atproto.space.getRepo", &at)
-                .await?
-            {
-                records += self.import_space_repo(did, &repo)?.1;
+            let read = |pds, auth| async move { account(pds, auth).repo(space).await };
+            let nsid = "com.atproto.space.getRepo";
+            if let Some(repo) = self.as_moving((did, nsid, REPO_AT_MOST), read).await? {
+                records += self.take_space_repo(did, repo)?.1;
             }
         }
         Ok((spaces.len(), records, files))
     }
-}
-
-/// The cursor a listing's next page starts after, if it has one.
-fn next(listed: &Value) -> Option<String> {
-    let cursor = listed["cursor"].as_str().unwrap_or_default();
-    (!cursor.is_empty()).then_some(cursor.to_string())
 }
 
 /// Signs in to an account to move here, for the person signed in to the
@@ -473,8 +424,7 @@ pub async fn start_account_move(
         .await?;
     let (spaces, records, files) = host.bring_spaces(&m).await?;
     let ask = "com.atproto.identity.requestPlcOperationSignature";
-    host.moving_json(&m.did, ask, &[], Some(&Value::Null))
-        .await?;
+    host.moving_procedure(&m.did, ask, &Value::Null).await?;
     copied["spaces"] = json!({"spaces": spaces, "records": records, "blobs": files});
     Ok(Json(copied))
 }
@@ -501,7 +451,7 @@ pub async fn finish_account_move(
     let mut asked = creds(&host, &account.expect("a move's account"));
     asked["token"] = json!(code);
     let sign = "com.atproto.identity.signPlcOperation";
-    let signed = host.moving_json(&m.did, sign, &[], Some(&asked)).await?;
+    let signed = host.moving_procedure(&m.did, sign, &asked).await?;
     let done = host
         .complete_import_as(&me, &m.did, &signed["operation"])
         .await?;

@@ -876,7 +876,7 @@ async fn reads_only_with_a_credential_the_authority_issued() {
         (
             with(
                 "accept-signature",
-                accept_signature(RECORD_MAC, &other_key.public().did_key()),
+                accept_signature(RECORD_MAC, &other_key.public().did_key()).unwrap(),
             ),
             (400, "InvalidSpaceMac"),
         ),
@@ -888,7 +888,7 @@ async fn reads_only_with_a_credential_the_authority_issued() {
         (
             with(
                 "accept-signature",
-                accept_signature(COMMIT_MAC, &f.authority.key.public().did_key()),
+                accept_signature(COMMIT_MAC, &f.authority.key.public().did_key()).unwrap(),
             ),
             (400, "InvalidSpaceMac"),
         ),

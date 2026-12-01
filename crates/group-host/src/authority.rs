@@ -649,7 +649,7 @@ impl Host {
         );
         let pds = identity::pds(writer, &doc, self.guarded.guard())?;
         let at = Xrpc::new(self.guarded.clone(), &pds).at_most(ANSWER_AT_MOST);
-        let auth = Auth::bearer(&service_auth::sign(signing, &claims));
+        let auth = Auth::bearer(service_auth::sign(signing, &claims));
         let body = json!({ "space": space, "credentials": jtis });
         let told = at.procedure::<IgnoredAny>(NOTIFY_REVOKED, Some(&body), Some(&auth));
         told.await?;

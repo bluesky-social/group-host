@@ -260,7 +260,14 @@ fn space_repo(did: &str, space: &str) -> Vec<u8> {
     let note = encoded(
         json!({"$type": "com.example.note", "text": "the harbor", "image": {"$type": "blob", "ref": {"$link": photo}, "mimeType": "image/png", "size": 3}, "createdAt": "2026-11-01T00:00:00Z"}),
     );
-    let records = BTreeMap::from([("com.example.note/1".to_string(), note)]);
+    // And one that is no record, which the host keeps no copy of.
+    let records = BTreeMap::from([
+        ("com.example.note/1".to_string(), note),
+        (
+            "com.example.note/2".to_string(),
+            encoded(json!("no record")),
+        ),
+    ]);
     let mut hash = LtHash::default();
     for (path, value) in &records {
         let (collection, rkey) = path.split_once('/').unwrap();
@@ -313,10 +320,11 @@ async fn xrpc(
             Json(json!({"token": service_auth::sign(&old.key(), &claims)})).into_response()
         }
         // Two pages: the forum and an empty space of its own, then the
-        // calendar of someone else's it writes in.
+        // calendar of someone else's it writes in, and one that is no
+        // space, left behind.
         "com.atproto.space.listSpaces" => Json(match q.get("cursor") {
             None => json!({"spaces": [{"space": old.forum()}, {"space": old.empty()}], "cursor": "p2"}),
-            Some(_) => json!({"spaces": [{"space": "at:space/did:plc:elsewhere/com.example.calendar/main"}]}),
+            Some(_) => json!({"spaces": [{"space": "at:space/did:plc:elsewhere/com.example.calendar/main"}, {"space": "no space"}]}),
         })
         .into_response(),
         "com.atproto.space.exportSpaceMeta" => {
@@ -334,8 +342,9 @@ async fn xrpc(
             };
             octets(meta, "application/vnd.dasl.star")
         }
+        // The forum's photo, and a CID that is none, left behind.
         "com.atproto.space.listBlobs" => Json(match q["space"] == old.forum() {
-            true => json!({"cids": [Cid::of_raw(PHOTO).to_string()]}),
+            true => json!({"cids": [Cid::of_raw(PHOTO).to_string(), "no CID"]}),
             false => json!({"cids": []}),
         })
         .into_response(),

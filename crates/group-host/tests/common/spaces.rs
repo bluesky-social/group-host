@@ -255,7 +255,10 @@ pub fn signed(
         .into_iter()
         .collect();
     let (share, secret) = encapsulate(kem).unwrap();
-    headers.push(("accept-signature", accept_signature(profile, &share)));
+    headers.push((
+        "accept-signature",
+        accept_signature(profile, &share).unwrap(),
+    ));
     (headers, Mac { share, secret })
 }
 

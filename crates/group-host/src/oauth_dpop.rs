@@ -84,7 +84,7 @@ impl Host {
         };
         let secs = (now / 1000) as u64;
         let checked = dpop::verify(proof, &request, secs, PROOF_MAX_AGE, CLOCK_SKEW);
-        let dpop::Proof { jkt, claims, .. } = checked.map_err(|e| invalid(e.0))?;
+        let dpop::Proof { jkt, claims, .. } = checked.map_err(|e| invalid(e.message()))?;
         if !claims.nonce.is_some_and(|n| self.nonce_ok(&n, now)) {
             return Err(OAuthError::bad(
                 "use_dpop_nonce",

@@ -327,7 +327,7 @@ impl Host {
 /// token, signed with its key, for this host and `createAccount`.
 async fn proof(host: &Host, jwt: &str) -> Result<String, Error> {
     let bad = |why: &str| refused("InvalidToken", format!("not the account's token: {why}"));
-    let (_, claims) = service_auth::parts(jwt).map_err(|e| bad(&e.0))?;
+    let (_, claims) = service_auth::parts(jwt).map_err(|e| bad(e.message()))?;
     let did = claims.account().to_string();
     if !did.starts_with("did:plc:") {
         return Err(not_plc());

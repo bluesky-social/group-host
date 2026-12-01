@@ -405,7 +405,8 @@ async fn answer(
         let kem = fake.kem.lock().unwrap().clone().unwrap();
         let secret = decapsulate(&kem, &request.key_share).unwrap();
         let secret = if right { secret } else { [0; 32] };
-        for (name, value) in mac_headers(&request, COMMIT_MAC, &commit.header(), &secret) {
+        let vouching = mac_headers(&request, COMMIT_MAC, &commit.header().unwrap(), &secret);
+        for (name, value) in vouching.unwrap() {
             let name = axum::http::HeaderName::try_from(name).unwrap();
             res.headers_mut().insert(name, value.parse().unwrap());
         }

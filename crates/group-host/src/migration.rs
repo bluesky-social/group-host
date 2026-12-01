@@ -393,7 +393,7 @@ impl Host {
         query.extend_from_slice(extra);
         let at = Xrpc::new(self.guarded.clone(), pds).at_most(at_most);
         let read = at.query_raw(EXPORT, &query, None).await;
-        read.map(|(_, body)| body)
+        read.map(|reply| reply.body)
             .map_err(|e| source(format!("{EXPORT}: {e}")))
     }
 }

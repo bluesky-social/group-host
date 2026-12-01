@@ -911,16 +911,9 @@ impl Host {
         );
         let path = format!("/xrpc/{nsid}");
         let request = match procedure {
-            true => {
-                // Its length said, as a client's request says it: the
-                // lexicon check reads whether a request has a body from
-                // its headers.
-                let input = input.to_string();
-                Request::post(path)
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .header(header::CONTENT_LENGTH, input.len())
-                    .body(Body::from(input))
-            }
+            true => Request::post(path)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(input.to_string())),
             false => {
                 let mut url = reqwest::Url::parse("http://host/").expect("a URL");
                 url.set_path(&path);
