@@ -110,6 +110,24 @@ async fn certified(h: &Running, domain: &str) -> u16 {
 }
 
 #[tokio::test]
+async fn an_address_is_certified_while_its_group_is_on() {
+    let h = start(&[], false).await;
+    let (did, [alice, ..]) = group(&h).await;
+    // A proxy with no wildcard certificate gets one for the address as
+    // it is first asked for; for no other name under the handle domain.
+    assert_eq!(certified(&h, RIDERS).await, 200);
+    assert_eq!(certified(&h, "Riders.Groups.Test").await, 200);
+    assert_eq!(certified(&h, "www.riders.groups.test").await, 404);
+    assert_eq!(certified(&h, "hikers.groups.test").await, 404);
+    // The address stays the group's when it takes a handle elsewhere.
+    h.host.store.set_handle(&did, OWN, &[]).unwrap();
+    assert_eq!(certified(&h, RIDERS).await, 200);
+    let body = json!({"group": did});
+    assert_eq!(call(&h, &alice, "deactivateGroup", body).await.0, 200);
+    assert_eq!(certified(&h, RIDERS).await, 404);
+}
+
+#[tokio::test]
 async fn a_group_moves_to_its_own_domain_once_it_reaches_the_host() {
     // A host whose groups' domains reach it, as the proxy in front would.
     let console = [("CONSOLE_URL", "https://console.test")];
@@ -119,7 +137,6 @@ async fn a_group_moves_to_its_own_domain_once_it_reaches_the_host() {
     // Its handle its address, it has no domain of its own to move to.
     let said = call(&h, &alice, "putGroupDomain", body.clone()).await;
     assert_eq!(error(&said), (400, "NoOwnDomain"));
-    assert_eq!(certified(&h, RIDERS).await, 404);
 
     h.host.store.set_handle(&did, OWN, &[]).unwrap();
     // Certificates for its domain and www. under it, before it is switched

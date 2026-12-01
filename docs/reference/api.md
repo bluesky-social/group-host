@@ -80,7 +80,7 @@ these too. A request to the host's own name never does:
 | --- | --- |
 | `GET`, `HEAD` `https://<address>/` | redirects to the group's page in the console while the group is on. Any other path, besides `/.well-known/` and `/xrpc/`, which the host keeps for itself there, is a plain 404 |
 | `https://<address>/<path>`, `https://www.<domain>/<path>` | while the group is served at its own domain, redirect (301) to the same path and query there |
-| `GET /tls/ask?domain=<domain>` | answers 200 if the proxy in front may get a certificate for `domain`, and 404 otherwise. A domain qualifies if it's a group's own domain, or `www.` under it, while the group is on, whether or not the group is served there yet |
+| `GET /tls/ask?domain=<domain>` | answers 200 if the proxy in front may get a certificate for `domain`, and 404 otherwise. A domain qualifies while its group is on: the group's address, or its own domain or `www.` under it, whether or not the group is served there yet |
 
 ## Membership
 

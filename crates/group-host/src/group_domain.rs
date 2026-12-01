@@ -216,9 +216,11 @@ pub async fn delete_group_domain(
     Ok(Json(json!({})))
 }
 
-/// Whether a proxy in front may get a certificate for `domain`: the own
-/// domain of a group that is on, or `www.` under it, whether or not it is
-/// switched on yet, so that the host can check the domain reaches it.
+/// Whether a proxy in front may get a certificate for `domain`, for a
+/// group that is on: its address, which a proxy with no wildcard
+/// certificate for the handle domain gets as it is first asked for; or
+/// its own domain, or `www.` under it, whether or not it is switched on
+/// yet, so that the host can check the domain reaches it.
 pub async fn tls_ask(
     State(host): State<Arc<Host>>,
     Query(p): Query<HashMap<String, String>>,
@@ -228,13 +230,14 @@ pub async fn tls_ask(
     let domain = asked.strip_prefix("www.").unwrap_or(&asked);
     let account = host.store.account(domain).ok().flatten();
     let group = account.filter(|a| a.handle == domain).map(|a| a.did);
-    let ours = group.filter(|g| {
+    let own = group.filter(|g| {
         host.own_domain(g)
             .ok()
             .flatten()
             .is_some_and(|d| d == domain)
     });
-    match ours.filter(|g| host.active(g).is_ok()) {
+    let addressed = || host.store.addressed(&asked).ok().flatten();
+    match own.or_else(addressed).filter(|g| host.active(g).is_ok()) {
         Some(_) => StatusCode::OK,
         None => StatusCode::NOT_FOUND,
     }

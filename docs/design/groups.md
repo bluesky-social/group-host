@@ -134,9 +134,11 @@ paths. Any handle change switches it off, and so does
 `deleteGroupDomain`.
 
 A proxy in front of the host asks `/tls/ask` before getting a
-certificate. It answers yes for a switched-on group's own-domain handle
-and `www.` under it, even before serving there is on, so the reach
-check can succeed ([deploying](../deploying.md)).
+certificate. It answers yes for a switched-on group's address, so the
+proxy needs no wildcard certificate for `HANDLE_DOMAIN`. It also
+answers yes for the group's own-domain handle and `www.` under it, even
+before serving there is on, so the reach check can succeed
+([deploying](../deploying.md)).
 
 ## Switching off, on and deleting
 

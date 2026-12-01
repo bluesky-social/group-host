@@ -97,6 +97,22 @@ sudo install -d -o 1000 -g 1000 /var/lib/group-host
 docker compose up -d
 ```
 
+### A proxy on the machine
+
+If your proxy runs on the machine itself rather than in docker, publish the two ports on the loopback address only. Put a `docker-compose.override.yml` beside the compose file, which compose reads with it:
+
+```yaml
+services:
+  host:
+    ports:
+      - "127.0.0.1:2600:2600"
+  console:
+    ports:
+      - "127.0.0.1:2601:2601"
+```
+
+Then the proxy reaches the host at `127.0.0.1:2600` and the console at `127.0.0.1:2601`, wherever the examples below say `group-host:2600` and `group-host-console:2601`. The compose file still names the external network, so create it as above even though the proxy doesn't join it.
+
 ## Routing through the proxy
 
 The console passes the host's paths on to it: `/console/`, `/xrpc/`, `/oauth/`, `/.well-known/` and `/img/`. It uses `fetch`, which can't carry a websocket. Relays read a PDS's repos through `com.atproto.sync.subscribeRepos`, which is a websocket, so it must reach the host directly. So the proxy splits by path. It sends `/xrpc/*`, `/oauth/*`, `/.well-known/*` and `/img/*` to `group-host:2600`, and everything else to `group-host-console:2601`. The console's pages and `/console/*` work through the console.
@@ -109,7 +125,7 @@ The host's [limits](design/limits.md) count each person by the address in `X-For
 
 A group's handle is its name followed by the handle domain, such as `hikers.groups.example.com`. Anyone resolving the handle asks `https://hikers.groups.example.com/.well-known/atproto-did`. The host answers with the DID of the group that the request's `Host` header names. So every handle must reach the host over https, including those of groups made after the host was set up.
 
-You need a wildcard DNS record for the handle domain, a wildcard certificate (which needs a DNS challenge) or on-demand TLS, and a proxy rule sending those names to the host. A Caddyfile for both domains:
+You need a wildcard DNS record for the handle domain, a certificate for each handle, and a proxy rule sending those names to the host. A Caddyfile for both domains, with a wildcard certificate (which needs a DNS challenge):
 
 ```
 group.example.com {
@@ -137,9 +153,26 @@ group.example.com {
 
 `lb_try_duration` holds each request through the second or two the host is down while it restarts. The body limit sits above the upload limit. How groups are named and made is in [Groups](design/groups.md).
 
+If you'd rather not give the proxy DNS credentials, it can get each handle's certificate the first time someone asks for it. Before it does, it asks the host at `/tls/ask?domain=<name>`. The host answers 200 for the address of a group that's on, and 404 for any other name under the handle domain. So nobody can spend the proxy's certificate limits on made-up names. In place of the wildcard block above:
+
+```
+{
+	on_demand_tls {
+		ask http://group-host:2600/tls/ask
+	}
+}
+
+*.groups.example.com {
+	tls {
+		on_demand
+	}
+	reverse_proxy group-host:2600
+}
+```
+
 ## Groups' own domains
 
-A group that takes a handle on a domain of its own, such as `riders.org`, may have the host serve it there from its settings ([its own domain](design/groups.md#its-own-domain)). The group points the domain's A and AAAA records, and `www.` under it, at the host's addresses. The proxy can't know those domains ahead of time, so it gets each one's certificate the first time someone asks for it. Before it does, it asks the host at `/tls/ask?domain=<domain>`. The host answers 200 only for a group's own domain, or `www.` under it, while the group is on. So nobody can point DNS at the host and spend its certificate limits. Every other name goes to the host unchanged, and the host redirects there or answers nothing:
+A group that takes a handle on a domain of its own, such as `riders.org`, may have the host serve it there from its settings ([its own domain](design/groups.md#its-own-domain)). The group points the domain's A and AAAA records, and `www.` under it, at the host's addresses. The proxy can't know those domains ahead of time, so it gets each one's certificate the first time someone asks for it, asking `/tls/ask` first as above. The host answers 200 for a group's own domain, or `www.` under it, while the group is on. So nobody can point DNS at the host and spend its certificate limits. Every other name goes to the host unchanged, and the host redirects there or answers nothing. One `on_demand_tls` block serves both this and the handles:
 
 ```
 {
