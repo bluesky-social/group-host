@@ -70,7 +70,7 @@ group's requests in it, while an MCP client acts in one group.
 
 | Command                                                                        | What it does                                                           |
 | ------------------------------------------------------------------------------ | ---------------------------------------------------------------------- |
-| `rule set <group> --title <title> --text <words> [--order <n>] [--rule <key>]` | writes a rule as the group, either the one `--rule` names or a new one |
+| `rule set <group> --title <title> --text <words> [--order <n>] [--rule <key>]` | writes a rule as the group: a new one, or with `--rule` the existing one whose key, a TID, it names; a key that is no TID is refused before the host is asked |
 | `rule delete <group> <rule>`                                                   | deletes a rule by its key                                              |
 
 ### label

@@ -16,6 +16,7 @@
 
 use atproto::AtUri;
 use atproto::space::{SpaceRecordUri, SpaceRef};
+use atproto::syntax::is_tid;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
@@ -520,6 +521,17 @@ fn rkey(described: String) -> Value {
     json!({"type": "string", "format": "record-key", "description": described})
 }
 
+/// The key of a record of a lexicon whose keys are `key`: a TID's is
+/// told of as one.
+fn key_of(described: String, key: &Value) -> Value {
+    match key.as_str() {
+        Some("tid") => {
+            json!({"type": "string", "format": "tid", "description": format!("{described} A TID.")})
+        }
+        _ => rkey(described),
+    }
+}
+
 /// `schema`'s properties, without `name`; whether it required it.
 fn drop(schema: &mut Value, name: &str) -> bool {
     let properties = schema["properties"].as_object_mut();
@@ -595,7 +607,7 @@ impl Docs {
                 let key = match at {
                     At::Named(n) => {
                         let said = format!("Which {kind}: its record's key.");
-                        add(&mut input, n, rkey(said), true);
+                        add(&mut input, n, key_of(said, &main["key"]), true);
                         Key::Named(n.to_string())
                     }
                     At::Did(n) => {
@@ -606,9 +618,10 @@ impl Docs {
                     }
                     At::New(n) => {
                         let said = format!(
-                            "Which {kind} to change: its record's key. Left out, a new one."
+                            "Which {kind} to change: an existing one's record key. Left out, a \
+                             new one."
                         );
-                        add(&mut input, n, rkey(said), false);
+                        add(&mut input, n, key_of(said, &main["key"]), false);
                         Key::New(n.to_string())
                     }
                 };
@@ -848,6 +861,15 @@ pub fn plan(tool: &Tool, args: &Value, now: &str) -> Result<Plan, String> {
                 Key::Named(n) => Some(given(&mut input, n)?),
                 Key::New(n) => given(&mut input, n).ok(),
             };
+            if let (Some(rkey), Key::Named(n) | Key::New(n)) = (&rkey, key) {
+                let tid = tool.input_schema["properties"][n]["format"] == "tid";
+                if tid && !is_tid(rkey) {
+                    return Err(format!(
+                        "{n} takes an existing record's key, a TID such as 3lbz2ohtwyc2x, not \
+                         {rkey:?}"
+                    ));
+                }
+            }
             let record = match &tool.action {
                 Action::Put { stamp: true, .. } => Some(stamped(input, collection)),
                 Action::Put { .. } => {

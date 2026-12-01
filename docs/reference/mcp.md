@@ -86,7 +86,7 @@ keeps the group's avatar unless given one already uploaded.
 
 | Tool          | Command       | Lexicon               | What it does                                                                                                                                 |
 | ------------- | ------------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `rule_set`    | `rule set`    | `org.atgrp.rule` | writes a rule in the members space as the group. It writes the one `rule` names by its key, or without one a new rule keyed by the host's clock |
+| `rule_set`    | `rule set`    | `org.atgrp.rule` | writes a rule in the members space as the group. It writes the existing one `rule` names by its key, a TID, or without one a new rule keyed by the host's clock. A `rule` that is no TID is refused before the host is asked |
 | `rule_delete` | `rule delete` | `org.atgrp.rule` | deletes the rule `rule` names                                                                                                                |
 
 ## label

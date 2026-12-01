@@ -147,9 +147,9 @@ async fn starts_shows_and_runs_a_group() {
     ok(&alice, &["invite", "send", &did, bob, "--undo"]).await;
     let listed = said(&ok(&alice, &["invite", "list", &did]).await);
     assert_eq!(listed["invites"], json!([]), "{listed}");
-    // None waiting, there is none to take back.
+    // None waiting, there is none to take back, said without asking.
     let said_so = fails(&alice, &["invite", "send", &did, bob, "--undo"]).await;
-    assert!(said_so.contains("InviteNotFound"), "{said_so}");
+    assert!(said_so.contains("there is no invite to"), "{said_so}");
 
     let me = net().accounts[0].did.clone();
     let assigned = ok(&alice, &["member", "assign", &did, &me, "admin,member,"]).await;
@@ -248,6 +248,15 @@ async fn writes_the_groups_rules_roles_and_profile() {
     );
     ok(&alice, &["rule", "delete", group, &rkey]).await;
     assert_eq!(kept(&members, "rule", &rkey), None);
+    // A rule is named by its key, a TID, refused otherwise before asking.
+    let said_so = fails(
+        &alice,
+        &[
+            "rule", "set", group, "--rule", "be-kind", "--title", "Be kind", "--text", "",
+        ],
+    )
+    .await;
+    assert!(said_so.contains("a TID"), "{said_so}");
 
     // A role, a bot's, with what it may do and give; added to, and back.
     let role = [

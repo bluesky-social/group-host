@@ -51,7 +51,8 @@ profile
                          field away; --join-policy changes its config
 rule
   rule set <group> --title <title> --text <words> [--order <n>] [--rule <key>]
-                         write a rule: the one --rule names, or a new one
+                         write a new rule, or with --rule the existing one whose key
+                         (a TID, the end of its record's URI) it names
   rule delete <group> <rule>
                          delete a rule
 label
@@ -832,8 +833,8 @@ async fn carry_out(me: &Client, host: &Host, group: &str, plan: Plan) -> Result<
             let invites = listed["invites"].as_array().into_iter().flatten();
             let mut waiting = invites.filter(|i| i["invitee"] == person.as_str());
             let uri = waiting.next().map(|i| text(&i["uri"]).to_string());
-            let record = uri.as_deref().map(SpaceRecordUri::parse).transpose()?;
-            let rkey = record.map(|r| r.rkey).unwrap_or_default();
+            let uri = uri.with_context(|| format!("there is no invite to {person} to undo"))?;
+            let rkey = SpaceRecordUri::parse(&uri)?.rkey;
             let inbox = inbox_of(&person);
             let session = GroupSession::start(me, host, group, &inbox).await?;
             let body =

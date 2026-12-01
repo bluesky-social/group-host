@@ -1108,7 +1108,7 @@ async fn the_atgrp_command() {
     let heard = write(&calendar, "com.atproto.space.createSpace", space).await;
     expect("createSpace", &heard, 200, json!("<object>"));
     // `invite send`, and `--undo`, which finds it by `listInvites`; with
-    // none waiting, it deletes at an empty key.
+    // none waiting, it says so and asks nothing.
     let inbox = inbox_of(&carol.did);
     let invite = json!({"repo": g, "space": inbox, "collection": format!("{NS}.invite"),
         "record": {"$type": format!("{NS}.invite"), "createdAt": "2026-11-30T00:00:00Z", "message": "Ride with us"}});
@@ -1138,13 +1138,6 @@ async fn the_atgrp_command() {
         &write(&inbox, "com.atproto.space.deleteRecord", undo).await,
         200,
         json!("<object>"),
-    );
-    let none = json!({"repo": g, "space": inbox, "collection": format!("{NS}.invite"), "rkey": ""});
-    refused(
-        "deleteRecord at no key",
-        &write(&inbox, "com.atproto.space.deleteRecord", none).await,
-        400,
-        "InviteNotFound",
     );
     // `mod label`, and `--undo`, which finds the label first.
     let label = json!({"repo": g, "space": members, "collection": "com.atproto.label.record",

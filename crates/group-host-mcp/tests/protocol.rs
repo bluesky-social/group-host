@@ -133,10 +133,7 @@ fn makes_each_schema_from_the_lexicons() {
 
     // A rule to change, or none for a new one; one to delete.
     let rule = tool("rule_set");
-    assert_eq!(
-        rule.input_schema["properties"]["rule"]["format"],
-        "record-key"
-    );
+    assert_eq!(rule.input_schema["properties"]["rule"]["format"], "tid");
     assert_eq!(rule.input_schema["required"], json!(["title", "text"]));
     assert_eq!(
         tool("rule_delete").input_schema["required"],
@@ -420,16 +417,29 @@ fn plans_a_record_written_as_the_group() {
         planned("rule_set", json!({"title": "Be kind", "text": ""})),
         Ok(write("members", "rule", None, Some(rule.clone())))
     );
+    let tid = "3lbz2ohtwyc2x";
     assert_eq!(
         planned(
             "rule_set",
-            json!({"rule": "3k", "title": "Be kind", "text": ""})
+            json!({"rule": tid, "title": "Be kind", "text": ""})
         ),
-        Ok(write("members", "rule", Some("3k"), Some(rule)))
+        Ok(write("members", "rule", Some(tid), Some(rule)))
+    );
+    // A rule is keyed by a TID: anything else is no rule's, said before
+    // anything is asked.
+    assert_eq!(
+        planned(
+            "rule_set",
+            json!({"rule": "be-kind", "title": "Be kind", "text": ""})
+        ),
+        Err(
+            "rule takes an existing record's key, a TID such as 3lbz2ohtwyc2x, not \"be-kind\""
+                .into()
+        )
     );
     assert_eq!(
-        planned("rule_delete", json!({"rule": "3k"})),
-        Ok(write("members", "rule", Some("3k"), None))
+        planned("rule_delete", json!({"rule": tid})),
+        Ok(write("members", "rule", Some(tid), None))
     );
     assert_eq!(
         planned("rule_delete", json!({"rule": 3})),
