@@ -93,6 +93,17 @@ async fn a_group_switched_off_is_read_by_nobody() {
     let (_, repos) = get(&h, "com.atproto.sync.listRepos", "", &[]).await;
     assert_eq!(repos["repos"][0]["active"], false);
     assert_eq!(repos["repos"][0]["status"], "deactivated");
+    let (_, said) = get(
+        &h,
+        "com.atproto.sync.getRepoStatus",
+        &format!("did={did}"),
+        &[],
+    )
+    .await;
+    assert_eq!(
+        said,
+        json!({"did": did, "active": false, "status": "deactivated"})
+    );
     let members = members_space(&did);
     let hosted = h.host.store.space(&members).unwrap().unwrap();
     assert!(
@@ -203,6 +214,15 @@ async fn a_group_switched_off_is_read_by_nobody() {
     .await;
     assert_eq!(status, 200);
     assert!(!h.host.activate_account(&did).unwrap());
+    let (_, said) = get(
+        &h,
+        "com.atproto.sync.getRepoStatus",
+        &format!("did={did}"),
+        &[],
+    )
+    .await;
+    let head = h.host.store.head(&did).unwrap().unwrap();
+    assert_eq!(said, json!({"did": did, "active": true, "rev": head.rev}));
 
     // The relays heard of each.
     let events = h.host.store.events_after(0, 1000).unwrap();
@@ -357,6 +377,18 @@ async fn a_group_the_directory_would_not_end_is_deleted_again() {
     let (status, deleted) = call(&h, &alice, "deleteGroup", &did).await;
     assert_eq!((status, deleted), (200, json!({"tombstoned": true})));
     assert!(h.host.store.account(&did).unwrap().is_none());
+    // Gone from the host, it is no repo here, as the reference PDS says.
+    let (status, said) = get(
+        &h,
+        "com.atproto.sync.getRepoStatus",
+        &format!("did={did}"),
+        &[],
+    )
+    .await;
+    assert_eq!(
+        (status, said["error"].as_str()),
+        (400, Some("RepoNotFound"))
+    );
 }
 
 #[tokio::test]

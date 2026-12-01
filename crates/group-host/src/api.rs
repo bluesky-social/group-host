@@ -212,6 +212,23 @@ pub async fn get_latest_commit(State(host): State<Arc<Host>>, Query(p): Query<Pa
     Ok(Json(json!({"cid": head.cid.to_string(), "rev": head.rev})))
 }
 
+/// Whether a repo here is active, as a PDS says it: its `rev` while it
+/// is, its `status` while it is switched off. A deleted account is gone
+/// from the host, so it answers `RepoNotFound`, as the reference PDS does.
+pub async fn get_repo_status(State(host): State<Arc<Host>>, Query(p): Query<Params>) -> Answer {
+    let did = param(&p, "did")?;
+    let account = host.store.account(did).map_err(internal)?;
+    let did = account.map(|a| a.did).ok_or_else(|| repo_not_found(did))?;
+    if host.deactivation(&did)?.is_some() {
+        return Ok(Json(
+            json!({"did": did, "active": false, "status": "deactivated"}),
+        ));
+    }
+    let head = host.store.head(&did).map_err(internal)?;
+    let head = head.expect("an account has a repo");
+    Ok(Json(json!({"did": did, "active": true, "rev": head.rev})))
+}
+
 /// The page size of the sync methods that list a host's repos or a repo's
 /// blobs, as atproto's lexicons have it: 1 to 1000, 500 unless asked; a
 /// relay crawling the host asks for 1000.

@@ -261,6 +261,10 @@ pub(crate) fn routes(host: Arc<Host>) -> Router {
             "/xrpc/com.atproto.sync.getLatestCommit",
             get(api::get_latest_commit),
         )
+        .route(
+            "/xrpc/com.atproto.sync.getRepoStatus",
+            get(api::get_repo_status),
+        )
         .route("/xrpc/com.atproto.sync.listRepos", get(api::list_repos))
         .route("/xrpc/com.atproto.sync.getBlob", get(api::get_blob))
         .route("/xrpc/com.atproto.sync.listBlobs", get(api::list_blobs))

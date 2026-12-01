@@ -2140,7 +2140,15 @@ async fn grain() {
         Body::Empty,
     )
     .await;
-    refused("getRepoStatus", &heard, 501, "MethodNotImplemented");
+    // Read by `accounts::gone` (atproto_client::sync::repo_status): an
+    // active group, at its head's revision.
+    let rev = h.host.store.head(g).unwrap().unwrap().rev;
+    expect(
+        "getRepoStatus",
+        &heard,
+        200,
+        json!({"active": true, "rev": rev}),
+    );
 
     // The views, at a member's PDS, which proxies each call here.
     let view = |who: &Authority, method: &str, nsid: &str, query: &str, input: Option<Json>| {
