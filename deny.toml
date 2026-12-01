@@ -36,7 +36,31 @@ allow = [
 confidence-threshold = 0.9
 
 [bans]
-multiple-versions = "allow"
+# Two versions of a crate fail the check, so a dependency of ours that
+# drifts from the version the rest of the tree builds on is caught where
+# it lands. Those let off are pairs no crate here can close: each second
+# version comes in under another crate, named in its reason. An entry
+# that no longer matches is reported, and goes.
+multiple-versions = "deny"
+skip = [
+  { crate = "sha2@0.11.1", reason = "atproto's k256 and p256 0.14; atproto and the host take 0.10" },
+  { crate = "hmac@0.13.0", reason = "atproto's k256 and p256 0.14 (rfc6979, hkdf); atproto and the host take 0.12" },
+  { crate = "digest@0.11.3", reason = "sha2 0.11 and hmac 0.13, above" },
+  { crate = "block-buffer@0.12.1", reason = "digest 0.11, above" },
+  { crate = "crypto-common@0.2.2", reason = "digest 0.11 and elliptic-curve 0.14, above" },
+  { crate = "cpufeatures@0.3.1", reason = "sha2 0.11, chacha20 and blake3; sha2 0.10 takes 0.2" },
+  { crate = "rand_core@0.10.1", reason = "elliptic-curve 0.14 and hickory's rand 0.10; atproto and the host take 0.6" },
+  { crate = "rand_core@0.9.5", reason = "tungstenite's rand 0.9" },
+  { crate = "rand@0.9.5", reason = "tungstenite 0.29" },
+  { crate = "rand@0.10.3", reason = "hickory 0.26, which atproto resolves handles with" },
+  { crate = "getrandom@0.3.4", reason = "rand_core 0.9, above" },
+  { crate = "getrandom@0.4.3", reason = "rand_core 0.10, tempfile and jobserver; rand_core 0.6 and ring take 0.2" },
+  { crate = "r-efi@5.3.0", reason = "getrandom 0.3, above (UEFI only)" },
+  { crate = "windows-sys@0.52.0", reason = "ring's and others' Windows builds; the rest take 0.61" },
+  { crate = "base64@0.23.1", reason = "hyper-util; atproto, axum and reqwest take 0.22" },
+  { crate = "webpki-roots@0.26.11", reason = "tokio-tungstenite 0.29, which re-exports 1.0 through it" },
+  { crate = "syn@2.0.119", reason = "proc macros not yet on syn 3 (tracing-attributes, zerocopy-derive)" },
+]
 # The path dependencies between the workspace's crates have no version;
 # they are let off as none of the crates is published (Cargo.toml).
 wildcards = "deny"

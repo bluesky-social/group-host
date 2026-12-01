@@ -247,12 +247,15 @@ words into its markup rather than saying a message
 
 `cargo deny check` holds the dependencies to `deny.toml`: no advisory of
 the RustSec database, unmaintained and unsound crates and yanked
-versions too; a permissive licence for every one; and crates from
-crates.io and the atproto registry alone. An advisory is fixed by an
-upgrade, never ignored. The advisories are read as they are at the run,
-so `check` can fail on `main` the day one is published, with nothing
-changed. `just setup` installs it (`cargo install --locked cargo-deny`);
-CI runs 0.22.0.
+versions too; a permissive licence for every one; crates from
+crates.io and the atproto registry alone; and one version of each crate,
+but for the pairs `skip` lets off, each brought in under a crate this
+workspace does not control, with the reason why. A dependency of ours
+takes the version the rest of the tree builds on rather than adding a
+skip. An advisory is fixed by an upgrade, never ignored. The advisories
+are read as they are at the run, so `check` can fail on `main` the day
+one is published, with nothing changed. `just setup` installs it
+(`cargo install --locked cargo-deny`); CI runs 0.22.0.
 
 No crate has unsafe code: `[workspace.lints.rust]` in `Cargo.toml`
 forbids it, and each crate takes the workspace's lints, so the build
