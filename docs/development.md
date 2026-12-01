@@ -59,6 +59,15 @@ holds, which is 100% of lines and functions, with tests and the harness
 left out. A test that starts the host or the command as a binary stops
 it with SIGTERM, so it exits cleanly and writes the coverage it counted.
 
+`crates/group-host/tests/replay.rs` sends the host the requests its
+callers send, each written out as that caller sends it: the console's
+server with the browser's cookie, `atgrp`, an MCP client, the example
+apps, and grain, both as a group's app and through its views at a
+member's PDS. For each answer it checks only the fields that caller
+reads. A change that alters how the host reads a request, or what a
+caller gets back, fails there. When a caller changes what it sends, or
+a new caller arrives, its requests go there too.
+
 ## The console, end to end
 
 `just e2e` uses the console the way people do, in Chromium, with
