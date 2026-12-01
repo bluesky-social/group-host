@@ -599,21 +599,27 @@ async fn takes_the_loopback_client_as_atproto_has_it() {
     assert_eq!(named.metadata["redirect_uris"], json!([REDIRECT]));
     assert_eq!(named.metadata["scope"], "atproto repo:x");
     for (id, refused) in [
-        ("http://localhost?client_name=x", "names client_name"),
-        ("http://localhost/?scope=atproto&scope=atproto", "one scope"),
+        (
+            "http://localhost?client_name=x",
+            "client_name is not a loopback client's",
+        ),
+        (
+            "http://localhost/?scope=atproto&scope=atproto",
+            "two scopes",
+        ),
         (
             "http://localhost?redirect_uri=https%3A%2F%2Fapp.test%2F",
-            "127.0.0.1",
+            "is on http",
         ),
         (
             "http://localhost?redirect_uri=http%3A%2F%2F127.0.0.1.evil.example%2Fcb",
-            "127.0.0.1",
+            "is to 127.0.0.1 or [::1]",
         ),
         (
             "http://localhost?redirect_uri=https%3A%2F%2F127.0.0.1%2Fcb",
-            "127.0.0.1",
+            "is on http",
         ),
-        ("http://localhost?redirect_uri=nonsense", "127.0.0.1"),
+        ("http://localhost?redirect_uri=nonsense", "is on http"),
     ] {
         let e = h.host.client(id, now).await.unwrap_err();
         assert!(e.description.contains(refused), "{id}: {}", e.description);

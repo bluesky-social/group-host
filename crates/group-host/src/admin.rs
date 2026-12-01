@@ -8,7 +8,8 @@ use crate::group_api::signed_in;
 use crate::logs::Asked;
 use crate::rbac::INTERNAL;
 use crate::space_api::forbidden;
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
+use atproto_server::Error;
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::HeaderMap;
@@ -17,7 +18,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-type Answer = Result<Json<Value>, XrpcError>;
+type Answer = Result<Json<Value>, Error>;
 
 /// How often the lines logged and the counts are written.
 pub const FLUSH: Duration = Duration::from_secs(1);
@@ -26,7 +27,7 @@ pub const FLUSH: Duration = Duration::from_secs(1);
 const PRUNE: Duration = Duration::from_secs(60);
 
 /// The caller of `lxm`, who must be one of the host's operators.
-async fn operator(host: &Host, headers: &HeaderMap, lxm: &str) -> Result<String, XrpcError> {
+async fn operator(host: &Host, headers: &HeaderMap, lxm: &str) -> Result<String, Error> {
     let who = signed_in(host, headers, lxm).await?;
     if !host.config.host_admins.contains(&who) {
         return Err(forbidden("only this host's operators may read this"));
@@ -45,7 +46,7 @@ pub async fn get_logs(
     tracing::info!(did, asked = asked.said(), "logs read");
     // What was logged up to now, this read's own line with it.
     let read = host.logs.flush().and_then(|()| host.logs.read(&asked));
-    let lines = read.map_err(XrpcError::internal)?;
+    let lines = read.map_err(internal)?;
     let lines: Vec<Value> = lines
         .into_iter()
         .map(|line| json!({"line": line}))
@@ -70,7 +71,7 @@ pub async fn get_stats(
     let days = asked.days.unwrap_or(7);
     let now = crate::time::now_millis();
     let report = counted.and_then(|()| host.stats.report(&host.store, days, now));
-    Ok(Json(report.map_err(XrpcError::internal)?))
+    Ok(Json(report.map_err(internal)?))
 }
 
 /// Writes the lines logged and the counts every `every`, and lets go of

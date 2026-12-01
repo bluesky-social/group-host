@@ -8,7 +8,6 @@ use atproto::{Cid, Commit, PublicKey, car, drisl};
 use common::start;
 use group_host::repo::Write;
 use group_host::store::{Account, Head, Store};
-use group_host::xrpc::XrpcError;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -530,12 +529,17 @@ fn a_commit_builds_on_the_head_it_read() {
 }
 
 #[test]
-fn says_what_went_wrong_inside() {
-    let err = XrpcError::internal("the database is gone");
+fn says_what_went_wrong_inside_to_the_log_alone() {
+    let err = group_host::xrpc::internal("the database is gone");
     assert_eq!(
-        (err.status.as_u16(), err.error, err.message.as_str()),
+        (
+            err.status.as_u16(),
+            err.error.as_ref(),
+            err.message.as_str()
+        ),
         (500, "InternalServerError", "the database is gone")
     );
+    assert_eq!(err.body()["message"], "Internal Server Error");
 }
 
 #[tokio::test]

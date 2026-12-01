@@ -41,12 +41,13 @@ use crate::observe;
 use crate::secrets::Secrets;
 use crate::store::Store;
 use crate::time::now_millis;
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
 use atproto::oauth::{Callback, ClientKeys, WebClient, client_jwk};
 use atproto::{Curve, Keypair, jose};
 use atproto_client::guard::Guarded;
 use atproto_client::identity::Resolver;
 use atproto_client::oauth::{self as login, Authorize, Session, StateStore, StoreError};
+use atproto_server::Error;
 use axum::extract::{Query, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{AppendHeaders, IntoResponse, Redirect, Response};
@@ -373,7 +374,7 @@ impl Host {
 /// The console's client metadata, at its client id: as atproto's profile
 /// has a confidential web client's, which only a console on https at a
 /// public name can have.
-pub async fn client_metadata(State(host): State<Arc<Host>>) -> Result<Json<Value>, XrpcError> {
+pub async fn client_metadata(State(host): State<Arc<Host>>) -> Result<Json<Value>, Error> {
     let key = [client_jwk(&console_key(&host.secrets).public(), KID)];
     let (id, callbacks) = (
         client_id(&host.config),
@@ -385,13 +386,14 @@ pub async fn client_metadata(State(host): State<Arc<Host>>) -> Result<Json<Value
         client_id: &id,
         client_name: Some("Group host"),
         client_uri: Some(&host.config.console_url),
+        logo_uri: None,
         redirect_uris: &callbacks,
         scope: &scope,
         keys: ClientKeys::Jwks(&key),
     };
     let meta = client.metadata().map_err(|e| {
         let why = format!("CONSOLE_URL cannot be an OAuth client's: {e}");
-        XrpcError::new(
+        Error::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "InternalServerError",
             why,
@@ -406,7 +408,7 @@ pub async fn client_metadata(State(host): State<Arc<Host>>) -> Result<Json<Value
 pub async fn login(
     State(host): State<Arc<Host>>,
     Query(q): Query<HashMap<String, String>>,
-) -> Result<Response, XrpcError> {
+) -> Result<Response, Error> {
     Ok(sign_in(&host, &q, None).await)
 }
 
@@ -473,7 +475,7 @@ pub(crate) async fn come_back(
     headers: &HeaderMap,
     query: &str,
     moving: bool,
-) -> Result<Result<(Session, Started), Response>, XrpcError> {
+) -> Result<Result<(Session, Started), Response>, Error> {
     let state = Callback::parse(query).state;
     if state.is_none() || host.cookie_of(headers, STARTED) != state.as_deref() {
         return Ok(Err(failed(StatusCode::BAD_REQUEST, TOOK_TOO_LONG)));
@@ -486,7 +488,7 @@ pub(crate) async fn come_back(
         Err(e) => return Ok(Err(refused(&e))),
     };
     let started = carried(came.app_state.as_deref(), moving);
-    let caller = host.console_caller(headers).map_err(XrpcError::internal)?;
+    let caller = host.console_caller(headers).map_err(internal)?;
     let again = "sign in to the console again first";
     let checked = match started {
         Some(s) if s.mover.is_some() && caller != s.mover => Err((StatusCode::FORBIDDEN, again)),
@@ -508,7 +510,7 @@ pub async fn callback(
     State(host): State<Arc<Host>>,
     headers: HeaderMap,
     RawQuery(query): RawQuery,
-) -> Result<Response, XrpcError> {
+) -> Result<Response, Error> {
     let query = query.unwrap_or_default();
     let (session, started) = match come_back(&host, &headers, &query, false).await? {
         Ok(back) => back,
@@ -520,10 +522,10 @@ pub async fn callback(
     let now = now_millis();
     let session = cookie(&host, COOKIE, &host.session_cookie(&did, now), LASTS / 1000);
     // The account in use before, if another, is kept beside it.
-    let before = host.console_caller(&headers).map_err(XrpcError::internal)?;
+    let before = host.console_caller(&headers).map_err(internal)?;
     let mut others = host
         .console_others(&headers, Some(&did))
-        .map_err(XrpcError::internal)?;
+        .map_err(internal)?;
     if let (Some(was), Some(value)) = (before, host.cookie_of(&headers, COOKIE))
         && was != did
     {
@@ -553,15 +555,15 @@ pub async fn switch(
     State(host): State<Arc<Host>>,
     headers: HeaderMap,
     Form(form): Form<HashMap<String, String>>,
-) -> Result<Response, XrpcError> {
+) -> Result<Response, Error> {
     if host.asked_elsewhere(&headers) {
         return Ok(elsewhere());
     }
     let to = form.get("did").map(String::as_str).unwrap_or_default();
-    let current = host.console_caller(&headers).map_err(XrpcError::internal)?;
+    let current = host.console_caller(&headers).map_err(internal)?;
     let mut others = host
         .console_others(&headers, current.as_deref())
-        .map_err(XrpcError::internal)?;
+        .map_err(internal)?;
     let Some(at) = others.iter().position(|(did, _)| did == to) else {
         let why = "this browser is not signed in to that account";
         return Ok(failed(StatusCode::BAD_REQUEST, why));
@@ -582,23 +584,18 @@ pub async fn switch(
 
 /// Signs out: this cookie, and every one signed before now. The browser
 /// goes on as the other account it used last, if it is signed in to one.
-pub async fn logout(
-    State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-) -> Result<Response, XrpcError> {
+pub async fn logout(State(host): State<Arc<Host>>, headers: HeaderMap) -> Result<Response, Error> {
     if host.asked_elsewhere(&headers) {
         return Ok(elsewhere());
     }
-    let who = host.console_caller(&headers).map_err(XrpcError::internal)?;
+    let who = host.console_caller(&headers).map_err(internal)?;
     if let Some(did) = &who {
-        host.store
-            .sign_out(did, now_millis())
-            .map_err(XrpcError::internal)?;
+        host.store.sign_out(did, now_millis()).map_err(internal)?;
     }
     // Read once they are signed out, so none of their cookies is left.
     let mut others = host
         .console_others(&headers, who.as_deref())
-        .map_err(XrpcError::internal)?;
+        .map_err(internal)?;
     let next = match others.is_empty() {
         true => cookie(&host, COOKIE, "", 0),
         false => cookie(&host, COOKIE, &others.remove(0).1, LASTS / 1000),

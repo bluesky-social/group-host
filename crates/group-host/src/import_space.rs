@@ -33,11 +33,13 @@ use crate::migration::create;
 use crate::rbac::{INTERNAL, POLICY};
 use crate::repo::{Asked, Write, record_cid};
 use crate::store::{SpaceHead, Store};
-use crate::xrpc::{XrpcError, read_body};
+use crate::xrpc::internal;
+use crate::xrpc::read_body;
 use anyhow::Result;
 use atproto::Cid;
 use atproto::space::{Commit, LtHash, SpaceMeta, SpaceRef, element, read_space_meta, read_star};
 use atproto::{Value, syntax};
+use atproto_server::Error;
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Query, State};
@@ -64,11 +66,11 @@ pub type Grant = (String, bool, bool);
 /// space's revision it is kept at.
 pub type Writer = (String, String, Vec<u8>, String);
 
-fn refused(error: &'static str, message: impl Into<String>) -> XrpcError {
-    XrpcError::new(StatusCode::BAD_REQUEST, error, message)
+fn refused(error: &'static str, message: impl Into<String>) -> Error {
+    Error::new(StatusCode::BAD_REQUEST, error, message)
 }
 
-fn unsupported(why: &str) -> XrpcError {
+fn unsupported(why: &str) -> Error {
     refused(
         "UnsupportedPolicy",
         format!("{why}: this host would not keep the space as its policy says"),
@@ -77,7 +79,7 @@ fn unsupported(why: &str) -> XrpcError {
 
 /// What this host keeps of the space `meta` holds: its policy, as ours,
 /// and each account's grant beside it (reading, writing).
-pub(crate) fn kept(meta: &SpaceMeta) -> Result<(serde_json::Value, Vec<Grant>), XrpcError> {
+pub(crate) fn kept(meta: &SpaceMeta) -> Result<(serde_json::Value, Vec<Grant>), Error> {
     let flag = |key: &str| meta.policy.get(key) == Some(&Value::Bool(true));
     let kind = meta.policy.get("$type");
     let (ours, members) = match kind {
@@ -189,7 +191,7 @@ impl Store {
 impl Host {
     /// A space `did` governs, from its meta archive: kept here as this
     /// host would keep it, replacing what an earlier try kept.
-    pub(crate) fn import_space_meta(&self, did: &str, bytes: &[u8]) -> Result<String, XrpcError> {
+    pub(crate) fn import_space_meta(&self, did: &str, bytes: &[u8]) -> Result<String, Error> {
         let meta = read_space_meta(bytes);
         let meta = meta.map_err(|e| refused("InvalidArchive", e.to_string()))?;
         // Its group makes these two as it is made.
@@ -204,7 +206,7 @@ impl Host {
 
     /// A space `did` governs, as `meta` holds it: kept here as this host
     /// would keep it, replacing what was kept of it. Its URI.
-    pub(crate) fn keep_space_meta(&self, did: &str, meta: SpaceMeta) -> Result<String, XrpcError> {
+    pub(crate) fn keep_space_meta(&self, did: &str, meta: SpaceMeta) -> Result<String, Error> {
         let space = SpaceRef::parse(&meta.space).expect("a space the archive's reader checked");
         if space.authority != did {
             return Err(refused("NotSpaceOwner", "that space isn't the account's"));
@@ -222,7 +224,7 @@ impl Host {
         let kept = self
             .store
             .import_space(&meta.space, did, &policy, &grants, &writers, now);
-        kept.map_err(XrpcError::internal)?;
+        kept.map_err(internal)?;
         Ok(meta.space)
     }
 
@@ -233,7 +235,7 @@ impl Host {
         &self,
         did: &str,
         bytes: &[u8],
-    ) -> Result<(String, usize), XrpcError> {
+    ) -> Result<(String, usize), Error> {
         let read = read_star(bytes).map_err(|e| refused("InvalidArchive", e.to_string()));
         let (commit, records) = read?;
         if commit.repo != did {
@@ -241,7 +243,7 @@ impl Host {
         }
         let space = SpaceRef::parse(&commit.space).expect("a space the archive's reader checked");
         let uri = commit.space;
-        let governed = self.store.space(&uri).map_err(XrpcError::internal)?;
+        let governed = self.store.space(&uri).map_err(internal)?;
         if space.authority == did && governed.is_none() {
             return Err(refused(
                 "NotFound",
@@ -264,7 +266,7 @@ impl Host {
         }
         let kept = writes.len();
         let held = self.store.space_paths(did, &uri);
-        let gone = held.map_err(XrpcError::internal)?;
+        let gone = held.map_err(internal)?;
         let gone = gone.keys().filter(|p| !records.contains_key(*p)).map(|p| {
             let (collection, rkey) = p.split_once('/').expect("a path the host keeps");
             Write::Delete {
@@ -285,8 +287,8 @@ impl Host {
 
     /// Tells each space `did` has a repo in of it, as `did` is switched on
     /// here.
-    pub(crate) async fn tell_spaces(&self, did: &str) -> Result<(), XrpcError> {
-        let repos = self.store.space_repos(did).map_err(XrpcError::internal)?;
+    pub(crate) async fn tell_spaces(&self, did: &str) -> Result<(), Error> {
+        let repos = self.store.space_repos(did).map_err(internal)?;
         for (space, head) in repos {
             let parsed = SpaceRef::parse(&space).expect("a space the host keeps");
             let data = LtHash::from_state(&head.state).expect("a state the host wrote");
@@ -308,8 +310,8 @@ impl Host {
     /// Publishes the policy of each space `did` governs, listing it in its
     /// index as the policy says, and reads it again: once its members
     /// space, which holds the index, is there.
-    pub(crate) async fn open_spaces(&self, did: &str) -> Result<(), XrpcError> {
-        let governed = self.store.spaces_of(did).map_err(XrpcError::internal)?;
+    pub(crate) async fn open_spaces(&self, did: &str) -> Result<(), Error> {
+        let governed = self.store.spaces_of(did).map_err(internal)?;
         for space in governed {
             let policy = self.hosted_space(&space)?.policy;
             self.publish_policy(did, &space, &policy).await?;
@@ -332,13 +334,10 @@ pub async fn import_account_space(
     Query(p): Query<Params>,
     headers: HeaderMap,
     body: Body,
-) -> Result<Json<serde_json::Value>, XrpcError> {
+) -> Result<Json<serde_json::Value>, Error> {
     let me = signed_in(&host, &headers, &format!("{INTERNAL}.importAccountSpace")).await?;
     let did = param(&p, "did")?;
-    let pending = host
-        .store
-        .pending_import(did)
-        .map_err(XrpcError::internal)?;
+    let pending = host.store.pending_import(did).map_err(internal)?;
     if !pending.is_some_and(|p| p.founder == me) {
         return Err(refused("NotFound", "no move of that account here of yours"));
     }

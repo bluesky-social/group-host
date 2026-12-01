@@ -20,11 +20,11 @@ use crate::api::{Params, invalid, param};
 use crate::app_passwords::SOURCE as APP_PASSWORD;
 use crate::oauth_resource::{Acting, Refusal};
 use crate::time::now_millis;
-use crate::xrpc::{XrpcError, read_body};
+use crate::xrpc::read_body;
 use atproto::did;
-use atproto::jose;
 use atproto::service_auth::{self, Claims};
 use atproto::syntax::is_did;
+use atproto_server::Error;
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
@@ -114,24 +114,24 @@ pub fn privileged(lxm: &str) -> bool {
     lxm.starts_with("chat.bsky.") || lxm == "com.atproto.server.createaccount"
 }
 
-fn bad_method() -> XrpcError {
-    XrpcError::new(StatusCode::BAD_REQUEST, "InvalidToken", "Bad token method")
+fn bad_method() -> Error {
+    Error::new(StatusCode::BAD_REQUEST, "InvalidToken", "Bad token method")
 }
 
-fn upstream(message: impl Into<String>) -> XrpcError {
-    XrpcError::new(StatusCode::BAD_GATEWAY, "UpstreamFailure", message)
+fn upstream(message: impl Into<String>) -> Error {
+    Error::new(StatusCode::BAD_GATEWAY, "UpstreamFailure", message)
 }
 
 /// A token whose scope doesn't hold calling `lxm` at `aud`, refused as
 /// the reference PDS refuses it, naming the scope it needs.
-pub fn scope_missing(lxm: &str, aud: &str) -> XrpcError {
+pub fn scope_missing(lxm: &str, aud: &str) -> Error {
     let scope = format!("rpc:{lxm}?aud={}", aud.replace('#', "%23"));
     let said = format!("Missing required scope \"{scope}\"");
-    XrpcError::new(StatusCode::FORBIDDEN, "ScopeMissingError", said)
+    Error::new(StatusCode::FORBIDDEN, "ScopeMissingError", said)
 }
 
 /// The DID and service id `atproto-proxy` names: `<did>#<service>`.
-pub fn proxy_target(header: &str) -> Result<(&str, &str), XrpcError> {
+pub fn proxy_target(header: &str) -> Result<(&str, &str), Error> {
     let Some((did, service)) = header.split_once('#') else {
         return Err(invalid("no service id specified in proxy header"));
     };
@@ -160,8 +160,8 @@ impl Host {
         acting: &Acting,
         lxm: &str,
         aud: &str,
-        privileged_refusal: impl FnOnce() -> XrpcError,
-    ) -> Result<(), XrpcError> {
+        privileged_refusal: impl FnOnce() -> Error,
+    ) -> Result<(), Error> {
         let g = &acting.grant;
         if g.source == APP_PASSWORD {
             let chat = g.scope.split(' ').any(|s| s == "transition:chat.bsky");
@@ -176,13 +176,13 @@ impl Host {
         if !self.may_issue(&g.group, &g.member)? {
             let said =
                 "the member who signed this app in may no longer call other services as the group";
-            return Err(XrpcError::new(StatusCode::FORBIDDEN, "Forbidden", said));
+            return Err(Error::new(StatusCode::FORBIDDEN, "Forbidden", said));
         }
         Ok(())
     }
 
     /// Where `did`'s `#service` is: from its document, never this host.
-    async fn endpoint(&self, did: &str, service: &str) -> Result<String, XrpcError> {
+    async fn endpoint(&self, did: &str, service: &str) -> Result<String, Error> {
         if did == self.config.service_did {
             return Err(invalid("a call is never proxied to this host itself"));
         }
@@ -201,14 +201,9 @@ impl Host {
     fn service_jwt(&self, group: &str, aud: &str, lxm: Option<&str>, exp: i64) -> String {
         let account = self.store.account(group).ok().flatten();
         let account = account.expect("a group with a grant is here");
-        let claims = Claims {
-            iss: group.into(),
-            aud: aud.into(),
-            exp: exp as u64,
-            iat: Some((now_millis() / 1000) as u64),
-            lxm: lxm.map(String::from),
-            jti: Some(jose::random(16)),
-        };
+        let now = (now_millis() / 1000) as u64;
+        let ttl = (exp as u64).saturating_sub(now);
+        let claims = Claims::new(group, aud, lxm, now, ttl);
         service_auth::sign(&account.signing, &claims)
     }
 }
@@ -224,7 +219,7 @@ pub async fn proxy(
     body: Body,
 ) -> Result<Response, Refusal> {
     let Some(to) = headers.get("atproto-proxy") else {
-        return Err(XrpcError::not_implemented(&nsid).into());
+        return Err(Error::of(StatusCode::NOT_IMPLEMENTED).into());
     };
     let to = to
         .to_str()
@@ -349,7 +344,7 @@ pub async fn get_service_auth(
             .map_err(|_| invalid("exp is a number of seconds"))?,
         None => now + MINUTE,
     };
-    let bad = |said: &str| XrpcError::new(StatusCode::BAD_REQUEST, "BadExpiration", said);
+    let bad = |said: &str| Error::new(StatusCode::BAD_REQUEST, "BadExpiration", said);
     if exp < now {
         return Err(bad("expiration is in past").into());
     }

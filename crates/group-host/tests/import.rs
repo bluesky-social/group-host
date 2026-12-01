@@ -213,17 +213,7 @@ async fn world() -> World {
 
 /// `iss`'s token, signed with `key`, for `aud` and `lxm`.
 fn token(iss: &str, key: &Keypair, aud: &str, lxm: &str) -> String {
-    service_auth::sign(
-        key,
-        &Claims {
-            iss: iss.into(),
-            aud: aud.into(),
-            exp: now() + 60,
-            iat: Some(now()),
-            lxm: Some(lxm.into()),
-            jti: None,
-        },
-    )
+    service_auth::sign(key, &Claims::new(iss, aud, Some(lxm), now(), 60))
 }
 
 impl World {

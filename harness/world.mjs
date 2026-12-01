@@ -122,7 +122,8 @@ export async function start({
         DID_WEB_SCHEME: 'http',
         HANDLE_DOMAIN: handleDomain,
         HANDLE_RESOLVERS: net.pds,
-        DNS_OVER_HTTPS: `${apps.origin}/dns-query`,
+        // No lexicon of another app's resolves: nothing answers there.
+        DNS_SERVERS: '127.0.0.1:1',
         // Every browser, page and command here is one address, asking far
         // more than any one person would.
         RATE_LIMITS: 'off'

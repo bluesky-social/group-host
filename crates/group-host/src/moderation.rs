@@ -19,7 +19,6 @@
 use crate::Host;
 use crate::api::{Params, invalid, invalid_cursor, page, param};
 use crate::authority::Access;
-use crate::blobs::blob_refs;
 use crate::group::members_space;
 use crate::group_api::{doing, group_of, signed_in};
 use crate::index_api::served;
@@ -29,10 +28,12 @@ use crate::repo::Write;
 use crate::store::Store;
 use crate::takedown::Reviewed;
 use crate::time::{iso, now_millis};
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
 use anyhow::Result;
+use atproto::blob;
 use atproto::space::{SPACE_URI_PREFIX, SpaceRecordUri};
 use atproto::{AtUri, Cid, drisl, syntax};
+use atproto_server::Error;
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -42,7 +43,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-type Answer = Result<Json<Value>, XrpcError>;
+type Answer = Result<Json<Value>, Error>;
 
 /// The `$type` of the moderation views and events, `org.atgrp.mod.defs`.
 const DEFS: &str = "org.atgrp.mod.defs";
@@ -320,20 +321,20 @@ impl Store {
     }
 }
 
-fn forbidden(message: impl Into<String>) -> XrpcError {
-    XrpcError::new(StatusCode::FORBIDDEN, "Forbidden", message)
+fn forbidden(message: impl Into<String>) -> Error {
+    Error::new(StatusCode::FORBIDDEN, "Forbidden", message)
 }
 
-fn not_found() -> XrpcError {
-    XrpcError::new(
+fn not_found() -> Error {
+    Error::new(
         StatusCode::BAD_REQUEST,
         "SubjectNotFound",
         "the subject has never been reported",
     )
 }
 
-fn invalid_subject(message: &str) -> XrpcError {
-    XrpcError::new(StatusCode::BAD_REQUEST, "InvalidSubject", message)
+fn invalid_subject(message: &str) -> Error {
+    Error::new(StatusCode::BAD_REQUEST, "InvalidSubject", message)
 }
 
 /// The space a record's URI is in, `at:space/<authority>/<type>/<skey>`,
@@ -355,7 +356,7 @@ fn public_of(uri: &str) -> Option<String> {
 
 /// Refuses a record subject's URI that is neither in one of `group`'s
 /// spaces nor in a public repo.
-fn record_in(group: &str, uri: &str) -> Result<(), XrpcError> {
+fn record_in(group: &str, uri: &str) -> Result<(), Error> {
     let ours = space_of(uri).is_some_and(|(_, authority)| authority == group);
     if !ours && public_of(uri).is_none() {
         return Err(invalid_subject(
@@ -367,7 +368,7 @@ fn record_in(group: &str, uri: &str) -> Result<(), XrpcError> {
 
 /// Refuses a subject that is neither an account's DID nor a record's URI
 /// in one of `group`'s spaces or in a public repo.
-fn subject_of(group: &str, subject: &str) -> Result<(), XrpcError> {
+fn subject_of(group: &str, subject: &str) -> Result<(), Error> {
     match syntax::is_did(subject) {
         true => Ok(()),
         false => record_in(group, subject),
@@ -376,7 +377,7 @@ fn subject_of(group: &str, subject: &str) -> Result<(), XrpcError> {
 
 /// A subject as the queue keys it, from the `subject` a caller sends, and
 /// the version of a record it names in `cid`: an account has none.
-fn subject_in(group: &str, asked: &Value) -> Result<(String, Option<String>), XrpcError> {
+fn subject_in(group: &str, asked: &Value) -> Result<(String, Option<String>), Error> {
     let subject = asked["subject"].as_str().expect("its lexicon requires it");
     subject_of(group, subject)?;
     let cid = asked["cid"].as_str().filter(|_| !syntax::is_did(subject));
@@ -397,12 +398,7 @@ impl Host {
     /// neither an account nor a record in that same space, nor, in the
     /// members space, a member's public record: a label sits beside what
     /// it is about, so exactly those who read the one read the other.
-    pub(crate) fn beside(
-        &self,
-        group: &str,
-        space: &str,
-        writes: &[Write],
-    ) -> Result<(), XrpcError> {
+    pub(crate) fn beside(&self, group: &str, space: &str, writes: &[Write]) -> Result<(), Error> {
         let members = space == members_space(group);
         for write in writes {
             let (collection, _) = write.path();
@@ -416,7 +412,7 @@ impl Host {
             }
             // A public record's author's roles, in the members space alone.
             let roles = match public_of(subject).filter(|_| members) {
-                Some(did) => self.roles(group, &did).map_err(XrpcError::internal)?,
+                Some(did) => self.roles(group, &did).map_err(internal)?,
                 None => Vec::new(),
             };
             if roles.is_empty() {
@@ -438,7 +434,7 @@ impl Host {
         lxm: &str,
         group: &str,
         action: &str,
-    ) -> Result<String, XrpcError> {
+    ) -> Result<String, Error> {
         let me = signed_in(self, headers, lxm).await?;
         group_of(self, group)?;
         if !self.may_do(group, &me, action)? {
@@ -454,7 +450,7 @@ impl Host {
         group: &str,
         space: &str,
         writes: &[Write],
-    ) -> Result<Vec<(String, Value)>, XrpcError> {
+    ) -> Result<Vec<(String, Value)>, Error> {
         let mut out = Vec::new();
         for write in writes {
             let (collection, rkey) = write.path();
@@ -462,7 +458,7 @@ impl Host {
                 continue;
             }
             let found = self.group_record(group, space, LABEL, rkey);
-            if let Some(label) = found.map_err(XrpcError::internal)? {
+            if let Some(label) = found.map_err(internal)? {
                 out.push((rkey.to_string(), label));
             }
         }
@@ -479,7 +475,7 @@ impl Host {
         member: &str,
         made: &[Write],
         going: &[(String, Value)],
-    ) -> Result<(), XrpcError> {
+    ) -> Result<(), Error> {
         // A deletion is of a label there: one where there is none is left
         // out of what is made.
         let labels = made.iter().filter(|w| w.path().0 == LABEL).filter_map(|w| {
@@ -504,7 +500,7 @@ impl Host {
             };
             let subject = text("uri").unwrap_or_default();
             let kept = self.store.moderate(group, &subject, &event);
-            kept.map_err(XrpcError::internal)?;
+            kept.map_err(internal)?;
         }
         Ok(())
     }
@@ -595,7 +591,7 @@ fn event_view(subject: &str, e: &Event, actors: Option<&HashMap<String, Value>>)
 }
 
 /// The order `sort` asks for among `known`, the first unless it says.
-fn sort_of(p: &Params, known: &[&'static str]) -> Result<&'static str, XrpcError> {
+fn sort_of(p: &Params, known: &[&'static str]) -> Result<&'static str, Error> {
     let Some(asked) = p.get("sort") else {
         return Ok(known[0]);
     };
@@ -604,7 +600,7 @@ fn sort_of(p: &Params, known: &[&'static str]) -> Result<&'static str, XrpcError
 }
 
 /// The event a page of a history starts after, as its cursor names it.
-fn after_event(p: &Params) -> Result<Option<i64>, XrpcError> {
+fn after_event(p: &Params) -> Result<Option<i64>, Error> {
     let cursor = p.get("cursor").map(|c| c.parse::<i64>());
     cursor.transpose().map_err(|_| invalid_cursor())
 }
@@ -641,7 +637,7 @@ pub async fn query_subjects(
     let subjects = host
         .store
         .subjects(&group, status, &tags, sort, after, limit)
-        .map_err(XrpcError::internal)?;
+        .map_err(internal)?;
     let accounts: Vec<String> = subjects.iter().map(|s| account_of(&s.subject)).collect();
     let actors = host.actor_views(accounts.iter().map(String::as_str)).await;
     let views: Vec<Value> = subjects.iter().map(|s| subject_view(s, &actors)).collect();
@@ -680,7 +676,7 @@ pub async fn query_subject_history(
     let events = host
         .store
         .events(&group, subject, cid, newest, after, limit)
-        .map_err(XrpcError::internal)?;
+        .map_err(internal)?;
     let actors = host.actor_views(events.iter().filter_map(|e| e.actor.as_deref()));
     let actors = actors.await;
     let view = |e: &Event| event_view(subject, e, Some(&actors));
@@ -691,7 +687,7 @@ pub async fn query_subject_history(
         out["cursor"] = json!(last.seq.to_string());
     }
     let reviewed = host.reviewed(&group, subject, &me).await;
-    if let Some(r) = reviewed.map_err(XrpcError::internal)? {
+    if let Some(r) = reviewed.map_err(internal)? {
         out["record"] = json!({
             "uri": subject,
             "cid": r.record.cid.to_string(),
@@ -715,7 +711,7 @@ pub async fn get_mod_subject_blob(
     State(host): State<Arc<Host>>,
     Query(p): Query<Params>,
     headers: HeaderMap,
-) -> Result<Response, XrpcError> {
+) -> Result<Response, Error> {
     let group = param(&p, "group")?;
     let me = host
         .moderator(
@@ -728,10 +724,10 @@ pub async fn get_mod_subject_blob(
     let subject = param(&p, "subject")?;
     subject_of(group, subject)?;
     let cid = Cid::parse(param(&p, "cid")?).map_err(|e| invalid(format!("cid: {e}")))?;
-    let gone = || XrpcError::new(StatusCode::BAD_REQUEST, "NotFound", "no such file here");
+    let gone = || Error::new(StatusCode::BAD_REQUEST, "NotFound", "no such file here");
     let reviewed = host.reviewed(group, subject, &me).await;
-    let reviewed = reviewed.map_err(XrpcError::internal)?;
-    let holds = |r: &Reviewed| blob_refs(&value_of(r)).contains(&cid);
+    let reviewed = reviewed.map_err(internal)?;
+    let holds = |r: &Reviewed| blob::refs(&value_of(r)).iter().any(|b| b.cid == cid);
     let r = reviewed.filter(holds).ok_or_else(gone)?;
     let fetched = host.space_blob(group, &r.space, &r.record.did, &cid).await;
     let (mime, bytes) = fetched.ok_or_else(gone)?;
@@ -739,7 +735,7 @@ pub async fn get_mod_subject_blob(
 }
 
 /// The tags `body` lists under `key`, each in label value syntax.
-fn tags_in(body: &Value, key: &str) -> Result<Vec<String>, XrpcError> {
+fn tags_in(body: &Value, key: &str) -> Result<Vec<String>, Error> {
     let listed = body[key].as_array().map(Vec::as_slice).unwrap_or_default();
     let tags = listed.iter().map(|t| t.as_str().expect("its lexicon says"));
     if let Some(bad) = tags.clone().find(|t| !is_own_label(t)) {
@@ -767,7 +763,7 @@ pub async fn update_subject(
     let add = tags_in(&body, "addTags")?;
     let remove = tags_in(&body, "removeTags")?;
     let found = host.store.subject(&group, &subject);
-    let found = found.map_err(XrpcError::internal)?.ok_or_else(not_found)?;
+    let found = found.map_err(internal)?.ok_or_else(not_found)?;
     let now = now_millis();
     let at = Event {
         actor: Some(me),
@@ -796,10 +792,10 @@ pub async fn update_subject(
     }
     for event in &events {
         let kept = host.store.moderate(&group, &subject, event);
-        kept.map_err(XrpcError::internal)?;
+        kept.map_err(internal)?;
     }
     let now = host.store.subject(&group, &subject);
-    let now = now.map_err(XrpcError::internal)?;
+    let now = now.map_err(internal)?;
     let now = now.expect("found above");
     let actors = host.actor_views([account_of(&now.subject).as_str()]).await;
     Ok(Json(subject_view(&now, &actors)))
@@ -857,7 +853,7 @@ pub async fn submit_report(
         Some((space, _)) => space,
         None => {
             let account = public_of(&subject).unwrap_or_else(|| subject.clone());
-            let roles = host.roles(group, &account).map_err(XrpcError::internal)?;
+            let roles = host.roles(group, &account).map_err(internal)?;
             if roles.is_empty() {
                 return Err(invalid_subject("not a member of this group"));
             }
@@ -869,10 +865,10 @@ pub async fn submit_report(
     if !taken {
         return Err(invalid_subject("the group takes no reports of this kind"));
     }
-    let hosted = host.store.space(&space).map_err(XrpcError::internal)?;
+    let hosted = host.store.space(&space).map_err(internal)?;
     let hosted = hosted.ok_or_else(|| invalid_subject("not in a space hosted here"))?;
     let reads = host.may(&space, &hosted, Some(me.as_str()), Access::Read);
-    if !reads.map_err(XrpcError::internal)? {
+    if !reads.map_err(internal)? {
         return Err(invalid_subject("not in a space you can read"));
     }
     // Counted once it goes in the queue: a refused one fills nothing.
@@ -889,7 +885,7 @@ pub async fn submit_report(
         ..Event::default()
     };
     let id = host.store.moderate(group, &subject, &event);
-    let id = id.map_err(XrpcError::internal)?;
+    let id = id.map_err(internal)?;
     Ok(Json(
         json!({"eventId": id.to_string(), "createdAt": iso(now)}),
     ))
@@ -911,8 +907,8 @@ pub async fn submit_appeal(
         return Err(invalid_subject("not your account, nor a record of yours"));
     }
     let appealable = host.store.appealable(group, subject);
-    if !appealable.map_err(XrpcError::internal)? {
-        return Err(XrpcError::new(
+    if !appealable.map_err(internal)? {
+        return Err(Error::new(
             StatusCode::BAD_REQUEST,
             "NotAppealable",
             "the group has neither labelled nor ejected it",
@@ -929,7 +925,7 @@ pub async fn submit_appeal(
         ..Event::default()
     };
     let id = host.store.moderate(group, subject, &event);
-    let id = id.map_err(XrpcError::internal)?;
+    let id = id.map_err(internal)?;
     Ok(Json(
         json!({"eventId": id.to_string(), "createdAt": iso(now)}),
     ))
@@ -948,10 +944,7 @@ pub async fn query_self_history(
     let group = param(&p, "group")?;
     group_of(&host, group)?;
     let subjects = match p.get("subject") {
-        None => host
-            .store
-            .subjects_of(group, &me)
-            .map_err(XrpcError::internal)?,
+        None => host.store.subjects_of(group, &me).map_err(internal)?,
         Some(s) if owns(group, &me, s) => vec![s.clone()],
         Some(_) => return Err(invalid_subject("not your account, nor a record of yours")),
     };
@@ -961,7 +954,7 @@ pub async fn query_self_history(
     let events = host
         .store
         .own_events(group, &subjects, newest, after, limit);
-    let events = events.map_err(XrpcError::internal)?;
+    let events = events.map_err(internal)?;
     let views: Vec<Value> = events.iter().map(|(s, e)| event_view(s, e, None)).collect();
     let mut out = json!({ "events": views });
     if events.len() == limit as usize
@@ -982,10 +975,10 @@ fn is_own_label(label: &str) -> bool {
 impl Host {
     /// The group's labeler, as its members space keeps it, and its
     /// policies' values and definitions, made lists where it had none.
-    fn labeler_of(&self, group: &str) -> Result<Value, XrpcError> {
+    fn labeler_of(&self, group: &str) -> Result<Value, Error> {
         let members = members_space(group);
         let kept = self.group_record(group, &members, &format!("{NS}.labeler"), "self");
-        let mut labeler = kept.map_err(XrpcError::internal)?.unwrap_or_default();
+        let mut labeler = kept.map_err(internal)?.unwrap_or_default();
         for key in ["labelValues", "labelValueDefinitions"] {
             if !labeler["policies"][key].is_array() {
                 labeler["policies"][key] = json!([]);
@@ -1001,7 +994,7 @@ impl Host {
         group: &str,
         mut labeler: Value,
         change: impl FnOnce(&mut Vec<Value>, &mut Vec<Value>),
-    ) -> Result<(), XrpcError> {
+    ) -> Result<(), Error> {
         let policies = labeler["policies"].as_object_mut().expect("made an object");
         let mut values = policies["labelValues"].take();
         let mut definitions = policies["labelValueDefinitions"].take();

@@ -9,12 +9,11 @@ use crate::Host;
 use crate::index_api::capped;
 use crate::oauth::OAuthError;
 use atproto::jose;
+use atproto::oauth::{self, CLIENT_ASSERTION_TYPE};
 use atproto_client::sender::SendError;
 use reqwest::Url;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-
-pub const CLIENT_ASSERTION_TYPE: &str = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
 
 /// How long a client's metadata, or key set, is kept before it is fetched
 /// again.
@@ -76,59 +75,19 @@ fn strings(value: &Value) -> Vec<&str> {
 }
 
 /// Whether `id` is the loopback client's: `http://localhost`, with
-/// nothing but its query.
+/// nothing but its query. One with a port or a path is a document's, as
+/// an app run on this machine serves one.
 fn is_loopback(id: &str) -> bool {
-    let rest = id.strip_prefix("http://localhost").unwrap_or("x");
-    rest.is_empty() || rest.starts_with('?') || rest.starts_with("/?") || rest == "/"
+    let rest = id.strip_prefix(oauth::LOOPBACK).unwrap_or("x");
+    rest.is_empty() || rest == "/" || rest.starts_with('?') || rest.starts_with("/?")
 }
 
-/// What atproto takes the loopback client to have registered: the
-/// redirects and scope its id's query names, or the loopback addresses
-/// and `atproto`.
+/// What atproto takes the loopback client `id` to have registered, as
+/// the host names it to the person letting it in.
 fn loopback(id: &str) -> Result<Value, OAuthError> {
-    // `http://localhost` and a query: always a URL.
-    let pairs: Vec<(String, String)> = Url::parse(id)
-        .map(|url| url.query_pairs().into_owned().collect())
-        .unwrap_or_default();
-    let (mut redirects, mut scope) = (Vec::new(), Vec::new());
-    for (k, v) in pairs {
-        match k.as_str() {
-            "redirect_uri" => redirects.push(v),
-            "scope" => scope.push(v),
-            _ => {
-                return Err(invalid_metadata(format!(
-                    "the loopback client id names {k}"
-                )));
-            }
-        }
-    }
-    if scope.len() > 1 {
-        return Err(invalid_metadata("the loopback client id names one scope"));
-    }
-    for r in &redirects {
-        let at = Url::parse(r).ok();
-        let host = at.as_ref().and_then(|u| u.host_str());
-        let loopback = matches!(host, Some("127.0.0.1" | "[::1]"));
-        if !loopback || at.is_some_and(|u| u.scheme() != "http") {
-            return Err(invalid_metadata(format!(
-                "a loopback client redirects to 127.0.0.1 or [::1], not {r}"
-            )));
-        }
-    }
-    if redirects.is_empty() {
-        redirects = vec!["http://127.0.0.1/".into(), "http://[::1]/".into()];
-    }
-    Ok(json!({
-        "client_id": id,
-        "client_name": "An app on this device",
-        "redirect_uris": redirects,
-        "scope": scope.pop().unwrap_or_else(|| "atproto".into()),
-        "response_types": ["code"],
-        "grant_types": ["authorization_code", "refresh_token"],
-        "token_endpoint_auth_method": "none",
-        "application_type": "native",
-        "dpop_bound_access_tokens": true,
-    }))
+    let mut metadata = oauth::loopback_metadata(id).map_err(|e| invalid_metadata(e.0))?;
+    metadata["client_name"] = "An app on this device".into();
+    Ok(metadata)
 }
 
 /// `metadata`, once it is what an atproto client registers.
@@ -229,10 +188,9 @@ impl Host {
                 metadata,
             });
         }
-        let metadata = if is_loopback(id) {
-            loopback(id)?
-        } else {
-            validate(id, self.fetch_json(id, "client metadata").await?)?
+        let metadata = match is_loopback(id) {
+            true => loopback(id)?,
+            false => validate(id, self.fetch_json(id, "client metadata").await?)?,
         };
         self.clients.metadata.keep(id, now, &metadata);
         Ok(Client {

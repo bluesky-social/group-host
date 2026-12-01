@@ -160,7 +160,7 @@ async fn writes_a_repo_in_a_space_and_tells_its_authority() {
             .await
             .unwrap_err();
     assert_eq!(
-        (refused.error, refused.message.as_str()),
+        (refused.error.as_ref(), refused.message.as_str()),
         ("RepoNotFound", "no repo did:plc:nobody here")
     );
 }
@@ -942,17 +942,8 @@ async fn revoke(
     key: &Keypair,
     lxm: &str,
 ) -> (u16, Json) {
-    let token = service_auth::sign(
-        key,
-        &service_auth::Claims {
-            iss: iss.into(),
-            aud: aud.into(),
-            exp: now() + 60,
-            iat: Some(now()),
-            lxm: Some(lxm.into()),
-            jti: None,
-        },
-    );
+    let claims = service_auth::Claims::new(iss, aud, Some(lxm), now(), 60);
+    let token = service_auth::sign(key, &claims);
     let res =
         f.h.http
             .post(format!(

@@ -14,31 +14,30 @@ use crate::oauth_store::Request;
 use crate::permission_sets::Sets;
 use crate::rbac::{INTERNAL, NS};
 use crate::time::now_millis;
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
+use atproto_server::Error;
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-type Answer = Result<Json<Value>, XrpcError>;
+type Answer = Result<Json<Value>, Error>;
 
-fn expired() -> XrpcError {
-    XrpcError::new(
+fn expired() -> Error {
+    Error::new(
         StatusCode::BAD_REQUEST,
         "ExpiredRequest",
         "this sign-in request has expired; go back to the app and try again",
     )
 }
 
-fn forbidden(message: impl Into<String>) -> XrpcError {
-    XrpcError::new(StatusCode::FORBIDDEN, "Forbidden", message)
+fn forbidden(message: impl Into<String>) -> Error {
+    Error::new(StatusCode::FORBIDDEN, "Forbidden", message)
 }
 
-fn pending(host: &Host, request_uri: &str) -> Result<Request, XrpcError> {
-    let found = host
-        .pending_request(request_uri)
-        .map_err(XrpcError::internal)?;
+fn pending(host: &Host, request_uri: &str) -> Result<Request, Error> {
+    let found = host.pending_request(request_uri).map_err(internal)?;
     found.ok_or_else(expired)
 }
 
@@ -54,27 +53,27 @@ fn objects(field: &str, items: &[String]) -> Value {
 impl Host {
     /// The group an app named in its `login_hint`, by handle or DID, if
     /// it is one here and switched on.
-    fn named_group(&self, request: &Request) -> Result<Option<String>, XrpcError> {
+    fn named_group(&self, request: &Request) -> Result<Option<String>, Error> {
         let Some(hint) = request.parameters["login_hint"].as_str() else {
             return Ok(None);
         };
         let hint = hint.trim_start_matches("at://").trim_start_matches('@');
         let account = self.store.account(&hint.to_lowercase());
-        let did = account.map_err(XrpcError::internal)?.map(|a| a.did);
+        let did = account.map_err(internal)?.map(|a| a.did);
         let did = did.filter(|d| group_of(self, d).is_ok() && self.active(d).is_ok());
         Ok(did)
     }
 
     /// The groups here, switched on, where `member` holds a role: those
     /// whose own members space holds a membership naming them.
-    pub(crate) fn groups_of(&self, member: &str) -> Result<Vec<String>, XrpcError> {
+    pub(crate) fn groups_of(&self, member: &str) -> Result<Vec<String>, Error> {
         let path = format!("{NS}.membership/{}", did_rkey(member));
         let holding = self
             .store
             .own_space_holding(&format!("{NS}.members"), &path);
         let mut groups = Vec::new();
-        for did in holding.map_err(XrpcError::internal)? {
-            let roles = self.roles(&did, member).map_err(XrpcError::internal)?;
+        for did in holding.map_err(internal)? {
+            let roles = self.roles(&did, member).map_err(internal)?;
             if group_of(self, &did).is_ok() && self.active(&did).is_ok() && !roles.is_empty() {
                 groups.push(did);
             }
@@ -93,7 +92,7 @@ impl Host {
         sets: &Sets,
     ) -> Answer {
         let handle = group_of(self, group)?;
-        let roles = self.roles(group, member).map_err(XrpcError::internal)?;
+        let roles = self.roles(group, member).map_err(internal)?;
         let granted = match roles.is_empty() {
             true => Vec::new(),
             false => self.narrow(group, &roles, requested, sets)?,
@@ -113,7 +112,7 @@ impl Host {
         let meta = meta_space(group);
         if self.reads_space(&meta, &roles)? {
             let profile = self.group_record(group, &meta, &format!("{NS}.about"), "self");
-            let profile = profile.map_err(XrpcError::internal)?.unwrap_or_default();
+            let profile = profile.map_err(internal)?.unwrap_or_default();
             if let Some(name) = profile.get("displayName") {
                 view["displayName"] = name.clone();
             }
@@ -140,7 +139,8 @@ impl Host {
 fn labels(scopes: &[&str], sets: &Sets) -> Value {
     let mut out: Vec<Value> = Vec::new();
     for (i, s) in scopes.iter().enumerate() {
-        let set = set_of(s).or_else(|| sets.get(*s));
+        let theirs = || sets.get(*s).map(|set| &set["defs"]["main"]);
+        let set = set_of(s).or_else(theirs);
         let set = set.filter(|_| !scopes[..i].contains(s));
         out.extend(
             set.map(|set| json!({"scope": s, "title": set["title"], "text": set["detail"]})),
@@ -222,7 +222,7 @@ pub async fn approve_authorization(
         return Err(forbidden("the app asked to sign in as another group"));
     }
     // A group has no password: without a role there is nothing to act with.
-    let roles = host.roles(group, &me).map_err(XrpcError::internal)?;
+    let roles = host.roles(group, &me).map_err(internal)?;
     if roles.is_empty() {
         return Err(forbidden("you hold no role in this group"));
     }
@@ -231,7 +231,7 @@ pub async fn approve_authorization(
     let granted = host.narrow(group, &roles, &requested, &sets)?;
     let scope = concrete(&granted, group, &sets);
     let approved = host.approve_request(&request, group, &me, &scope);
-    let redirect = approved.map_err(XrpcError::internal)?.ok_or_else(expired)?;
+    let redirect = approved.map_err(internal)?.ok_or_else(expired)?;
     tracing::info!(
         member = me,
         client = request.client_id,
@@ -258,6 +258,6 @@ pub async fn decline_authorization(
     }
     let request = pending(&host, uri)?;
     let declined = host.decline_request(&request);
-    let redirect = declined.map_err(XrpcError::internal)?.ok_or_else(expired)?;
+    let redirect = declined.map_err(internal)?.ok_or_else(expired)?;
     Ok(Json(json!({ "redirectUrl": redirect })))
 }

@@ -172,10 +172,8 @@ export const APPS = {
 /// `/<app>/logo.png`; `/<app>/sign-in?hint=<group>` sends the browser to
 /// sign it in as the group, and `/<app>/callback` takes it back, the app
 /// then acting as it. Their metadata names no `client_uri`, which the
-/// console would show with the port the world was given. `/dns-query`
-/// answers every name with nothing, as the host's DNS-over-HTTPS in a
-/// world: no lexicon of another app's resolves, and nothing is asked of
-/// the internet. Its origin, and `close`.
+/// console would show with the port the world was given. Its origin, and
+/// `close`.
 export async function serveApps(host) {
   const pending = new Map();
   let origin;
@@ -185,8 +183,6 @@ export async function serveApps(host) {
       res.writeHead(status, { 'content-type': type });
       res.end(body);
     };
-    if (at.pathname === '/dns-query')
-      return send(200, 'application/dns-json', JSON.stringify({ Status: 3 }));
     const [, name, what] = at.pathname.split('/');
     const app = APPS[name];
     if (!app) return send(404, 'text/plain', 'no such app');

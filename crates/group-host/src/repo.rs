@@ -2,14 +2,15 @@
 //! changing its records a signed commit at a time.
 
 use crate::Host;
-use crate::blobs::blob_refs;
 use crate::store::{Account, Change, Event, Head};
 use crate::time::{iso, now_millis};
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
 use anyhow::{Context, Result};
 use atproto::mst::{Entry, Node, Tree};
 use atproto::plc::Op;
-use atproto::{Cid, Commit, Curve, Keypair, Value, car, drisl, syntax};
+use atproto::stream::{self, RepoCommit, RepoEvent, RepoOp};
+use atproto::{Cid, Commit, Curve, Keypair, Value, blob, car, drisl, syntax};
+use atproto_server::Error;
 use axum::http::StatusCode;
 use std::collections::BTreeMap;
 
@@ -67,7 +68,7 @@ pub(crate) struct Checked {
 }
 
 /// A check of a write before it is made, by the writes as resolved.
-pub type Allow<'a> = &'a (dyn Fn(&[Write]) -> Result<(), XrpcError> + Sync);
+pub type Allow<'a> = &'a (dyn Fn(&[Write]) -> Result<(), Error> + Sync);
 
 /// What a write asks of the repo as it is when the write is made, all
 /// asked under the write lock, so no other write comes between the asking
@@ -123,8 +124,8 @@ impl Writing {
     }
 }
 
-fn invalid_swap(message: impl Into<String>) -> XrpcError {
-    XrpcError::new(StatusCode::BAD_REQUEST, "InvalidSwap", message)
+fn invalid_swap(message: impl Into<String>) -> Error {
+    Error::new(StatusCode::BAD_REQUEST, "InvalidSwap", message)
 }
 
 /// `writes` against the records at `paths`, as `asked` has them: swaps
@@ -133,7 +134,7 @@ pub(crate) fn resolve(
     writes: &[Write],
     paths: &BTreeMap<String, Cid>,
     asked: &Asked,
-) -> Result<Vec<Write>, XrpcError> {
+) -> Result<Vec<Write>, Error> {
     let current = |w: &Write| {
         let (collection, rkey) = w.path();
         paths.get(&format!("{collection}/{rkey}")).copied()
@@ -192,8 +193,8 @@ pub struct Committed {
     pub rev: String,
 }
 
-pub(crate) fn invalid(message: impl Into<String>) -> XrpcError {
-    XrpcError::new(StatusCode::BAD_REQUEST, "InvalidRequest", message)
+pub(crate) fn invalid(message: impl Into<String>) -> Error {
+    Error::new(StatusCode::BAD_REQUEST, "InvalidRequest", message)
 }
 
 fn now() -> i64 {
@@ -204,9 +205,9 @@ fn now() -> i64 {
 impl Host {
     /// Whether `name` is an account's here, as its handle or as its
     /// address: a name under this host's domain no new account may take.
-    pub fn held_here(&self, name: &str) -> Result<bool, XrpcError> {
-        let by_handle = self.store.account(name).map_err(XrpcError::internal)?;
-        let by_address = self.store.addressed(name).map_err(XrpcError::internal)?;
+    pub fn held_here(&self, name: &str) -> Result<bool, Error> {
+        let by_handle = self.store.account(name).map_err(internal)?;
+        let by_address = self.store.addressed(name).map_err(internal)?;
         Ok(
             by_handle.is_some_and(|a| a.handle == name.to_ascii_lowercase())
                 || by_address.is_some(),
@@ -216,21 +217,21 @@ impl Host {
     /// Makes an account at `handle`, one label under the host's handle
     /// domain: its keys, its `did:plc` published to the directory with
     /// the host's rotation key, and an empty repo. Its DID.
-    pub async fn create_account(&self, handle: &str) -> Result<String, XrpcError> {
+    pub async fn create_account(&self, handle: &str) -> Result<String, Error> {
         // A handle names one account whatever its case: kept in lower case.
         let handle = handle.to_ascii_lowercase();
         let handle = handle.as_str();
         let domain = &self.config.handle_domain;
         let label = handle.strip_suffix(domain.as_str()).unwrap_or_default();
         if label.is_empty() || label.contains('.') || !syntax::is_handle(handle) {
-            return Err(XrpcError::new(
+            return Err(Error::new(
                 StatusCode::BAD_REQUEST,
                 "InvalidHandle",
                 format!("a group's handle is one label under {domain}"),
             ));
         }
         let taken = || {
-            XrpcError::new(
+            Error::new(
                 StatusCode::BAD_REQUEST,
                 "HandleNotAvailable",
                 format!("{handle} is taken"),
@@ -256,7 +257,7 @@ impl Host {
         let genesis = op.sign(None, &self.secrets.rotation);
         let did = genesis.did();
         let failed = |e: anyhow::Error| {
-            XrpcError::new(
+            Error::new(
                 StatusCode::BAD_GATEWAY,
                 "AccountCreationFailed",
                 format!("{e:#}"),
@@ -274,17 +275,9 @@ impl Host {
         };
         let tree = Tree::build(&BTreeMap::new());
         let head = self.sign(&account, &tree);
-        let at = Value::String(iso(now_millis()));
         let events = [
             identity(&did, handle),
-            event(
-                "#account",
-                [
-                    ("did", Value::String(did.clone())),
-                    ("active", Value::Bool(true)),
-                    ("time", at),
-                ],
-            ),
+            account_status(&did, None),
             commit_event(
                 &did,
                 &head,
@@ -300,7 +293,7 @@ impl Host {
         let kept = self
             .store
             .create_account(&account, &head, now(), &events)
-            .map_err(XrpcError::internal)?;
+            .map_err(internal)?;
         self.announce();
         kept.then_some(did).ok_or_else(taken)
     }
@@ -321,7 +314,7 @@ impl Host {
     }
 
     /// Makes `writes` to `did`'s repo, as one commit.
-    pub fn write(&self, did: &str, writes: &[Write]) -> Result<Committed, XrpcError> {
+    pub fn write(&self, did: &str, writes: &[Write]) -> Result<Committed, Error> {
         let made = self.write_asked(did, writes, &Asked::default())?;
         Ok(made.expect("writes that are not puts make a commit").0)
     }
@@ -334,10 +327,10 @@ impl Host {
         did: &str,
         writes: &[Write],
         asked: &Asked,
-    ) -> Result<Option<(Committed, Vec<Write>)>, XrpcError> {
-        let account = self.store.account(did).map_err(XrpcError::internal)?;
+    ) -> Result<Option<(Committed, Vec<Write>)>, Error> {
+        let account = self.store.account(did).map_err(internal)?;
         let account = account.ok_or_else(|| {
-            XrpcError::new(
+            Error::new(
                 StatusCode::BAD_REQUEST,
                 "RepoNotFound",
                 format!("no repo {did} here"),
@@ -350,15 +343,12 @@ impl Host {
         let head = self
             .store
             .head(&account.did)
-            .map_err(XrpcError::internal)?
+            .map_err(internal)?
             .expect("an account has a repo");
         if let Some(swap) = asked.swap_commit.filter(|s| *s != head.cid.to_string()) {
             return Err(invalid_swap(format!("the repo is not at {swap}")));
         }
-        let mut paths = self
-            .store
-            .paths(&account.did)
-            .map_err(XrpcError::internal)?;
+        let mut paths = self.store.paths(&account.did).map_err(internal)?;
         let writes = &resolve(writes, &paths, asked)?;
         if asked.put && writes.is_empty() {
             return Ok(None);
@@ -412,7 +402,7 @@ impl Host {
         let raced = format!("{did}'s repo moved under a write");
         let orphans = moved
             .and_then(|moved| moved.context(raced))
-            .map_err(XrpcError::internal)?;
+            .map_err(internal)?;
         self.remove_blobs(orphans.iter().map(|cid| (account.did.as_str(), cid)));
         self.announce();
         let committed = Committed {
@@ -432,7 +422,7 @@ impl Host {
         write: &Write,
         paths: &BTreeMap<String, Cid>,
         copied: bool,
-    ) -> Result<Checked, XrpcError> {
+    ) -> Result<Checked, Error> {
         let (collection, rkey) = write.path();
         let (value, exists) = match write {
             Write::Create { value, .. } => (Some(value), false),
@@ -455,9 +445,13 @@ impl Host {
         }
         let put = value.map(|v| record(collection, v)).transpose()?;
         // A record may reference only blobs uploaded to its account.
+        let refs = value.map(blob::refs).unwrap_or_default();
+        let mut cids: Vec<Cid> = refs.into_iter().map(|b| b.cid).collect();
+        cids.sort();
+        cids.dedup();
         let mut blobs = Vec::new();
-        for cid in value.map(blob_refs).unwrap_or_default() {
-            let blob = self.store.blob(did, &cid).map_err(XrpcError::internal)?;
+        for cid in cids {
+            let blob = self.store.blob(did, &cid).map_err(internal)?;
             match blob {
                 Some(_) => blobs.push(cid),
                 None if copied => {}
@@ -508,44 +502,38 @@ impl Host {
 /// An `#identity` event: `did` known as `handle`, for the relays to
 /// read its document afresh.
 pub(crate) fn identity(did: &str, handle: &str) -> Event {
-    event(
-        "#identity",
-        [
-            ("did", Value::String(did.into())),
-            ("handle", Value::String(handle.into())),
-            ("time", Value::String(iso(now_millis()))),
-        ],
-    )
+    Event::of(RepoEvent::Identity(stream::Identity {
+        seq: 0,
+        did: did.into(),
+        time: iso(now_millis()),
+        handle: Some(handle.into()),
+    }))
 }
 
-/// An event of `kind` with the fields given.
-pub(crate) fn event<const N: usize>(kind: &'static str, fields: [(&str, Value); N]) -> Event {
-    let map = fields
-        .into_iter()
-        .map(|(k, v)| (k.to_string(), v))
-        .collect();
-    Event {
-        kind,
-        body: drisl::encode(&Value::Map(map)),
-    }
+/// An `#account` event: whether `did` is active, and if not, why.
+pub(crate) fn account_status(did: &str, status: Option<&str>) -> Event {
+    Event::of(RepoEvent::Account(stream::Account {
+        seq: 0,
+        did: did.into(),
+        time: iso(now_millis()),
+        active: status.is_none(),
+        status: status.map(Into::into),
+    }))
 }
 
 /// A commit's op: what changed at `path`, as the firehose has it.
-fn op(path: String, cid: Option<Cid>, prev: Option<Cid>) -> Value {
+fn op(path: String, cid: Option<Cid>, prev: Option<Cid>) -> RepoOp {
     let action = match (cid, prev) {
         (Some(_), None) => "create",
         (Some(_), Some(_)) => "update",
         (None, _) => "delete",
     };
-    let mut map = BTreeMap::from([
-        ("action".to_string(), Value::String(action.into())),
-        ("path".to_string(), Value::String(path)),
-        ("cid".to_string(), cid.map_or(Value::Null, Value::Link)),
-    ]);
-    if let Some(prev) = prev {
-        map.insert("prev".into(), Value::Link(prev));
+    RepoOp {
+        action: action.into(),
+        path,
+        cid,
+        prev,
     }
-    Value::Map(map)
 }
 
 /// A `#commit` of `head`: its ops, and a CAR of `blocks` and the commit.
@@ -554,41 +542,26 @@ fn commit_event(
     head: &Head,
     since: Option<&str>,
     prev_data: Option<Cid>,
-    ops: Vec<Value>,
+    ops: Vec<RepoOp>,
     blobs: Vec<Cid>,
     mut blocks: BTreeMap<Cid, Vec<u8>>,
 ) -> Event {
     blocks.insert(head.cid, head.block.clone());
     let car = car::write(&[head.cid], blocks.iter().map(|(c, b)| (c, b.as_slice())));
-    let mut fields = vec![
-        ("repo", Value::String(did.into())),
-        ("commit", Value::Link(head.cid)),
-        ("rev", Value::String(head.rev.clone())),
-        (
-            "since",
-            since.map_or(Value::Null, |s| Value::String(s.into())),
-        ),
-        ("blocks", Value::Bytes(car)),
-        ("ops", Value::Array(ops)),
-        (
-            "blobs",
-            Value::Array(blobs.into_iter().map(Value::Link).collect()),
-        ),
-        ("rebase", Value::Bool(false)),
-        ("tooBig", Value::Bool(false)),
-        ("time", Value::String(iso(now_millis()))),
-    ];
-    if let Some(data) = prev_data {
-        fields.push(("prevData", Value::Link(data)));
-    }
-    let map = fields
-        .into_iter()
-        .map(|(k, v)| (k.to_string(), v))
-        .collect();
-    Event {
-        kind: "#commit",
-        body: drisl::encode(&Value::Map(map)),
-    }
+    Event::of(RepoEvent::Commit(RepoCommit {
+        seq: 0,
+        rebase: false,
+        too_big: false,
+        repo: did.into(),
+        commit: head.cid,
+        rev: head.rev.clone(),
+        since: since.map(Into::into),
+        blocks: car,
+        ops,
+        blobs,
+        prev_data,
+        time: iso(now_millis()),
+    }))
 }
 
 fn walk<'a>(
@@ -607,13 +580,13 @@ fn walk<'a>(
 
 /// The CID a record's JSON is kept under, once it is a record of
 /// `collection`.
-pub fn record_cid(collection: &str, value: &serde_json::Value) -> Result<Cid, XrpcError> {
+pub fn record_cid(collection: &str, value: &serde_json::Value) -> Result<Cid, Error> {
     Ok(record(collection, value)?.0)
 }
 
 /// A record's JSON as kept: its CID and DRISL. It must be a record by the
 /// data model, of its collection's `$type`.
-fn record(collection: &str, value: &serde_json::Value) -> Result<(Cid, Vec<u8>), XrpcError> {
+fn record(collection: &str, value: &serde_json::Value) -> Result<(Cid, Vec<u8>), Error> {
     drisl::check_record(value).map_err(|e| invalid(e.to_string()))?;
     if value.get("$type").and_then(serde_json::Value::as_str) != Some(collection) {
         return Err(invalid(format!(

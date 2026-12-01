@@ -11,8 +11,8 @@
 
 use crate::Host;
 use crate::api::Params;
-use crate::xrpc::XrpcError;
 use atproto::did;
+use atproto_server::Error;
 use axum::Json;
 use axum::extract::{Query, State};
 use serde_json::{Value, json};
@@ -128,7 +128,7 @@ impl Host {
 pub async fn search_actors(
     State(host): State<Arc<Host>>,
     Query(p): Query<Params>,
-) -> Result<Json<Value>, XrpcError> {
+) -> Result<Json<Value>, Error> {
     let q = p
         .get("q")
         .map_or("", |q| q.trim().trim_start_matches('@'))

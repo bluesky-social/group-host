@@ -26,7 +26,9 @@ fn defaults_serve_localhost() {
         ["well-known", "https://public.api.bsky.app"]
     );
     assert_eq!(c.console_url, "http://localhost:2600");
-    assert_eq!(c.dns_over_https, "https://cloudflare-dns.com/dns-query");
+    let servers: Vec<std::net::SocketAddr> =
+        vec!["1.1.1.1:53".parse().unwrap(), "8.8.8.8:53".parse().unwrap()];
+    assert_eq!(c.dns_servers, servers);
     assert!(c.provisioning_clients.is_empty());
 }
 
@@ -51,7 +53,7 @@ fn the_environment_names_the_host() {
         ("HANDLE_RESOLVERS", "https://resolver.example/, /"),
         ("PDS_CRAWLERS", "https://relay.example/"),
         ("DID_WEB_HOSTS", "grain.social=127.0.0.1:2584, "),
-        ("DNS_OVER_HTTPS", "https://dns.google/resolve"),
+        ("DNS_SERVERS", "9.9.9.9:53, [2620:fe::fe]:53,"),
     ])
     .unwrap();
     // A service's URL is taken without its trailing slash.
@@ -64,7 +66,11 @@ fn the_environment_names_the_host() {
         c.did_web_hosts,
         [("grain.social".to_string(), "127.0.0.1:2584".to_string())].into()
     );
-    assert_eq!(c.dns_over_https, "https://dns.google/resolve");
+    let servers: Vec<std::net::SocketAddr> = vec![
+        "9.9.9.9:53".parse().unwrap(),
+        "[2620:fe::fe]:53".parse().unwrap(),
+    ];
+    assert_eq!(c.dns_servers, servers);
     let c = config(&[
         ("CONSOLE_URL", "https://console.example.com/"),
         (
@@ -126,8 +132,8 @@ fn refuses_what_does_not_read() {
         "CONSOLE_URL is no URL: console"
     );
     assert_eq!(
-        err(&[("DNS_OVER_HTTPS", "dns")]),
-        "DNS_OVER_HTTPS is no URL: dns"
+        err(&[("DNS_SERVERS", "dns")]),
+        "DNS_SERVERS is addresses and ports, not dns"
     );
 }
 

@@ -32,13 +32,14 @@ use crate::migration::creds;
 use crate::rbac::INTERNAL;
 use crate::store::Store;
 use crate::time::now_millis;
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
 use anyhow::Result;
 use atproto::did;
 use atproto::space::SPACE_URI_PREFIX;
 use atproto_client::oauth::{self as login, Session, SessionStore, StoreError};
 use atproto_client::service_auth;
 use atproto_client::xrpc::{self, Auth, Xrpc};
+use atproto_server::Error;
 use axum::Json;
 use axum::extract::{Query, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -48,13 +49,14 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-type Answer = Result<Json<Value>, XrpcError>;
+type Answer = Result<Json<Value>, Error>;
 
 /// How long the host keeps an account's session for a move not finished.
 const KEPT_FOR: i64 = 24 * 60 * 60_000;
 
-/// The sessions of accounts being moved here, in the database, by the
-/// account: the store of the console's client for moves.
+/// The sessions of accounts being moved here, in the database, kept by the
+/// account's DID as the session id, one session per account: the store of
+/// the console's client for moves.
 pub(crate) struct Moves(pub Store);
 
 impl SessionStore for Moves {
@@ -64,8 +66,8 @@ impl SessionStore for Moves {
 
     /// A session kept only while its account's move is: one whose move
     /// was finished, cancelled or swept meanwhile has ended.
-    fn put(&self, session: &Session) -> Result<(), StoreError> {
-        match self.0.keep_oauth_session(session).map_err(unstored)? {
+    fn put(&self, did: &str, session: &Session) -> Result<(), StoreError> {
+        match self.0.keep_oauth_session(did, session).map_err(unstored)? {
             true => Ok(()),
             false => Err(StoreError::Ended),
         }
@@ -129,12 +131,12 @@ impl Store {
         Ok(found.map(|s| serde_json::from_str(&s)).transpose()?)
     }
 
-    /// Keeps `session`, in place of any for its account, while the account
-    /// is being moved: whether it is.
-    pub fn keep_oauth_session(&self, session: &Session) -> Result<bool> {
+    /// Keeps `session` for the account `did`, in place of any before,
+    /// while the account is being moved: whether it is.
+    pub fn keep_oauth_session(&self, did: &str, session: &Session) -> Result<bool> {
         let kept = serde_json::to_string(session)?;
         let conn = self.conn();
-        Ok(conn.execute(KEEP_SESSION, params![session.did, kept])? == 1)
+        Ok(conn.execute(KEEP_SESSION, params![did, kept])? == 1)
     }
 
     /// Forgets the session kept for `did`.
@@ -158,24 +160,24 @@ fn escaped(text: &str) -> String {
 }
 
 /// The account's server, failing or saying no.
-fn upstream(why: impl std::fmt::Display) -> XrpcError {
-    XrpcError::new(
+fn upstream(why: impl std::fmt::Display) -> Error {
+    Error::new(
         StatusCode::BAD_GATEWAY,
         "UpstreamFailure",
         format!("the account's server: {why}"),
     )
 }
 
-fn none_here() -> XrpcError {
-    XrpcError::new(
+fn none_here() -> Error {
+    Error::new(
         StatusCode::BAD_REQUEST,
         "NotFound",
         "no account is signed in for you to move: sign in to it first",
     )
 }
 
-fn sign_in_again() -> XrpcError {
-    XrpcError::new(
+fn sign_in_again() -> Error {
+    Error::new(
         StatusCode::BAD_REQUEST,
         "SignInAgain",
         "the account's sign-in has lapsed: sign in to it again",
@@ -218,7 +220,7 @@ impl Host {
     }
 
     /// `did`'s session, refreshed if it is about to lapse, or `now_anyway`.
-    async fn moving_session(&self, did: &str, now_anyway: bool) -> Result<Session, XrpcError> {
+    async fn moving_session(&self, did: &str, now_anyway: bool) -> Result<Session, Error> {
         let session = match now_anyway {
             true => self.console.refresh(did).await.map(|r| r.session),
             false => self.console.session(did).await,
@@ -240,7 +242,7 @@ impl Host {
         did: &str,
         renew: bool,
         at_most: usize,
-    ) -> Result<(Xrpc, Auth), XrpcError> {
+    ) -> Result<(Xrpc, Auth), Error> {
         let session = self.moving_session(did, renew).await?;
         let auth = self.console.auth(&session).map_err(upstream)?;
         Ok((self.console.pds(&session).at_most(at_most), auth))
@@ -254,7 +256,7 @@ impl Host {
         &self,
         (did, nsid, at_most): (&str, &str, usize),
         call: impl Fn(Xrpc, Auth) -> F,
-    ) -> Result<T, XrpcError>
+    ) -> Result<T, Error>
     where
         F: Future<Output = Result<T, xrpc::Error>>,
     {
@@ -278,7 +280,7 @@ impl Host {
         nsid: &str,
         query: &[(&str, &str)],
         body: Option<&Value>,
-    ) -> Result<Value, XrpcError> {
+    ) -> Result<Value, Error> {
         let input = body.filter(|b| !b.is_null());
         let call = |pds: Xrpc, auth: Auth| async move {
             match body {
@@ -296,7 +298,7 @@ impl Host {
         did: &str,
         nsid: &str,
         query: &[(&str, &str)],
-    ) -> Result<Option<(Vec<u8>, String)>, XrpcError> {
+    ) -> Result<Option<(Vec<u8>, String)>, Error> {
         let call = |pds: Xrpc, auth: Auth| async move {
             let read = pds.query_raw(nsid, query, Some(&auth)).await;
             let errored = read.as_ref().err().and_then(xrpc::Error::xrpc);
@@ -316,7 +318,7 @@ impl Host {
     /// The account's spaces, each brought here as its server serves them:
     /// a space it governs first, then its files there, then its repo,
     /// which holds them. How many spaces, records and files.
-    async fn bring_spaces(&self, m: &Session) -> Result<(usize, usize, usize), XrpcError> {
+    async fn bring_spaces(&self, m: &Session) -> Result<(usize, usize, usize), Error> {
         let did = m.did.as_str();
         let mut spaces = Vec::new();
         // Only a server that says it holds spaces has any to bring: most do
@@ -392,8 +394,8 @@ pub async fn login(
     State(host): State<Arc<Host>>,
     headers: HeaderMap,
     Query(q): Query<HashMap<String, String>>,
-) -> Result<Response, XrpcError> {
-    let me = host.console_caller(&headers).map_err(XrpcError::internal)?;
+) -> Result<Response, Error> {
+    let me = host.console_caller(&headers).map_err(internal)?;
     let Some(me) = me else {
         let why = "Signing in failed: sign in to the console first";
         return Ok((StatusCode::UNAUTHORIZED, why).into_response());
@@ -409,7 +411,7 @@ pub async fn callback(
     State(host): State<Arc<Host>>,
     headers: HeaderMap,
     RawQuery(query): RawQuery,
-) -> Result<Response, XrpcError> {
+) -> Result<Response, Error> {
     let query = query.unwrap_or_default();
     let (session, started) = match come_back(&host, &headers, &query, true).await? {
         Ok(back) => back,
@@ -420,41 +422,31 @@ pub async fn callback(
     // back, as is the account they were moving before, if another.
     let mover = started.mover.unwrap_or_default();
     let before = host.store.keep_move(&mover, &session.did, now_millis());
-    if let Some(before) = before.map_err(XrpcError::internal)? {
+    if let Some(before) = before.map_err(internal)? {
         host.give_back(&before).await;
     }
-    let kept = host.console.keep(&session).await;
-    kept.map_err(XrpcError::internal)?;
+    let kept = host.console.replace(&session.did, &session).await;
+    kept.map_err(internal)?;
     tracing::info!(did = session.did, mover, "signed in to an account to move");
     let done = [(header::SET_COOKIE, done(&host))];
     Ok((done, Redirect::to(&started.back)).into_response())
 }
 
 /// The session of the account `me` signed in to move.
-fn moving(host: &Host, me: &str) -> Result<Session, XrpcError> {
-    let found = host
-        .store
-        .move_of(me, now_millis())
-        .map_err(XrpcError::internal)?;
+fn moving(host: &Host, me: &str) -> Result<Session, Error> {
+    let found = host.store.move_of(me, now_millis()).map_err(internal)?;
     found.ok_or_else(none_here)
 }
 
 /// The account signed in for the caller to move, if any.
 pub async fn get_account_move(State(host): State<Arc<Host>>, headers: HeaderMap) -> Answer {
     let me = signed_in(&host, &headers, &format!("{INTERNAL}.getAccountMove")).await?;
-    let Some(m) = host
-        .store
-        .move_of(&me, now_millis())
-        .map_err(XrpcError::internal)?
-    else {
+    let Some(m) = host.store.move_of(&me, now_millis()).map_err(internal)? else {
         return Ok(Json(json!({})));
     };
     let doc = host.identity.document_now(&m.did).await.ok();
-    let handle = doc.as_ref().and_then(did::handle);
-    let pending = host
-        .store
-        .pending_import(&m.did)
-        .map_err(XrpcError::internal)?;
+    let handle = doc.as_deref().and_then(did::handle);
+    let pending = host.store.pending_import(&m.did).map_err(internal)?;
     let started = pending.is_some_and(|p| p.founder == me);
     let mut out = json!({"did": m.did, "pds": m.pds, "started": started});
     if let Some(handle) = handle {
@@ -501,18 +493,15 @@ pub async fn finish_account_move(
     let me = signed_in(&host, &headers, &format!("{INTERNAL}.finishAccountMove")).await?;
     let m = moving(&host, &me)?;
     let code = body["code"].as_str().map(str::trim).unwrap_or_default();
-    let pending = host
-        .store
-        .pending_import(&m.did)
-        .map_err(XrpcError::internal)?;
+    let pending = host.store.pending_import(&m.did).map_err(internal)?;
     if !pending.is_some_and(|p| p.founder == me) {
-        return Err(XrpcError::new(
+        return Err(Error::new(
             StatusCode::BAD_REQUEST,
             "NotStarted",
             "start the move first",
         ));
     }
-    let account = host.store.account(&m.did).map_err(XrpcError::internal)?;
+    let account = host.store.account(&m.did).map_err(internal)?;
     let mut asked = creds(&host, &account.expect("a move's account"));
     asked["token"] = json!(code);
     let sign = "com.atproto.identity.signPlcOperation";
@@ -520,7 +509,7 @@ pub async fn finish_account_move(
     let done = host
         .complete_import_as(&me, &m.did, &signed["operation"])
         .await?;
-    host.store.forget_move(&me).map_err(XrpcError::internal)?;
+    host.store.forget_move(&me).map_err(internal)?;
     host.give_back(&m.did).await;
     Ok(Json(done))
 }
@@ -530,14 +519,11 @@ pub async fn finish_account_move(
 pub async fn cancel_account_move(State(host): State<Arc<Host>>, headers: HeaderMap) -> Answer {
     let me = signed_in(&host, &headers, &format!("{INTERNAL}.cancelAccountMove")).await?;
     let m = moving(&host, &me)?;
-    let pending = host
-        .store
-        .pending_import(&m.did)
-        .map_err(XrpcError::internal)?;
+    let pending = host.store.pending_import(&m.did).map_err(internal)?;
     if pending.is_some_and(|p| p.founder == me) {
         host.forget(&m.did);
     }
-    host.store.forget_move(&me).map_err(XrpcError::internal)?;
+    host.store.forget_move(&me).map_err(internal)?;
     host.give_back(&m.did).await;
     Ok(Json(json!({})))
 }

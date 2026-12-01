@@ -15,19 +15,20 @@ use crate::group_config::forbidden;
 use crate::rbac::INTERNAL;
 use crate::repo::identity;
 use crate::time::now_millis;
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
 use atproto::plc::Signed;
 use atproto::syntax;
+use atproto_server::Error;
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-type Answer = Result<Json<Value>, XrpcError>;
+type Answer = Result<Json<Value>, Error>;
 
-fn bad(error: &'static str, message: impl Into<String>) -> XrpcError {
-    XrpcError::new(StatusCode::BAD_REQUEST, error, message)
+fn bad(error: &'static str, message: impl Into<String>) -> Error {
+    Error::new(StatusCode::BAD_REQUEST, error, message)
 }
 
 /// The group a caller of `lxm` may configure, and its address.
@@ -36,19 +37,19 @@ async fn configurable(
     headers: &HeaderMap,
     group: &str,
     lxm: &str,
-) -> Result<String, XrpcError> {
+) -> Result<String, Error> {
     let me = signed_in(host, headers, &format!("{INTERNAL}.{lxm}")).await?;
     group_of(host, group)?;
     if !host.may_configure(group, &me)? {
         return Err(forbidden());
     }
-    let address = host.store.address(group).map_err(XrpcError::internal)?;
+    let address = host.store.address(group).map_err(internal)?;
     Ok(address.expect("a group has an address"))
 }
 
 /// The handle a group could take, as the host reads it: refused when it
 /// never could.
-fn wanted(host: &Host, group: &str, address: &str, asked: &str) -> Result<String, XrpcError> {
+fn wanted(host: &Host, group: &str, address: &str, asked: &str) -> Result<String, Error> {
     let handle = asked.trim().trim_start_matches('@').to_ascii_lowercase();
     if !syntax::is_handle(&handle) {
         return Err(bad("InvalidHandle", format!("{handle} is no handle")));
@@ -61,7 +62,7 @@ fn wanted(host: &Host, group: &str, address: &str, asked: &str) -> Result<String
             format!("under {domain}, a group may have only its own address, {address}"),
         ));
     }
-    let holder = host.store.account(&handle).map_err(XrpcError::internal)?;
+    let holder = host.store.account(&handle).map_err(internal)?;
     if holder.is_some_and(|a| a.did != group && a.handle == handle) {
         return Err(bad(
             "HandleNotAvailable",
@@ -109,7 +110,7 @@ pub async fn update_group_handle(
     let asked = body["handle"].as_str().expect("its lexicon requires it");
     let address = configurable(&host, &headers, group, "updateGroupHandle").await?;
     let handle = wanted(&host, group, &address, asked)?;
-    let current = host.store.account(group).map_err(XrpcError::internal)?;
+    let current = host.store.account(group).map_err(internal)?;
     let before = current.map(|a| a.handle).unwrap_or_default();
     if before == handle {
         return Ok(Json(json!({ "handle": handle })));
@@ -125,7 +126,7 @@ pub async fn update_group_handle(
     }
     // One change to the group's identity at a time.
     let turn = host.plc.turn().await;
-    let last = host.plc.last_op(group).await.map_err(XrpcError::internal)?;
+    let last = host.plc.last_op(group).await.map_err(internal)?;
     let Signed::Update { op, .. } = &last else {
         return Err(bad("NotController", "the group's DID is ended"));
     };
@@ -143,11 +144,11 @@ pub async fn update_group_handle(
     // the host refuses: taken here meanwhile, the database's unique handle
     // refuses it. The directory refusing, the host puts its handle back.
     let held = host.store.set_handle(group, &handle, &[]);
-    held.map_err(XrpcError::internal)?;
+    held.map_err(internal)?;
     let published = host.plc.publish(group, &signed).await;
     if let Err(e) = published {
         let back = host.store.set_handle(group, &before, &[]);
-        back.map_err(XrpcError::internal)?;
+        back.map_err(internal)?;
         return Err(crate::plc::not_published(e));
     }
     drop(turn);
@@ -155,11 +156,11 @@ pub async fn update_group_handle(
     let set = host
         .store
         .set_handle(group, &handle, &[identity(group, &handle)]);
-    set.map_err(XrpcError::internal)?;
+    set.map_err(internal)?;
     // The group was served at the old handle's domain, checked to reach
     // here; the new one isn't, so the group goes back to its address.
     let undomain = host.store.set_domain(group, None, now_millis());
-    undomain.map_err(XrpcError::internal)?;
+    undomain.map_err(internal)?;
     host.announce();
     Ok(Json(json!({ "handle": handle })))
 }

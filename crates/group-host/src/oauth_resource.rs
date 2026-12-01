@@ -10,8 +10,9 @@ use crate::oauth::OAuthError;
 use crate::oauth_store::Grant;
 use crate::scopes::Permissions;
 use crate::time::now_millis;
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
 use atproto::jose;
+use atproto_server::Error;
 use axum::Json;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -32,11 +33,11 @@ pub enum Refusal {
         description: String,
         nonce: String,
     },
-    Xrpc(XrpcError),
+    Xrpc(Error),
 }
 
-impl From<XrpcError> for Refusal {
-    fn from(e: XrpcError) -> Refusal {
+impl From<Error> for Refusal {
+    fn from(e: Error) -> Refusal {
         Refusal::Xrpc(e)
     }
 }
@@ -101,7 +102,7 @@ impl Host {
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok());
         let Some((scheme, token)) = authorization.and_then(|a| a.split_once(' ')) else {
-            return Err(XrpcError::new(
+            return Err(Error::new(
                 StatusCode::UNAUTHORIZED,
                 "AuthMissing",
                 "a token is required",
@@ -116,7 +117,7 @@ impl Host {
             return Err(self.refuse("invalid_token", "a token is DPoP or Bearer"));
         }
         let found = self.store.grant_by_access(&jose::sha256(token), now);
-        let grant = found.map_err(XrpcError::internal)?;
+        let grant = found.map_err(internal)?;
         let grant =
             grant.ok_or_else(|| self.refuse("invalid_token", "an unknown or lapsed token"))?;
         let proof = self.dpop_proof(headers, method, path, Some(token), now);
@@ -127,9 +128,7 @@ impl Host {
         if proof.jkt != grant.dpop_jkt {
             return Err(self.refuse("invalid_token", "the DPoP key is not the token's"));
         }
-        self.store
-            .touch(&grant.id, now)
-            .map_err(XrpcError::internal)?;
+        self.store.touch(&grant.id, now).map_err(internal)?;
         let permissions = Permissions::new(&grant.scope, &grant.group);
         Ok(Acting { grant, permissions })
     }

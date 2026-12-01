@@ -19,8 +19,9 @@ use crate::oauth_scope::concrete;
 use crate::oauth_store::{Grant, Tokens};
 use crate::rbac::INTERNAL;
 use crate::time::now_millis;
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
 use atproto::jose;
+use atproto_server::Error;
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -32,12 +33,12 @@ use std::sync::Arc;
 pub const SOURCE: &str = "provisionGroup";
 
 /// An OAuth failure, as this method's own: its code and why.
-fn refused(e: OAuthError) -> XrpcError {
-    XrpcError::new(e.status, e.error, e.description)
+fn refused(e: OAuthError) -> Error {
+    Error::new(e.status, e.error, e.description)
 }
 
-fn bad(error: &'static str, message: impl Into<String>) -> XrpcError {
-    XrpcError::new(StatusCode::BAD_REQUEST, error, message)
+fn bad(error: &'static str, message: impl Into<String>) -> Error {
+    Error::new(StatusCode::BAD_REQUEST, error, message)
 }
 
 /// Makes a group for the caller, its founder, and a session on it for the
@@ -96,7 +97,7 @@ pub async fn provision_group(
 
     let new = new_group(&body, founder.clone())?;
     let Made { did, meta, members } = host.create_group(&new).await?;
-    let roles = host.roles(&did, &founder).map_err(XrpcError::internal)?;
+    let roles = host.roles(&did, &founder).map_err(internal)?;
     let sets = host.permission_sets(&requested).await;
     let granted = host.narrow(&did, &roles, &requested, &sets)?;
     let (access, refresh, access_expires, expires_at) = new_tokens(&auth, now);

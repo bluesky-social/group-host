@@ -16,9 +16,10 @@ use crate::Host;
 use crate::authority::Access;
 use crate::store::{Blob, Store};
 use crate::time::now_millis;
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
 use anyhow::Result;
 use atproto::Cid;
+use atproto_server::Error;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -42,15 +43,10 @@ impl Host {
 
     /// Keeps `bytes` as a temporary blob of `did`'s, answering the
     /// reference a record holds it by.
-    pub fn upload_blob(
-        &self,
-        did: &str,
-        bytes: &[u8],
-        mime_type: &str,
-    ) -> Result<Value, XrpcError> {
-        let account = self.store.account(did).map_err(XrpcError::internal)?;
+    pub fn upload_blob(&self, did: &str, bytes: &[u8], mime_type: &str) -> Result<Value, Error> {
+        let account = self.store.account(did).map_err(internal)?;
         if account.is_none() {
-            return Err(XrpcError::new(
+            return Err(Error::new(
                 StatusCode::BAD_REQUEST,
                 "RepoNotFound",
                 format!("no repo {did} here"),
@@ -59,11 +55,7 @@ impl Host {
         let limit = self.config.blob_upload_limit;
         if bytes.len() as u64 > limit {
             let said = format!("a blob is {limit} bytes at most");
-            return Err(XrpcError::new(
-                StatusCode::BAD_REQUEST,
-                "BlobTooLarge",
-                said,
-            ));
+            return Err(Error::new(StatusCode::BAD_REQUEST, "BlobTooLarge", said));
         }
         let cid = Cid::of_raw(bytes);
         let mime_type = if mime_type.is_empty() {
@@ -71,12 +63,11 @@ impl Host {
         } else {
             mime_type
         };
-        self.write_blob(did, &cid, bytes)
-            .map_err(XrpcError::internal)?;
+        self.write_blob(did, &cid, bytes).map_err(internal)?;
         let kept = self
             .store
             .put_blob(did, &cid, mime_type, bytes.len() as i64, now_millis());
-        kept.map_err(XrpcError::internal)?;
+        kept.map_err(internal)?;
         Ok(
             json!({"$type": "blob", "ref": {"$link": cid.to_string()}, "mimeType": mime_type, "size": bytes.len()}),
         )
@@ -113,35 +104,6 @@ impl Host {
         let swept = self.store.sweep_blobs(now - TEMPORARY_FOR)?;
         self.remove_blobs(swept.iter().map(|(did, cid)| (did.as_str(), cid)));
         Ok(swept.len())
-    }
-}
-
-/// The blobs a record's JSON references: each `{"$type": "blob", "ref":
-/// {"$link": cid}}` in it, at any depth.
-pub fn blob_refs(record: &Value) -> Vec<Cid> {
-    let mut found = Vec::new();
-    collect(record, &mut found);
-    found.sort();
-    found.dedup();
-    found
-}
-
-fn collect(value: &Value, found: &mut Vec<Cid>) {
-    match value {
-        Value::Array(items) => items.iter().for_each(|v| collect(v, found)),
-        Value::Object(map) => {
-            let link = map
-                .get("ref")
-                .and_then(|r| r.get("$link"))
-                .and_then(Value::as_str);
-            if map.get("$type").and_then(Value::as_str) == Some("blob")
-                && let Some(cid) = link.and_then(|l| Cid::parse(l).ok())
-            {
-                found.push(cid);
-            }
-            map.values().for_each(|v| collect(v, found));
-        }
-        _ => {}
     }
 }
 

@@ -8,7 +8,7 @@ use crate::Host;
 use crate::api::{Params, invalid, page, paged, param};
 use crate::store::{Account, Record, SpaceHead};
 use crate::time::now_millis;
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
 use atproto::service_auth::{self, Claims};
 use atproto::space::{
     COMMIT_MAC, Commit, LtHash, MacRequest, RECORD_MAC, SpaceRef, decapsulate, mac_headers,
@@ -17,6 +17,7 @@ use atproto::space::{
 use atproto::space_auth::{self, CLOCK_SKEW, CREDENTIAL_MAX_AGE, Expect, Kind, TokenError};
 use atproto::{Cid, drisl, syntax};
 use atproto_client::service_auth::{Error as Unverified, verify_with};
+use atproto_server::Error;
 use axum::Json;
 use axum::extract::{Query, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
@@ -28,11 +29,11 @@ use std::sync::Arc;
 /// The method an authority revokes credentials with.
 pub const NOTIFY_REVOKED: &str = "com.atproto.space.notifyCredentialsRevoked";
 
-pub(crate) fn unauthorized(code: &'static str, message: impl Into<String>) -> XrpcError {
-    XrpcError::new(StatusCode::UNAUTHORIZED, code, message)
+pub(crate) fn unauthorized(code: &'static str, message: impl Into<String>) -> Error {
+    Error::new(StatusCode::UNAUTHORIZED, code, message)
 }
 
-pub(crate) fn refused(e: TokenError) -> XrpcError {
+pub(crate) fn refused(e: TokenError) -> Error {
     unauthorized(e.code, e.message)
 }
 
@@ -56,7 +57,7 @@ pub(crate) async fn credential(
     headers: &HeaderMap,
     space: &str,
     repo: &str,
-) -> Result<(), XrpcError> {
+) -> Result<(), Error> {
     let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
     let jwt = text("authorization")
         .and_then(|a| a.split_once(' '))
@@ -96,7 +97,7 @@ pub(crate) async fn credential(
     let cnf = token.cnf.as_deref().unwrap_or_default();
     space_auth::verify_request(text, cnf).map_err(refused)?;
     let revoked = host.store.revoked(&token.sub, &token.jti, now() as i64);
-    if revoked.map_err(XrpcError::internal)? {
+    if revoked.map_err(internal)? {
         return Err(unauthorized(
             "CredentialRevoked",
             "space credential has been revoked",
@@ -109,7 +110,7 @@ pub(crate) async fn credential(
         ));
     }
     if token.sub != space {
-        return Err(XrpcError::new(
+        return Err(Error::new(
             StatusCode::BAD_REQUEST,
             "InvalidCredential",
             "the space credential is not for this space",
@@ -119,15 +120,15 @@ pub(crate) async fn credential(
 }
 
 /// The space and repo a read names, once its credential is checked.
-async fn asked(host: &Host, p: &Params, headers: &HeaderMap) -> Result<Asked, XrpcError> {
+async fn asked(host: &Host, p: &Params, headers: &HeaderMap) -> Result<Asked, Error> {
     let space = param(p, "space")?;
     let space = SpaceRef::parse(space).map_err(|e| invalid(e.to_string()))?;
     let space = space.to_string();
     let repo = param(p, "repo")?;
     credential(host, headers, &space, repo).await?;
-    let account = host.store.account(repo).map_err(XrpcError::internal)?;
+    let account = host.store.account(repo).map_err(internal)?;
     let account = account.filter(|a| a.did == repo).ok_or_else(|| {
-        XrpcError::new(
+        Error::new(
             StatusCode::BAD_REQUEST,
             "RepoNotFound",
             format!("no repo {repo} here"),
@@ -144,17 +145,17 @@ struct Mac {
     secret: [u8; 32],
 }
 
-fn bad_mac(message: impl Into<String>) -> XrpcError {
-    XrpcError::new(StatusCode::BAD_REQUEST, "InvalidSpaceMac", message)
+fn bad_mac(message: impl Into<String>) -> Error {
+    Error::new(StatusCode::BAD_REQUEST, "InvalidSpaceMac", message)
 }
 
-fn bad_cursor(message: &str) -> XrpcError {
-    XrpcError::new(StatusCode::BAD_REQUEST, "InvalidCursor", message)
+fn bad_cursor(message: &str) -> Error {
+    Error::new(StatusCode::BAD_REQUEST, "InvalidCursor", message)
 }
 
 /// The MAC of `profile` the request's `Accept-Signature` asks for. Every
 /// read here is with a space credential, which must ask for one.
-fn mac(headers: &HeaderMap, account: &Account, profile: &'static str) -> Result<Mac, XrpcError> {
+fn mac(headers: &HeaderMap, account: &Account, profile: &'static str) -> Result<Mac, Error> {
     let header = headers
         .get("accept-signature")
         .and_then(|v| v.to_str().ok());
@@ -242,19 +243,19 @@ fn commit_json(c: &Commit) -> Value {
     })
 }
 
-fn no_repo_in(space: &str) -> XrpcError {
-    XrpcError::new(
+fn no_repo_in(space: &str) -> Error {
+    Error::new(
         StatusCode::BAD_REQUEST,
         "RepoNotFound",
         format!("no repo in {space}"),
     )
 }
 
-fn head(host: &Host, asked: &Asked) -> Result<SpaceHead, XrpcError> {
+fn head(host: &Host, asked: &Asked) -> Result<SpaceHead, Error> {
     let head = host
         .store
         .space_head(&asked.account.did, &asked.space)
-        .map_err(XrpcError::internal)?;
+        .map_err(internal)?;
     head.ok_or_else(|| no_repo_in(&asked.space))
 }
 
@@ -269,7 +270,7 @@ fn uri(asked: &Asked, collection: &str, rkey: &str) -> String {
     format!("{}/{}/{collection}/{rkey}", asked.space, asked.account.did)
 }
 
-type Answer = Result<Response, XrpcError>;
+type Answer = Result<Response, Error>;
 
 pub async fn get_record(
     State(host): State<Arc<Host>>,
@@ -282,10 +283,10 @@ pub async fn get_record(
     let found = host
         .store
         .space_record(&asked.account.did, &asked.space, collection, rkey)
-        .map_err(XrpcError::internal)?;
+        .map_err(internal)?;
     let uri = uri(&asked, collection, rkey);
     let record = found.ok_or_else(|| {
-        XrpcError::new(
+        Error::new(
             StatusCode::BAD_REQUEST,
             "RecordNotFound",
             format!("no record {uri}"),
@@ -317,7 +318,7 @@ pub async fn list_records(
     let records = host
         .store
         .space_list(did, &asked.space, collection, cursor, limit, false)
-        .map_err(XrpcError::internal)?;
+        .map_err(internal)?;
     let cursor = records
         .last()
         .filter(|_| records.len() == limit as usize)
@@ -349,7 +350,7 @@ pub async fn get_repo(
     let records = host
         .store
         .space_records(&asked.account.did, &asked.space)
-        .map_err(XrpcError::internal)?;
+        .map_err(internal)?;
     let commit = commit(&asked, &head);
     let res = (
         [(header::CONTENT_TYPE, "application/vnd.dasl.star")],
@@ -395,7 +396,7 @@ pub async fn list_repo_ops(
     let (ops, head) = host
         .store
         .space_ops(&asked.account.did, &asked.space, after, limit)
-        .map_err(XrpcError::internal)?;
+        .map_err(internal)?;
     let head = head.ok_or_else(|| no_repo_in(&asked.space))?;
     let commit = commit(&asked, &head);
     // A full page may not be the end: a cursor to go on from.
@@ -438,7 +439,7 @@ pub async fn get_blob(
     let cid = param(&p, "cid")?;
     let cid = Cid::parse(cid).map_err(|e| invalid(format!("cid: {e}")))?;
     let not_found = || {
-        XrpcError::new(
+        Error::new(
             StatusCode::BAD_REQUEST,
             "BlobNotFound",
             format!("no blob {cid} in this repo"),
@@ -447,10 +448,10 @@ pub async fn get_blob(
     // Whether a blob no record here references exists is not the reader's.
     let did = &asked.account.did;
     let referenced = host.store.space_has_blob(did, &asked.space, &cid);
-    if !referenced.map_err(XrpcError::internal)? {
+    if !referenced.map_err(internal)? {
         return Err(not_found());
     }
-    let found = host.read_blob(did, &cid).map_err(XrpcError::internal)?;
+    let found = host.read_blob(did, &cid).map_err(internal)?;
     let (blob, bytes) = found.ok_or_else(not_found)?;
     let headers = [
         (header::CONTENT_TYPE, blob.mime_type),
@@ -474,7 +475,7 @@ pub async fn list_blobs(
     let cids = host
         .store
         .space_blobs(&asked.account.did, &asked.space, cursor, limit)
-        .map_err(XrpcError::internal)?;
+        .map_err(internal)?;
     let cursor = cids
         .last()
         .filter(|_| cids.len() == limit as usize)
@@ -493,8 +494,8 @@ pub(crate) async fn service_caller(
     host: &Host,
     headers: &HeaderMap,
     lxm: &str,
-    ours: impl Fn(&str) -> Result<(), XrpcError>,
-) -> Result<Claims, XrpcError> {
+    ours: impl Fn(&str) -> Result<(), Error>,
+) -> Result<Claims, Error> {
     let bearer = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -524,8 +525,8 @@ pub(crate) async fn service_caller(
     Ok(claims)
 }
 
-pub(crate) fn forbidden(message: &str) -> XrpcError {
-    XrpcError::new(StatusCode::FORBIDDEN, "Forbidden", message)
+pub(crate) fn forbidden(message: &str) -> Error {
+    Error::new(StatusCode::FORBIDDEN, "Forbidden", message)
 }
 
 /// A space's authority says credentials it issued are revoked: they read
@@ -534,10 +535,10 @@ pub async fn notify_credentials_revoked(
     State(host): State<Arc<Host>>,
     headers: HeaderMap,
     Json(body): Json<Value>,
-) -> Result<Json<Value>, XrpcError> {
+) -> Result<Json<Value>, Error> {
     let hosted_here = |aud: &str| {
         let hosted = host.store.account(aud);
-        let hosted = hosted.map_err(XrpcError::internal)?;
+        let hosted = hosted.map_err(internal)?;
         match hosted.is_some_and(|a| a.did == aud) {
             true => Ok(()),
             false => Err(forbidden("revocation audience is not a repo hosted here")),
@@ -560,6 +561,6 @@ pub async fn notify_credentials_revoked(
     let until = now() + CREDENTIAL_MAX_AGE + 2 * CLOCK_SKEW;
     host.store
         .revoke(&space.to_string(), &jtis, until as i64, now() as i64)
-        .map_err(XrpcError::internal)?;
+        .map_err(internal)?;
     Ok(Json(json!({})))
 }

@@ -28,8 +28,9 @@ use crate::oauth_resource::{Acting, Refusal};
 use crate::oauth_scope::may_write;
 use crate::rbac::{self, LABEL, NS, label_writes, meta_writes, repo_collections_for};
 use crate::repo::{Asked, Write, record_cid};
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
 use atproto::space::SpaceRef;
+use atproto_server::Error;
 use axum::Json;
 use axum::body::Body;
 use axum::extract::State;
@@ -42,25 +43,25 @@ type Answer = Result<Json<Value>, Refusal>;
 /// The most writes one `applyWrites` makes.
 const WRITES_AT_MOST: usize = 200;
 
-fn forbidden(message: impl Into<String>) -> XrpcError {
-    XrpcError::new(StatusCode::FORBIDDEN, "Forbidden", message)
+fn forbidden(message: impl Into<String>) -> Error {
+    Error::new(StatusCode::FORBIDDEN, "Forbidden", message)
 }
 
-pub(crate) fn missing(scope: impl Into<String>) -> XrpcError {
-    XrpcError::new(
+pub(crate) fn missing(scope: impl Into<String>) -> Error {
+    Error::new(
         StatusCode::FORBIDDEN,
         "ScopeMissing",
         format!("the token's scope does not hold {}", scope.into()),
     )
 }
 
-pub(crate) fn no_longer(collection: &str) -> XrpcError {
+pub(crate) fn no_longer(collection: &str) -> Error {
     forbidden(format!(
         "the member who signed this app in may no longer write {collection} as the group"
     ))
 }
 
-fn text<'a>(body: &'a Value, key: &str) -> Result<&'a str, XrpcError> {
+fn text<'a>(body: &'a Value, key: &str) -> Result<&'a str, Error> {
     body[key]
         .as_str()
         .ok_or_else(|| invalid(format!("{key} is required")))
@@ -81,7 +82,7 @@ impl Host {
     fn writer(&self, headers: &HeaderMap, nsid: &str, body: &Value) -> Result<Acting, Refusal> {
         let acting = self.acting(headers, "POST", &format!("/xrpc/{nsid}"))?;
         let repo = text(body, "repo")?;
-        let account = self.store.account(repo).map_err(XrpcError::internal)?;
+        let account = self.store.account(repo).map_err(internal)?;
         if account.is_none_or(|a| a.did != acting.grant.group) {
             return Err(forbidden("a token writes only its own group's repo").into());
         }
@@ -90,7 +91,7 @@ impl Host {
 
     /// Refuses a write to the group's own meta or members space that the
     /// host would not make itself, and to any space's published policy.
-    fn guard(&self, group: &str, space: &str, writes: &[Write]) -> Result<(), XrpcError> {
+    fn guard(&self, group: &str, space: &str, writes: &[Write]) -> Result<(), Error> {
         let c = |name: &str| format!("{NS}.{name}");
         let label = LABEL.to_string();
         let allowed = if space == meta_space(group) {
@@ -127,7 +128,7 @@ impl Host {
         acting: &Acting,
         space: Option<&str>,
         writes: &[Write],
-    ) -> Result<(), XrpcError> {
+    ) -> Result<(), Error> {
         let g = &acting.grant;
         for w in writes {
             let (collection, rkey) = w.path();
@@ -139,7 +140,7 @@ impl Host {
             };
             let action = format!("{done} {collection}/{rkey}{at}");
             let recorded = self.record(&g.group, &g.member, Some(&g.client_id), &action);
-            recorded.map_err(XrpcError::internal)?;
+            recorded.map_err(internal)?;
         }
         Ok(())
     }
@@ -147,7 +148,7 @@ impl Host {
 
 /// Refuses a record of our own collections, among `writes`, that is not
 /// what its lexicon describes.
-fn checked(writes: &[Write]) -> Result<(), XrpcError> {
+fn checked(writes: &[Write]) -> Result<(), Error> {
     for write in writes {
         if let Write::Create {
             collection, value, ..
@@ -163,7 +164,7 @@ fn checked(writes: &[Write]) -> Result<(), XrpcError> {
 }
 
 /// A write's result, as `applyWrites` lists them.
-fn result(kind: &str, uri: String, write: &Write) -> Result<Value, XrpcError> {
+fn result(kind: &str, uri: String, write: &Write) -> Result<Value, Error> {
     let (collection, _) = write.path();
     Ok(match write {
         Write::Delete { .. } => {
@@ -186,7 +187,7 @@ fn result(kind: &str, uri: String, write: &Write) -> Result<Value, XrpcError> {
 }
 
 /// The writes an `applyWrites` body lists.
-fn listed(host: &Host, kind: &str, body: &Value) -> Result<Vec<Write>, XrpcError> {
+fn listed(host: &Host, kind: &str, body: &Value) -> Result<Vec<Write>, Error> {
     let writes = body["writes"]
         .as_array()
         .ok_or_else(|| invalid("writes is required"))?;
@@ -234,16 +235,16 @@ impl Host {
     pub(crate) fn standing(
         &self,
         acting: &Acting,
-    ) -> Result<(Vec<String>, Vec<rbac::Grant>), XrpcError> {
+    ) -> Result<(Vec<String>, Vec<rbac::Grant>), Error> {
         let (group, member) = (&acting.grant.group, &acting.grant.member);
-        let roles = self.roles(group, member).map_err(XrpcError::internal)?;
-        let granted = self.role_grants(group).map_err(XrpcError::internal)?;
+        let roles = self.roles(group, member).map_err(internal)?;
+        let granted = self.role_grants(group).map_err(internal)?;
         Ok((roles, granted))
     }
 
     /// Whether the token may make each of `writes` in the group's repo,
     /// and its member's roles still let them.
-    fn may_repo(&self, acting: &Acting, writes: &[Write]) -> Result<(), XrpcError> {
+    fn may_repo(&self, acting: &Acting, writes: &[Write]) -> Result<(), Error> {
         let (roles, grants) = self.standing(acting)?;
         let repo = repo_collections_for(&grants, &roles);
         // A role may publish what it may write as the group in a space, as
@@ -265,7 +266,7 @@ impl Host {
 }
 
 /// What a body asks of the repo as it stands when the write is made.
-fn swaps(body: &Value) -> Result<(Option<&str>, Option<Option<&str>>), XrpcError> {
+fn swaps(body: &Value) -> Result<(Option<&str>, Option<Option<&str>>), Error> {
     let record = match body.get("swapRecord") {
         None => None,
         Some(Value::Null) => Some(None),
@@ -434,7 +435,7 @@ pub async fn upload_blob(State(host): State<Arc<Host>>, headers: HeaderMap, body
 // ---- the group's repos in its spaces ----
 
 /// The space a body names, as a scope is asked of it.
-fn space_of(body: &Value) -> Result<(String, SpaceRef), XrpcError> {
+fn space_of(body: &Value) -> Result<(String, SpaceRef), Error> {
     let uri = text(body, "space")?;
     let space = SpaceRef::parse(uri).map_err(|e| invalid(e.to_string()))?;
     Ok((uri.to_string(), space))
@@ -449,10 +450,10 @@ impl Host {
         uri: &str,
         space: &SpaceRef,
         writes: &[Write],
-    ) -> Result<(), XrpcError> {
+    ) -> Result<(), Error> {
         let group = &acting.grant.group;
         let (roles, grants) = self.standing(acting)?;
-        let policy = self.policy(uri).map_err(XrpcError::internal)?;
+        let policy = self.policy(uri).map_err(internal)?;
         let mut writable = policy.map(|p| p.writes(&roles)).unwrap_or_default();
         // The meta space's own records, as its policy and the group's roles
         // grant them.
@@ -506,7 +507,7 @@ impl Host {
         space: &SpaceRef,
         writes: &[Write],
         put: bool,
-    ) -> Result<bool, XrpcError> {
+    ) -> Result<bool, Error> {
         let group = &acting.grant.group;
         let members = uri == members_space(group);
         let leaving = match members {
@@ -531,7 +532,7 @@ impl Host {
         if members {
             self.members_written(acting, &made, &leaving).await?;
             let ended = self.end_grant_reads(group).await;
-            ended.map_err(XrpcError::internal)?;
+            ended.map_err(internal)?;
         }
         Ok(true)
     }
@@ -544,7 +545,7 @@ async fn space_writes(
     nsid: &str,
     headers: &HeaderMap,
     body: &Value,
-    writes: impl FnOnce(&Host) -> Result<Vec<Write>, XrpcError>,
+    writes: impl FnOnce(&Host) -> Result<Vec<Write>, Error>,
     put: bool,
 ) -> Result<(String, String, Vec<Write>, bool), Refusal> {
     let acting = host.writer(headers, nsid, body)?;
@@ -562,7 +563,7 @@ async fn space_writes(
 }
 
 /// The one write a put or delete body asks for.
-fn one(body: &Value, delete: bool) -> Result<Write, XrpcError> {
+fn one(body: &Value, delete: bool) -> Result<Write, Error> {
     let (collection, rkey) = (
         text(body, "collection")?.to_string(),
         text(body, "rkey")?.to_string(),
@@ -578,12 +579,7 @@ fn one(body: &Value, delete: bool) -> Result<Write, XrpcError> {
 }
 
 /// A record view of a space write: its URI, CID and validation.
-fn space_record_view(
-    uri: &str,
-    group: &str,
-    write: &Write,
-    body: &Value,
-) -> Result<Value, XrpcError> {
+fn space_record_view(uri: &str, group: &str, write: &Write, body: &Value) -> Result<Value, Error> {
     let (collection, rkey) = write.path();
     Ok(json!({
         "uri": space_uri(uri, group, collection, rkey),
@@ -655,7 +651,7 @@ pub async fn space_apply_writes(
 pub async fn get_session(State(host): State<Arc<Host>>, headers: HeaderMap) -> Answer {
     let acting = host.acting(&headers, "GET", "/xrpc/com.atproto.server.getSession")?;
     let group = &acting.grant.group;
-    let account = host.store.account(group).map_err(XrpcError::internal)?;
+    let account = host.store.account(group).map_err(internal)?;
     let handle = account.map(|a| a.handle).unwrap_or_default();
     let active = host.deactivation(group)?.is_none();
     let mut out = json!({"did": group, "handle": handle, "active": active});

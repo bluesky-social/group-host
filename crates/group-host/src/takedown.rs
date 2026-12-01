@@ -16,7 +16,6 @@
 
 use crate::Host;
 use crate::authority::Access;
-use crate::blobs::blob_refs;
 use crate::group::members_space;
 use crate::group_invites::millis_of;
 use crate::index_api::SYNC_AT_MOST;
@@ -25,6 +24,7 @@ use crate::rbac::LABEL;
 use crate::store::Indexed;
 use crate::time::now_millis;
 use anyhow::Result;
+use atproto::blob;
 use atproto::{Cid, drisl, syntax};
 use std::collections::HashSet;
 
@@ -145,7 +145,7 @@ impl Host {
             let holds = found.is_some_and(|r| {
                 let value = drisl::decode(&r.value).expect("a record the host indexed");
                 down.hides(uri, repo, &r.cid.to_string())
-                    && blob_refs(&value.to_json()).contains(cid)
+                    && blob::refs(&value.to_json()).iter().any(|b| b.cid == *cid)
             });
             if holds {
                 return Ok(true);

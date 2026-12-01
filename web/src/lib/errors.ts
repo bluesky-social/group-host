@@ -63,6 +63,7 @@ const SAID: Record<string, () => string> = {
   NotSpaceOwner: m.error_not_space_owner,
   NotStarted: m.error_not_started,
   PayloadTooLarge: m.error_payload_too_large,
+  PayloadTooLargeError: m.error_payload_too_large,
   RateLimitExceeded: m.error_rate_limit_exceeded,
   RecordNotFound: m.error_record_not_found,
   RepoDeactivated: m.error_repo_deactivated,

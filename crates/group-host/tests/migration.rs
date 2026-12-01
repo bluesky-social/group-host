@@ -312,17 +312,7 @@ async fn takes_in_only_for_one_who_configures_by_the_groups_own_records() {
 
     // Not without the group's own token for here, or the source's.
     let other = Keypair::generate(Curve::K256);
-    let forged = service_auth::sign(
-        &other,
-        &Claims {
-            iss: did.clone(),
-            aud: dest.clone(),
-            exp: now() + 60,
-            iat: Some(now()),
-            lxm: Some(RECEIVE.into()),
-            jti: None,
-        },
-    );
+    let forged = service_auth::sign(&other, &Claims::new(&did, &dest, Some(RECEIVE), now(), 60));
     let with = |k: &str, v: Json| {
         let mut body = receive.clone();
         body[k] = v;
@@ -604,14 +594,7 @@ async fn from_fake(b: &Running, alice: &Authority, fake: Arc<Fake>, key: &Keypai
         .unwrap();
     let jwt = service_auth::sign(
         key,
-        &Claims {
-            iss: did.clone(),
-            aud: b.host.config.service_did.clone(),
-            exp: now() + 60,
-            iat: Some(now()),
-            lxm: Some(RECEIVE.into()),
-            jti: None,
-        },
+        &Claims::new(&did, &b.host.config.service_did, Some(RECEIVE), now(), 60),
     );
     let space = format!("at:space/{did}/com.example.calendar/rides");
     // Its space's meta archive and repo, as its commit says, unless a test

@@ -321,11 +321,11 @@ async fn signs_a_person_in_at_their_own_pds_and_out() {
         (json!(pushed["client_id"]), json!(pds.base()))
     );
     // A console on http is no client an authorization server takes: its
-    // metadata says why.
+    // metadata fails, why in the host's log alone, as for any 500.
     let (status, meta) = h.get_path("/console/client-metadata.json").await;
     assert_eq!(status, 500);
-    let why = meta["message"].as_str().unwrap();
-    assert!(why.contains("cannot be an OAuth client's"), "{why}");
+    assert_eq!(meta["error"], "InternalServerError");
+    assert_eq!(meta["message"], "Internal Server Error");
     // And it gave back what it was given: its grant, by its refresh token.
     assert_eq!(*pds.revoked.lock().unwrap(), ["rt"]);
 

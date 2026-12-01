@@ -45,9 +45,10 @@ use crate::scopes::covers;
 use crate::space_api::now;
 use crate::time::{iso, now_millis};
 use crate::token_writes::missing;
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
 use atproto::space::SpaceRef;
 use atproto::space_auth::{self, Kind, Make, space_host_aud};
+use atproto_server::Error;
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -60,15 +61,15 @@ type Answer = Result<Json<Value>, Refusal>;
 /// The record a space's policy is published as, in the group's repo there.
 pub const PUBLISHED: &str = "com.atproto.space.policy";
 
-fn refused(error: &'static str, message: impl Into<String>) -> XrpcError {
-    XrpcError::new(StatusCode::BAD_REQUEST, error, message)
+fn refused(error: &'static str, message: impl Into<String>) -> Error {
+    Error::new(StatusCode::BAD_REQUEST, error, message)
 }
 
-fn not_authorized(message: impl Into<String>) -> XrpcError {
-    XrpcError::new(StatusCode::FORBIDDEN, "NotAuthorized", message)
+fn not_authorized(message: impl Into<String>) -> Error {
+    Error::new(StatusCode::FORBIDDEN, "NotAuthorized", message)
 }
 
-fn not_found() -> XrpcError {
+fn not_found() -> Error {
     refused("SpaceNotFound", "the group has no such space")
 }
 
@@ -83,7 +84,7 @@ fn reserved(kind: &str) -> bool {
 }
 
 /// Refuses `input` to `nsid` unless its lexicon describes it.
-fn described(nsid: &str, input: &Value) -> Result<(), XrpcError> {
+fn described(nsid: &str, input: &Value) -> Result<(), Error> {
     let checked = lexicons().validate_input(nsid, input);
     checked.map_err(|e| invalid(e.to_string()))
 }
@@ -91,7 +92,7 @@ fn described(nsid: &str, input: &Value) -> Result<(), XrpcError> {
 /// The policy `policy` asks for, as kept: of this host's kind, as its
 /// lexicon describes it, one grant a role, each of a role the group has,
 /// and each permission a space scope.
-fn checked_policy(host: &Host, group: &str, policy: &Value) -> Result<Value, XrpcError> {
+fn checked_policy(host: &Host, group: &str, policy: &Value) -> Result<Value, Error> {
     if policy["$type"] != POLICY {
         return Err(refused(
             "UnsupportedPolicy",
@@ -101,7 +102,7 @@ fn checked_policy(host: &Host, group: &str, policy: &Value) -> Result<Value, Xrp
     let checked = lexicons().validate(POLICY, policy);
     checked.map_err(|e| invalid(e.to_string()))?;
     let roles = host.group_records(group, &members_space(group), &format!("{NS}.role"));
-    let roles = roles.map_err(XrpcError::internal)?;
+    let roles = roles.map_err(internal)?;
     let mut seen = BTreeSet::new();
     let grants = policy["grants"].as_array().into_iter().flatten();
     for grant in grants {
@@ -125,13 +126,13 @@ fn checked_policy(host: &Host, group: &str, policy: &Value) -> Result<Value, Xrp
 impl Host {
     /// Whether a holder of `roles` reads the space at `uri`, as its policy
     /// has it; none for a space not here.
-    pub(crate) fn reads_space(&self, uri: &str, roles: &[String]) -> Result<bool, XrpcError> {
-        let policy = self.policy(uri).map_err(XrpcError::internal)?;
+    pub(crate) fn reads_space(&self, uri: &str, roles: &[String]) -> Result<bool, Error> {
+        let policy = self.policy(uri).map_err(internal)?;
         Ok(policy.is_some_and(|p| p.can_read(roles)))
     }
 
     /// Lists the space at `uri` in `group`'s index, unless it is there.
-    async fn index_space(&self, group: &str, uri: &str) -> Result<(), XrpcError> {
+    async fn index_space(&self, group: &str, uri: &str) -> Result<(), Error> {
         if self.entry_of(group, uri)?.is_some() {
             return Ok(());
         }
@@ -148,7 +149,7 @@ impl Host {
     }
 
     /// Takes the space at `uri` out of `group`'s index, if it is there.
-    async fn unindex_space(&self, group: &str, uri: &str) -> Result<(), XrpcError> {
+    async fn unindex_space(&self, group: &str, uri: &str) -> Result<(), Error> {
         let Some(rkey) = self.entry_of(group, uri)? else {
             return Ok(());
         };
@@ -162,9 +163,9 @@ impl Host {
     }
 
     /// The key of `uri`'s entry in `group`'s index, if it has one.
-    fn entry_of(&self, group: &str, uri: &str) -> Result<Option<String>, XrpcError> {
+    fn entry_of(&self, group: &str, uri: &str) -> Result<Option<String>, Error> {
         let entries = self.group_records(group, &members_space(group), &index());
-        let entries = entries.map_err(XrpcError::internal)?;
+        let entries = entries.map_err(internal)?;
         Ok(entries
             .into_iter()
             .find(|(_, e)| e["space"] == uri)
@@ -181,10 +182,10 @@ impl Host {
         group: &str,
         uri: &str,
         policy: &Value,
-    ) -> Result<(), XrpcError> {
+    ) -> Result<(), Error> {
         let record = json!({"$type": PUBLISHED, "policy": policy});
         let there = self.group_record(group, uri, PUBLISHED, "self");
-        if there.map_err(XrpcError::internal)?.as_ref() != Some(&record) {
+        if there.map_err(internal)?.as_ref() != Some(&record) {
             let _published = put_in(self, group, uri, PUBLISHED, "self", record).await?;
         }
         if uri == meta_space(group) || uri == members_space(group) {
@@ -203,7 +204,7 @@ impl Host {
         &self,
         acting: &Acting,
         body: &Value,
-    ) -> Result<String, XrpcError> {
+    ) -> Result<String, Error> {
         described("com.atproto.space.createSpace", body)?;
         let (group, member) = (&acting.grant.group, &acting.grant.member);
         self.active(group)?;
@@ -231,7 +232,7 @@ impl Host {
         // A space whose policy is not published could not be read for what
         // it is: it is made whole or not at all.
         if let Err(e) = self.publish_policy(group, &uri, &policy).await {
-            self.end_space(group, &uri).map_err(XrpcError::internal)?;
+            self.end_space(group, &uri).map_err(internal)?;
             return Err(e);
         }
         let logged = self.record(
@@ -240,14 +241,14 @@ impl Host {
             Some(&acting.grant.client_id),
             &format!("created space {uri}"),
         );
-        logged.map_err(XrpcError::internal)?;
+        logged.map_err(internal)?;
         Ok(uri)
     }
 
     /// The space `uri` names, `group`'s, as kept: or `SpaceNotFound`.
-    fn own(&self, group: &str, uri: &str) -> Result<(SpaceRef, Policy), XrpcError> {
+    fn own(&self, group: &str, uri: &str) -> Result<(SpaceRef, Policy), Error> {
         let space = SpaceRef::parse(uri).map_err(|e| invalid(e.to_string()))?;
-        let policy = self.policy(uri).map_err(XrpcError::internal)?;
+        let policy = self.policy(uri).map_err(internal)?;
         let policy = policy.filter(|_| space.authority == group);
         Ok((space, policy.ok_or_else(not_found)?))
     }
@@ -261,18 +262,14 @@ impl Host {
         member: &str,
         policy: &Policy,
         (roles, action, op): (&[String], &str, &str),
-    ) -> Result<bool, XrpcError> {
+    ) -> Result<bool, Error> {
         Ok(self.may_do(group, member, action)? || policy.manages(roles, op))
     }
 
     /// Puts the space `body` names under the policy it asks for
     /// (`com.atproto.space.updateSpace`), as `acting`, for a member who
     /// may change it, and grants no more than they hold.
-    pub(crate) async fn update_space_as(
-        &self,
-        acting: &Acting,
-        body: &Value,
-    ) -> Result<(), XrpcError> {
+    pub(crate) async fn update_space_as(&self, acting: &Acting, body: &Value) -> Result<(), Error> {
         described("com.atproto.space.updateSpace", body)?;
         let (group, member) = (&acting.grant.group, &acting.grant.member);
         self.active(group)?;
@@ -300,9 +297,7 @@ impl Host {
             ));
         }
         escalates(group, &roles, &grants, &now, &next)?;
-        self.store
-            .set_policy(uri, &policy)
-            .map_err(XrpcError::internal)?;
+        self.store.set_policy(uri, &policy).map_err(internal)?;
         self.publish_policy(group, uri, &policy).await?;
         // The group is declared while anyone may read its face.
         if uri == meta_space(group) {
@@ -310,10 +305,10 @@ impl Host {
         }
         let hosted = self.hosted_space(uri)?;
         let pruned = self.prune_writers(uri, &hosted, None);
-        pruned.map_err(XrpcError::internal)?;
+        pruned.map_err(internal)?;
         // An app's grant whose member reads it no more ends its reads.
         let ended = self.end_grant_reads(group).await;
-        ended.map_err(XrpcError::internal)?;
+        ended.map_err(internal)?;
         // Opened to anyone, or closed to those its policy names, or
         // changed otherwise.
         let done = match (now.public_read, next.public_read) {
@@ -327,18 +322,14 @@ impl Host {
             Some(&acting.grant.client_id),
             &format!("{done} space {uri}"),
         );
-        logged.map_err(XrpcError::internal)
+        logged.map_err(internal)
     }
 
     /// Ends the space `body` names (`com.atproto.space.deleteSpace`), as
     /// `acting`, for a member who may: out of the index, its syncers told,
     /// its authority's state and the group's own repo in it gone. What
     /// members wrote there is theirs, at their own PDSes.
-    pub(crate) async fn delete_space_as(
-        &self,
-        acting: &Acting,
-        body: &Value,
-    ) -> Result<(), XrpcError> {
+    pub(crate) async fn delete_space_as(&self, acting: &Acting, body: &Value) -> Result<(), Error> {
         described("com.atproto.space.deleteSpace", body)?;
         let (group, member) = (&acting.grant.group, &acting.grant.member);
         self.active(group)?;
@@ -352,20 +343,20 @@ impl Host {
         if !acting.permissions.manages(&space, "delete") {
             return Err(missing(format!("space:{}?manage=delete", space.kind)));
         }
-        let roles = self.roles(group, member).map_err(XrpcError::internal)?;
+        let roles = self.roles(group, member).map_err(internal)?;
         let asked = (&roles[..], "space.delete", "delete");
         if !self.may_manage(group, member, &now, asked)? {
             return Err(not_authorized("no role of yours may end this space"));
         }
         self.unindex_space(group, uri).await?;
-        self.end_space(group, uri).map_err(XrpcError::internal)?;
+        self.end_space(group, uri).map_err(internal)?;
         let logged = self.record(
             group,
             member,
             Some(&acting.grant.client_id),
             &format!("deleted space {uri}"),
         );
-        logged.map_err(XrpcError::internal)
+        logged.map_err(internal)
     }
 }
 
@@ -388,7 +379,7 @@ fn escalates(
     grants: &[Grant],
     now: &Policy,
     next: &Policy,
-) -> Result<(), XrpcError> {
+) -> Result<(), Error> {
     let union = can_assign(grants, roles, None);
     let mut mine = held(grants, roles);
     mine.extend(now.permissions(roles));
@@ -481,7 +472,7 @@ pub async fn get_space(
     if !acting.permissions.space(&space, None, "read_self") {
         return Err(missing(format!("space:{}?action=read_self", space.kind)).into());
     }
-    let roles = host.roles(group, member).map_err(XrpcError::internal)?;
+    let roles = host.roles(group, member).map_err(internal)?;
     let asked = (&roles[..], "space.configure", "update");
     if !policy.can_read(&roles) && !host.may_manage(group, member, &policy, asked)? {
         return Err(not_authorized("you do not read this space").into());
@@ -512,10 +503,10 @@ pub async fn get_delegation_token(
     }
     let hosted = host.hosted_space(uri)?;
     let reads = host.may(uri, &hosted, Some(member), Access::Read);
-    if !reads.map_err(XrpcError::internal)? {
+    if !reads.map_err(internal)? {
         return Err(not_authorized("you do not read this space").into());
     }
-    let account = host.store.account(group).map_err(XrpcError::internal)?;
+    let account = host.store.account(group).map_err(internal)?;
     let account = account.ok_or_else(not_found)?;
     let (sub, aud) = (space.to_string(), space_host_aud(group));
     let make = Make {
@@ -525,14 +516,14 @@ pub async fn get_delegation_token(
         ..Make::default()
     };
     let token = space_auth::create(Kind::Delegation, &make, &account.signing, now());
-    let token = token.map_err(XrpcError::internal)?;
-    let (_, claims) = space_auth::parse(Kind::Delegation, &token).map_err(XrpcError::internal)?;
+    let token = token.map_err(internal)?;
+    let (_, claims) = space_auth::parse(Kind::Delegation, &token).map_err(internal)?;
     let kept = host.store.delegated(
         &claims.jti,
         &acting.grant.id,
         claims.exp as i64,
         now() as i64,
     );
-    kept.map_err(XrpcError::internal)?;
+    kept.map_err(internal)?;
     Ok(Json(json!({ "token": token })))
 }

@@ -1,9 +1,10 @@
 //! The PLC directory, `PLC_URL`: where the host publishes its groups'
 //! identity operations, and reads their documents back.
 
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
 use anyhow::{Context, Result};
 use atproto::plc::Signed;
+use atproto_server::Error;
 use axum::http::StatusCode;
 use serde_json::Value;
 
@@ -36,12 +37,12 @@ impl std::error::Error for Refused {}
 /// change made first) is the caller's to change or send again,
 /// `InvalidOperation`; a directory that failed, or never answered, is the
 /// host's trouble.
-pub fn not_published(e: anyhow::Error) -> XrpcError {
+pub fn not_published(e: anyhow::Error) -> Error {
     match e.downcast_ref::<Refused>() {
         Some(r) if r.status.is_client_error() => {
-            XrpcError::new(StatusCode::BAD_REQUEST, "InvalidOperation", r.to_string())
+            Error::new(StatusCode::BAD_REQUEST, "InvalidOperation", r.to_string())
         }
-        _ => XrpcError::internal(format!("{e:#}")),
+        _ => internal(format!("{e:#}")),
     }
 }
 

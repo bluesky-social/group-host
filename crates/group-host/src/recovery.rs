@@ -20,10 +20,11 @@ use crate::group_api::{group_of, signed_in};
 use crate::rbac::INTERNAL;
 use crate::store::Store;
 use crate::time::{iso, now_millis};
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
 use anyhow::Result;
 use atproto::PublicKey;
 use atproto::plc::{Op, Signed};
+use atproto_server::Error;
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -32,13 +33,13 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-type Answer = Result<Json<Value>, XrpcError>;
+type Answer = Result<Json<Value>, Error>;
 
 /// PLC takes at most five rotation keys, one of them this host's.
 pub const RECOVERY_KEYS_AT_MOST: usize = 4;
 
-fn refused(error: &'static str, message: impl Into<String>) -> XrpcError {
-    XrpcError::new(StatusCode::BAD_REQUEST, error, message)
+fn refused(error: &'static str, message: impl Into<String>) -> Error {
+    Error::new(StatusCode::BAD_REQUEST, error, message)
 }
 
 impl Store {
@@ -95,12 +96,12 @@ impl Host {
         headers: &HeaderMap,
         lxm: &str,
         group: Option<&str>,
-    ) -> Result<(String, String), XrpcError> {
+    ) -> Result<(String, String), Error> {
         let me = signed_in(self, headers, &format!("{INTERNAL}.{lxm}")).await?;
         let group = group.expect("its lexicon requires it");
         group_of(self, group)?;
         if !self.may_do(group, &me, "group.configure")? {
-            return Err(XrpcError::new(
+            return Err(Error::new(
                 StatusCode::FORBIDDEN,
                 "Forbidden",
                 "missing group.configure",
@@ -109,8 +110,8 @@ impl Host {
         Ok((group.to_string(), me))
     }
 
-    async fn rotation_keys(&self, group: &str) -> Result<Keys, XrpcError> {
-        let last = self.plc.last_op(group).await.map_err(XrpcError::internal)?;
+    async fn rotation_keys(&self, group: &str) -> Result<Keys, Error> {
+        let last = self.plc.last_op(group).await.map_err(internal)?;
         let Signed::Update { op, .. } = &last else {
             return Err(refused("NotController", "the group's DID is ended"));
         };
@@ -132,7 +133,7 @@ impl Host {
 
     /// The group's rotation keys, for a change to them: refused once the
     /// host holds none, whatever the change.
-    async fn keys_to_change(&self, group: &str) -> Result<Keys, XrpcError> {
+    async fn keys_to_change(&self, group: &str) -> Result<Keys, Error> {
         let keys = self.rotation_keys(group).await?;
         if !keys.host_holds() {
             return Err(refused(
@@ -150,7 +151,7 @@ impl Host {
         group: &str,
         keys: &Keys,
         stewards: Vec<String>,
-    ) -> Result<(), XrpcError> {
+    ) -> Result<(), Error> {
         let mut next = keys.op.clone();
         next.rotation_keys = stewards;
         next.rotation_keys.push(keys.ours.clone());
@@ -173,10 +174,7 @@ pub async fn list_recovery_keys(
         .configuring(&headers, "listRecoveryKeys", Some(param(&p, "group")?))
         .await?;
     let keys = host.rotation_keys(&group).await?;
-    let added = host
-        .store
-        .recovery_keys(&group)
-        .map_err(XrpcError::internal)?;
+    let added = host.store.recovery_keys(&group).map_err(internal)?;
     let listed: Vec<Value> = keys
         .op
         .rotation_keys
@@ -233,9 +231,9 @@ pub async fn add_recovery_key(
     let noted = host
         .store
         .note_recovery_key(&group, key, Some(&me), now_millis());
-    noted.map_err(XrpcError::internal)?;
+    noted.map_err(internal)?;
     host.record(&group, &me, None, "added a recovery key")
-        .map_err(XrpcError::internal)?;
+        .map_err(internal)?;
     Ok(Json(json!({})))
 }
 
@@ -274,8 +272,8 @@ pub async fn remove_recovery_key(
     let noted = host
         .store
         .note_recovery_key(&group, key, None, now_millis());
-    noted.map_err(XrpcError::internal)?;
+    noted.map_err(internal)?;
     host.record(&group, &me, None, "removed a recovery key")
-        .map_err(XrpcError::internal)?;
+        .map_err(internal)?;
     Ok(Json(json!({})))
 }

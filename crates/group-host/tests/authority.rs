@@ -464,14 +464,13 @@ async fn registers_a_syncer_once_its_endpoint_confirms() {
 /// `notifyRepoUpdate` for `repo` at `rev`, with `data`, signed by `who`'s
 /// key as `iss` for `aud`.
 async fn notify(x: &Here, who: &Keypair, iss: &str, aud: &str, body: &Json) -> (u16, Json) {
-    let claims = Claims {
-        iss: iss.into(),
-        aud: aud.into(),
-        exp: now() + 60,
-        iat: Some(now()),
-        lxm: Some("com.atproto.space.notifyRepoUpdate".into()),
-        jti: None,
-    };
+    let claims = Claims::new(
+        iss,
+        aud,
+        Some("com.atproto.space.notifyRepoUpdate"),
+        now(),
+        60,
+    );
     let token = service_auth::sign(who, &claims);
     let auth = [("authorization", format!("Bearer {token}"))];
     post(&x.h, "com.atproto.space.notifyRepoUpdate", body, &auth).await

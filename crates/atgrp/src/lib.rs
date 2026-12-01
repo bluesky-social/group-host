@@ -318,12 +318,9 @@ impl Client {
         bytes: Vec<u8>,
         kind: &str,
     ) -> Result<Value> {
-        let token = self.token(&host.did, lxm).await?;
-        let url = format!("{}/xrpc/{lxm}", host.url);
-        let asked = self.http.post(url).bearer_auth(token).query(params);
-        let sent = asked.header("content-type", kind).body(bytes).send().await;
-        let res = sent.context(format!("reaching {}", host.url))?;
-        answer(res, lxm).await
+        let (at, auth) = self.at(host, lxm).await?;
+        let answer = at.procedure_bytes(lxm, params, bytes, kind, Some(&auth));
+        said(lxm, &host.url, answer.await)
     }
 
     /// Invites `invitee` to `group`, as the group: with a group token for

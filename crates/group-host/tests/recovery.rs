@@ -288,13 +288,13 @@ fn says_whose_trouble_an_operation_not_published_is() {
     // Turned away: the caller's to change, or to send again.
     let said = not_published(refused(StatusCode::BAD_REQUEST));
     assert_eq!(
-        (said.status.as_u16(), said.error),
+        (said.status.as_u16(), said.error.as_ref()),
         (400, "InvalidOperation")
     );
     // A directory that failed, or never answered: the host's.
     let said = not_published(refused(StatusCode::SERVICE_UNAVAILABLE));
     assert_eq!(
-        (said.status.as_u16(), said.error),
+        (said.status.as_u16(), said.error.as_ref()),
         (500, "InternalServerError")
     );
     let said = not_published(anyhow::anyhow!("connection refused"));

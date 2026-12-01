@@ -17,7 +17,8 @@ use crate::group_config::put_in;
 use crate::rbac::{Grant, NS, actions_for, actions_of, roles_of};
 use crate::repo::Write;
 use crate::time::{iso, now_millis};
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
+use atproto_server::Error;
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -25,14 +26,14 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-type Answer = Result<Json<Value>, XrpcError>;
+type Answer = Result<Json<Value>, Error>;
 
-fn bad(error: &'static str, message: impl Into<String>) -> XrpcError {
-    XrpcError::new(StatusCode::BAD_REQUEST, error, message)
+fn bad(error: &'static str, message: impl Into<String>) -> Error {
+    Error::new(StatusCode::BAD_REQUEST, error, message)
 }
 
-fn forbidden(message: impl Into<String>) -> XrpcError {
-    XrpcError::new(StatusCode::FORBIDDEN, "Forbidden", message)
+fn forbidden(message: impl Into<String>) -> Error {
+    Error::new(StatusCode::FORBIDDEN, "Forbidden", message)
 }
 
 /// A group's members space, its roles' grants, and its records there.
@@ -44,9 +45,9 @@ pub(crate) struct Members<'a> {
 }
 
 impl<'a> Members<'a> {
-    pub(crate) fn of(host: &'a Host, group: &str) -> Result<Members<'a>, XrpcError> {
+    pub(crate) fn of(host: &'a Host, group: &str) -> Result<Members<'a>, Error> {
         let space = members_space(group);
-        let grants = host.role_grants(group).map_err(XrpcError::internal)?;
+        let grants = host.role_grants(group).map_err(internal)?;
         Ok(Members {
             host,
             group: group.into(),
@@ -55,14 +56,14 @@ impl<'a> Members<'a> {
         })
     }
 
-    pub(crate) fn records(&self, collection: &str) -> Result<Vec<(String, Value)>, XrpcError> {
+    pub(crate) fn records(&self, collection: &str) -> Result<Vec<(String, Value)>, Error> {
         self.host
             .group_records(&self.group, &self.space, &format!("{NS}.{collection}"))
-            .map_err(XrpcError::internal)
+            .map_err(internal)
     }
 
     /// `did`'s roles, and whether they are a member at all.
-    pub(crate) fn membership(&self, did: &str) -> Result<Option<Vec<String>>, XrpcError> {
+    pub(crate) fn membership(&self, did: &str) -> Result<Option<Vec<String>>, Error> {
         let record = self
             .host
             .group_record(
@@ -71,19 +72,19 @@ impl<'a> Members<'a> {
                 &format!("{NS}.membership"),
                 &did_rkey(did),
             )
-            .map_err(XrpcError::internal)?;
+            .map_err(internal)?;
         Ok(record.map(|m| roles_of(&m)))
     }
 
     /// `did`'s membership, as a strong reference names it (its `uri` and
     /// `cid`), if they are a member.
-    pub(crate) fn membership_ref(&self, did: &str) -> Result<Option<Value>, XrpcError> {
+    pub(crate) fn membership_ref(&self, did: &str) -> Result<Option<Value>, Error> {
         let (collection, key) = (format!("{NS}.membership"), did_rkey(did));
         let kept = self
             .host
             .store
             .space_record(&self.group, &self.space, &collection, &key)
-            .map_err(XrpcError::internal)?;
+            .map_err(internal)?;
         Ok(kept.map(|r| {
             let uri = format!("{}/{}/{collection}/{key}", self.space, self.group);
             json!({"uri": uri, "cid": r.cid.to_string()})
@@ -96,7 +97,7 @@ impl<'a> Members<'a> {
 
     /// The roles every new member gets: those the group marks so, or
     /// `member` in a group that marks none.
-    pub(crate) fn default_roles(&self) -> Result<Vec<String>, XrpcError> {
+    pub(crate) fn default_roles(&self) -> Result<Vec<String>, Error> {
         let marked: Vec<String> = self
             .records("role")?
             .into_iter()
@@ -113,11 +114,7 @@ impl<'a> Members<'a> {
     /// Writes `did`'s membership, holding `roles`, and `member` among them
     /// whatever they name: everyone in the group holds it. Its `uri` and
     /// `cid`, as a strong reference names it.
-    pub(crate) async fn put_membership(
-        &self,
-        did: &str,
-        roles: &[String],
-    ) -> Result<Value, XrpcError> {
+    pub(crate) async fn put_membership(&self, did: &str, roles: &[String]) -> Result<Value, Error> {
         let mut held = roles.to_vec();
         if !held.iter().any(|r| r == "member") {
             held.insert(0, "member".into());
@@ -141,7 +138,7 @@ impl<'a> Members<'a> {
     }
 
     /// Refuses `who` leaving if nobody else could configure the group.
-    fn keeps_a_configurer(&self, who: &str) -> Result<(), XrpcError> {
+    fn keeps_a_configurer(&self, who: &str) -> Result<(), Error> {
         let configuring: BTreeSet<String> = self
             .grants
             .iter()
@@ -169,7 +166,7 @@ pub(crate) async fn acting<'a>(
     body: &Value,
     lxm: &str,
     action: Option<&str>,
-) -> Result<(Members<'a>, String, Vec<String>), XrpcError> {
+) -> Result<(Members<'a>, String, Vec<String>), Error> {
     let me = signed_in(host, headers, lxm).await?;
     let group = body["group"].as_str().expect("its lexicon requires it");
     group_of(host, group)?;
@@ -187,25 +184,24 @@ impl Host {
     /// Ends what `member` holds of `group`: the credentials they hold are
     /// revoked, the apps they signed in as the group end, with what those
     /// bought of its spaces, and their app passwords go.
-    pub(crate) async fn cut_off(&self, group: &str, member: &str) -> Result<(), XrpcError> {
+    pub(crate) async fn cut_off(&self, group: &str, member: &str) -> Result<(), Error> {
         let revoked = self.revoke_credentials(group, member).await;
-        revoked.map_err(XrpcError::internal)?;
+        revoked.map_err(internal)?;
         let ended = self.store.revoke_member_grants(group, member);
-        ended.map_err(XrpcError::internal)?;
+        ended.map_err(internal)?;
         let bought = self.end_grant_reads(group).await;
-        bought.map_err(XrpcError::internal)?;
+        bought.map_err(internal)?;
         let dropped = self.store.drop_members_app_passwords(group, member);
-        dropped.map_err(XrpcError::internal)?;
+        dropped.map_err(internal)?;
         Ok(())
     }
 
     /// Takes `member` out of the writer set of each of `group`'s spaces:
     /// the index forgets what they wrote there, and the spaces' syncers
     /// are told.
-    pub(crate) fn remove_writer_of(&self, group: &str, member: &str) -> Result<(), XrpcError> {
-        for space in self.store.spaces_of(group).map_err(XrpcError::internal)? {
-            self.remove_writer(&space, member)
-                .map_err(XrpcError::internal)?;
+    pub(crate) fn remove_writer_of(&self, group: &str, member: &str) -> Result<(), Error> {
+        for space in self.store.spaces_of(group).map_err(internal)? {
+            self.remove_writer(&space, member).map_err(internal)?;
         }
         Ok(())
     }
@@ -213,7 +209,7 @@ impl Host {
     /// Takes `member` out of `group`: what they hold of it ended first, so
     /// that if that fails they are still in and may ask again; then their
     /// membership, and their place among its spaces' writers.
-    async fn put_out(&self, group: &str, member: &str) -> Result<(), XrpcError> {
+    async fn put_out(&self, group: &str, member: &str) -> Result<(), Error> {
         self.cut_off(group, member).await?;
         let gone = Write::Delete {
             collection: format!("{NS}.membership"),

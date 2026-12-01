@@ -6,9 +6,9 @@
 
 use crate::Host;
 use crate::store::Sequenced;
-use crate::xrpc::XrpcError;
 use atproto::stream::Frame;
 use atproto::{Value, drisl};
+use atproto_server::Error;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
@@ -65,11 +65,11 @@ pub async fn subscribe_repos(
     ws: WebSocketUpgrade,
     State(host): State<Arc<Host>>,
     Query(params): Query<HashMap<String, String>>,
-) -> Result<Response, XrpcError> {
+) -> Result<Response, Error> {
     let cursor = match params.get("cursor") {
         None => None,
         Some(c) => Some(c.parse::<i64>().map_err(|_| {
-            XrpcError::new(
+            Error::new(
                 StatusCode::BAD_REQUEST,
                 "InvalidRequest",
                 "cursor is a sequence number",

@@ -21,20 +21,21 @@ use crate::oauth_resource::Refusal;
 use crate::rbac::{INTERNAL, NS};
 use crate::store::JoinRequest;
 use crate::time::{iso, now_millis};
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
+use atproto_server::Error;
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-type Answer = Result<Json<Value>, XrpcError>;
+type Answer = Result<Json<Value>, Error>;
 
-fn bad(error: &'static str, message: impl Into<String>) -> XrpcError {
-    XrpcError::new(StatusCode::BAD_REQUEST, error, message)
+fn bad(error: &'static str, message: impl Into<String>) -> Error {
+    Error::new(StatusCode::BAD_REQUEST, error, message)
 }
 
-fn no_request() -> XrpcError {
+fn no_request() -> Error {
     bad("JoinRequestNotFound", "no request from them is waiting")
 }
 
@@ -53,7 +54,7 @@ async fn admitted(members: &Members<'_>, did: &str) -> Answer {
     let roles = members.default_roles()?;
     let membership = members.put_membership(did, &roles).await?;
     let decided = members.host.store.decide(&members.group, did);
-    decided.map_err(XrpcError::internal)?;
+    decided.map_err(internal)?;
     Ok(Json(
         json!({"status": "admitted", "membership": membership}),
     ))
@@ -99,7 +100,7 @@ pub async fn request_join(
     }
     let config = host
         .group_record(group, &meta_space(group), &format!("{NS}.config"), "self")
-        .map_err(XrpcError::internal)?
+        .map_err(internal)?
         .unwrap_or_default();
     if config["joinPolicy"] == "open" {
         return admitted(&members, &me).await;
@@ -108,7 +109,7 @@ pub async fn request_join(
         let request = request_view(&asked.expect("a request waiting"));
         Json(json!({"status": "pending", "request": request}))
     };
-    let asked = host.store.asked(group, &me).map_err(XrpcError::internal)?;
+    let asked = host.store.asked(group, &me).map_err(internal)?;
     if asked.is_some() {
         return Ok(pending(asked));
     }
@@ -118,8 +119,8 @@ pub async fn request_join(
     let message = body["message"].as_str();
     host.store
         .ask(group, &me, message, now_millis())
-        .map_err(XrpcError::internal)?;
-    let asked = host.store.asked(group, &me).map_err(XrpcError::internal)?;
+        .map_err(internal)?;
+    let asked = host.store.asked(group, &me).map_err(internal)?;
     Ok(pending(asked))
 }
 
@@ -132,7 +133,7 @@ pub async fn get_join_request(
     let me = signed_in(&host, &headers, &format!("{INTERNAL}.getJoinRequest")).await?;
     let group = param(&p, "group")?;
     group_of(&host, group)?;
-    let asked = host.store.asked(group, &me).map_err(XrpcError::internal)?;
+    let asked = host.store.asked(group, &me).map_err(internal)?;
     Ok(Json(match asked {
         Some(r) => json!({ "request": request_view(&r) }),
         None => json!({}),
@@ -154,10 +155,7 @@ pub async fn list_join_requests(
         None => None,
         Some(c) => Some(c.parse::<i64>().map_err(|_| invalid_cursor())?),
     };
-    let waiting = host
-        .store
-        .asking(&group, before, limit)
-        .map_err(XrpcError::internal)?;
+    let waiting = host.store.asking(&group, before, limit).map_err(internal)?;
     let cursor = waiting
         .last()
         .filter(|_| waiting.len() == limit as usize)
@@ -178,7 +176,7 @@ pub async fn deny_join_request(
     let (group, _) = doing(&host, &headers, "POST", &lxm, asked, "admit").await?;
     let did = body["member"].as_str().expect("its lexicon requires it");
     let decided = host.store.decide(&group, did);
-    if !decided.map_err(XrpcError::internal)? {
+    if !decided.map_err(internal)? {
         return Err(no_request().into());
     }
     Ok(Json(json!({})))
@@ -193,7 +191,7 @@ pub async fn cancel_join_request(
     let me = signed_in(&host, &headers, &format!("{NS}.cancelJoinRequest")).await?;
     let group = body["group"].as_str().expect("its lexicon requires it");
     group_of(&host, group)?;
-    if !host.store.decide(group, &me).map_err(XrpcError::internal)? {
+    if !host.store.decide(group, &me).map_err(internal)? {
         return Err(no_request());
     }
     Ok(Json(json!({})))

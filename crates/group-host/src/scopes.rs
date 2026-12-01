@@ -297,12 +297,12 @@ mod tests {
         forms.extend(scopes_for(&space, &writes));
         forms.extend(own_scopes(&space, &writes));
         forms.extend(words(inviting_scope(&space)));
-        let set = json!({"permissions": [
+        let set = json!({"defs": {"main": {"type": "permission-set", "permissions": [
             {"resource": "repo", "collection": ["social.grain.photo"], "action": ["create"]},
             {"resource": "repo", "collection": ["social.grain.like"]},
             {"resource": "rpc", "lxm": ["social.grain.getThing"], "inheritAud": true},
             {"resource": "rpc", "lxm": ["social.grain.getOther"], "aud": "*"},
-        ]});
+        ]}}});
         let include = "include:social.grain.authFull?aud=did:web:grain.social%23grain_appview";
         forms.extend(included(include, &set));
         // An app password's, and what narrowing writes of a set's space

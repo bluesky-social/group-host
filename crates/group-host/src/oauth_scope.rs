@@ -18,10 +18,12 @@ use crate::lexicons::lexicons;
 use crate::permission_sets::{Sets, included};
 use crate::rbac::{self, LABEL, NS, actions_for, label_writes, meta_writes, repo_collections_for};
 use crate::scopes::blob_scopes;
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
 use atproto::scope::{Rpc, Scope, SpaceAction};
+use atproto_server::Error;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 pub use crate::rbac::WRITES;
 
@@ -195,11 +197,11 @@ impl Host {
         roles: &[String],
         grants: &[rbac::Grant],
         actions: &BTreeSet<&'static str>,
-    ) -> Result<Vec<Room>, XrpcError> {
-        let spaces = self.store.spaces_of(group).map_err(XrpcError::internal)?;
+    ) -> Result<Vec<Room>, Error> {
+        let spaces = self.store.spaces_of(group).map_err(internal)?;
         let mut rooms = Vec::new();
         for uri in spaces {
-            let policy = self.policy(&uri).map_err(XrpcError::internal)?;
+            let policy = self.policy(&uri).map_err(internal)?;
             let policy = policy.expect("a space the group has");
             let mut writable = policy.writes(roles);
             // The meta and members spaces' own records, as the group's
@@ -238,7 +240,7 @@ impl Host {
         group: &str,
         roles: &[String],
         grants: &[rbac::Grant],
-    ) -> Result<bool, XrpcError> {
+    ) -> Result<bool, Error> {
         let repo = repo_collections_for(grants, roles);
         let actions = actions_for(grants, roles);
         if !repo.is_empty() || actions.contains("group.configure") {
@@ -299,8 +301,8 @@ impl Host {
         roles: &[String],
         requested: &[String],
         sets: &Sets,
-    ) -> Result<Vec<String>, XrpcError> {
-        let grants = self.role_grants(group).map_err(XrpcError::internal)?;
+    ) -> Result<Vec<String>, Error> {
+        let grants = self.role_grants(group).map_err(internal)?;
         let repo = repo_collections_for(&grants, roles);
         let everything = repo.contains("*");
         let held = actions_for(&grants, roles);
@@ -356,7 +358,7 @@ impl Host {
             each.push(keep.then(|| s.clone()).into_iter().collect());
         }
         let writes = |s: &String| {
-            let repo_of = |set: &Value| {
+            let repo_of = |set: &Arc<Value>| {
                 included(s, set)
                     .iter()
                     .any(|p| repo_collections(p).is_some())

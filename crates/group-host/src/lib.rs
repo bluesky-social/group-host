@@ -67,8 +67,9 @@ pub mod time;
 pub mod token_writes;
 pub mod xrpc;
 
-use atproto_client::guard::{Guard, Guarded};
-use atproto_client::identity::{HandleResolver, Resolver};
+use atproto_client::guard::{Dns, Guard, Guarded};
+use atproto_client::identity::{self, HandleResolver, Resolver};
+use atproto_client::lexicon;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use config::Config;
@@ -106,8 +107,8 @@ pub struct Host {
     pub(crate) clients: oauth_clients::Clients,
     /// The handles the directory names, as last read for a search.
     pub(crate) handles: actor_search::Handles,
-    /// Other apps' lexicons, as read.
-    pub(crate) lexicons: permission_sets::Read,
+    /// Other apps' lexicons, as resolved.
+    pub(crate) lexicons: lexicon::Resolver,
     /// Apps' logos, as read.
     pub(crate) logos: apps::Logos,
     /// Its own pictures, its logo and backgrounds, as read.
@@ -138,6 +139,8 @@ impl Host {
         let guarded = guarded.sending(Arc::new(observe::Calls));
         let identity = resolver(&config, guarded.clone());
         let console = console_login::client(&config, &secrets, &store, &guarded, &identity);
+        let dns = Dns::new(&config.dns_servers, identity::LOOKUP).resolver();
+        let lexicons = lexicon::Resolver::new(identity.clone(), dns);
         // A clock id of its own, so two hosts' revisions never collide.
         let clock = atproto::tid::TidClock::new(u64::from(secrets.signing.public().to_sec1()[1]));
         let limits = limits::Limiter::new(config.rate_limits);
@@ -157,7 +160,7 @@ impl Host {
             index_wake: Default::default(),
             clients: Default::default(),
             handles: Default::default(),
-            lexicons: Default::default(),
+            lexicons,
             logos: Default::default(),
             host_images: Default::default(),
             logs: Arc::new(logs),
@@ -217,11 +220,13 @@ pub fn resolver(config: &Config, guarded: Guarded) -> Resolver {
 }
 
 /// The host's routes, each request logged and counted
-/// ([`observe`]), and spent from its client's limits ([`limits`]).
+/// ([`observe`]), and spent from its client's limits ([`limits`]), a
+/// refusal past one readable on any origin.
 pub fn router(host: Arc<Host>) -> Router {
     let observing = axum::middleware::from_fn_with_state(host.clone(), observe::observe);
     let limiting = axum::middleware::from_fn_with_state(host.clone(), limits::by_address);
-    routes(host).layer(limiting).layer(observing)
+    let open = axum::middleware::map_response(xrpc::open_when_limited);
+    routes(host).layer(limiting).layer(open).layer(observing)
 }
 
 /// The host's routes, as the MCP server calls them for a tool, within

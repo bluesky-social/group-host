@@ -23,8 +23,9 @@ use crate::oauth_store::{AppPassword, Grant, Tokens, app_password_client};
 use crate::rbac::{INTERNAL, repo_collections_for};
 use crate::scopes::Permissions;
 use crate::time::{iso, now_millis};
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
 use atproto::jose;
+use atproto_server::Error;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::{Extension, Json};
@@ -40,14 +41,14 @@ const SESSION_TTL: i64 = 90 * 86_400_000;
 /// What a session is, as `listGroupTokens` names it.
 pub const SOURCE: &str = "appPassword";
 
-type Answer = Result<Json<Value>, XrpcError>;
+type Answer = Result<Json<Value>, Error>;
 
-fn forbidden(message: impl Into<String>) -> XrpcError {
-    XrpcError::new(StatusCode::FORBIDDEN, "Forbidden", message)
+fn forbidden(message: impl Into<String>) -> Error {
+    Error::new(StatusCode::FORBIDDEN, "Forbidden", message)
 }
 
-fn refused(error: &'static str, message: &str) -> XrpcError {
-    XrpcError::new(StatusCode::UNAUTHORIZED, error, message)
+fn refused(error: &'static str, message: &str) -> Error {
+    Error::new(StatusCode::UNAUTHORIZED, error, message)
 }
 
 /// `xxxx-xxxx-xxxx-xxxx` from a-z and 2-7, as a PDS hands one out: 80
@@ -80,22 +81,22 @@ fn scope_of(p: &AppPassword) -> &'static str {
 impl Host {
     /// Whether `member` may make app passwords for `group`: they may do
     /// anything as it, every repo collection.
-    pub fn may_issue(&self, group: &str, member: &str) -> Result<bool, XrpcError> {
-        let roles = self.roles(group, member).map_err(XrpcError::internal)?;
-        let granted = self.role_grants(group).map_err(XrpcError::internal)?;
+    pub fn may_issue(&self, group: &str, member: &str) -> Result<bool, Error> {
+        let roles = self.roles(group, member).map_err(internal)?;
+        let granted = self.role_grants(group).map_err(internal)?;
         Ok(repo_collections_for(&granted, &roles).contains("*"))
     }
 
     /// Whether a session's app password still stands: there, and its
     /// maker still able to make it. One whose maker could not now is
     /// forgotten, with every session signed in with one of theirs.
-    fn stands(&self, grant: &Grant) -> Result<bool, XrpcError> {
+    fn stands(&self, grant: &Grant) -> Result<bool, Error> {
         let name = grant
             .client_id
             .strip_prefix("app-password:")
             .unwrap_or_default();
         let found = self.store.app_password(&grant.group, Some(name), None);
-        let found = found.map_err(XrpcError::internal)?;
+        let found = found.map_err(internal)?;
         if found.is_some_and(|p| p.member == grant.member)
             && self.may_issue(&grant.group, &grant.member)?
         {
@@ -107,20 +108,20 @@ impl Host {
 
     /// Forgets `member`'s app passwords for `group`, and every session
     /// signed in with one of them.
-    fn forget_app_passwords(&self, group: &str, member: &str) -> Result<(), XrpcError> {
+    fn forget_app_passwords(&self, group: &str, member: &str) -> Result<(), Error> {
         let dropped = self.store.drop_members_app_passwords(group, member);
-        dropped.map_err(XrpcError::internal)?;
+        dropped.map_err(internal)?;
         let ended = self.store.revoke_member_sessions(group, member);
-        ended.map_err(XrpcError::internal)?;
+        ended.map_err(internal)?;
         Ok(())
     }
 
     /// The group's app passwords whose makers could still make them; the
     /// rest are forgotten, so none comes back with its maker's roles.
-    fn app_passwords(&self, group: &str) -> Result<Vec<AppPassword>, XrpcError> {
+    fn app_passwords(&self, group: &str) -> Result<Vec<AppPassword>, Error> {
         let held = self.store.app_passwords(group);
         let mut kept = Vec::new();
-        for p in held.map_err(XrpcError::internal)? {
+        for p in held.map_err(internal)? {
             match self.may_issue(group, &p.member)? {
                 true => kept.push(p),
                 false => self.forget_app_passwords(group, &p.member)?,
@@ -185,34 +186,28 @@ impl Host {
     /// password last.
     pub(crate) fn session(&self, token: &str, now: i64) -> Result<Acting, Refusal> {
         let found = self.store.grant_by_access(&jose::sha256(token), now);
-        let grant = found
-            .map_err(XrpcError::internal)?
-            .filter(|g| g.source == SOURCE);
+        let grant = found.map_err(internal)?.filter(|g| g.source == SOURCE);
         let Some(grant) = grant else {
             // One that lapsed is a 400 saying so, as a PDS answers: what an
             // app takes as its sign to refresh.
             let any = self.store.grant_by_access(&jose::sha256(token), i64::MIN);
-            let lapsed = any
-                .map_err(XrpcError::internal)?
-                .is_some_and(|g| g.source == SOURCE);
+            let lapsed = any.map_err(internal)?.is_some_and(|g| g.source == SOURCE);
             if lapsed {
                 let said = "the token has expired";
-                return Err(XrpcError::new(StatusCode::BAD_REQUEST, "ExpiredToken", said).into());
+                return Err(Error::new(StatusCode::BAD_REQUEST, "ExpiredToken", said).into());
             }
             return Err(refused("InvalidToken", "the token is invalid").into());
         };
         if !self.stands(&grant)? {
             return Err(refused("InvalidToken", "the token is invalid").into());
         }
-        self.store
-            .touch(&grant.id, now)
-            .map_err(XrpcError::internal)?;
+        self.store.touch(&grant.id, now).map_err(internal)?;
         let permissions = Permissions::new(&grant.scope, &grant.group);
         Ok(Acting { grant, permissions })
     }
 
     /// The session a request's bearer refresh token names, while it lasts.
-    fn refreshing(&self, headers: &HeaderMap) -> Result<(Grant, String), XrpcError> {
+    fn refreshing(&self, headers: &HeaderMap) -> Result<(Grant, String), Error> {
         let authorization = headers
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok());
@@ -220,9 +215,7 @@ impl Host {
         let token = token.ok_or_else(|| refused("AuthMissing", "a refresh token is required"))?;
         let hash = jose::sha256(token);
         let found = self.store.grant_to_refresh(&hash, now_millis());
-        let grant = found
-            .map_err(XrpcError::internal)?
-            .filter(|g| g.source == SOURCE);
+        let grant = found.map_err(internal)?.filter(|g| g.source == SOURCE);
         let grant = grant.ok_or_else(|| refused("InvalidToken", "the token is invalid"))?;
         Ok((grant, hash))
     }
@@ -245,10 +238,7 @@ pub async fn create_session(
     let identifier = identifier.trim().trim_start_matches('@').to_lowercase();
     let from = client.map_or_else(String::new, |Extension(Client(ip))| key(ip));
     host.spend(&SESSIONS, &format!("{identifier} {from}"), 1)?;
-    let account = host
-        .store
-        .account(&identifier)
-        .map_err(XrpcError::internal)?;
+    let account = host.store.account(&identifier).map_err(internal)?;
     let group = account
         .map(|a| a.did)
         .filter(|d| group_of(&host, d).is_ok())
@@ -256,7 +246,7 @@ pub async fn create_session(
     let found = host
         .store
         .app_password(&group, None, Some(&hash_of(password)));
-    let p = found.map_err(XrpcError::internal)?.ok_or_else(no)?;
+    let p = found.map_err(internal)?.ok_or_else(no)?;
     if !host.may_issue(&group, &p.member)? {
         host.forget_app_passwords(&group, &p.member)?;
         return Err(no());
@@ -283,12 +273,10 @@ pub async fn create_session(
         refresh_hash: &jose::sha256(&refresh),
         expires_at: grant.expires_at,
     };
-    host.store
-        .issue(&grant, &tokens)
-        .map_err(XrpcError::internal)?;
+    host.store.issue(&grant, &tokens).map_err(internal)?;
     let signed_in = format!("signed in with the app password \"{}\"", p.name);
     host.record(&group, &p.member, Some(&grant.client_id), &signed_in)
-        .map_err(XrpcError::internal)?;
+        .map_err(internal)?;
     host.session_view(&group, &access, &refresh).await
 }
 
@@ -307,10 +295,7 @@ pub async fn refresh_session(State(host): State<Arc<Host>>, headers: HeaderMap) 
         refresh_hash: &jose::sha256(&refresh),
         expires_at: now + SESSION_TTL,
     };
-    let rotated = host
-        .store
-        .rotate(&old, &tokens, now)
-        .map_err(XrpcError::internal)?;
+    let rotated = host.store.rotate(&old, &tokens, now).map_err(internal)?;
     // Refreshed at once by another request, which took it.
     let fresh = rotated
         .then_some(())
@@ -322,11 +307,9 @@ pub async fn refresh_session(State(host): State<Arc<Host>>, headers: HeaderMap) 
 /// Signs a session out.
 pub async fn delete_session(State(host): State<Arc<Host>>, headers: HeaderMap) -> Answer {
     let (grant, _) = host.refreshing(&headers)?;
-    host.store
-        .end_grant(&grant.id)
-        .map_err(XrpcError::internal)?;
+    host.store.end_grant(&grant.id).map_err(internal)?;
     let bought = host.end_grant_reads(&grant.group).await;
-    bought.map_err(XrpcError::internal)?;
+    bought.map_err(internal)?;
     Ok(Json(json!({})))
 }
 
@@ -347,7 +330,7 @@ pub async fn create_app_password(
     }
     let name = body["name"].as_str().unwrap_or_default().trim();
     if name.is_empty() || name.chars().count() > 64 {
-        return Err(XrpcError::new(
+        return Err(Error::new(
             StatusCode::BAD_REQUEST,
             "InvalidName",
             "a name of 1 to 64 characters",
@@ -356,7 +339,7 @@ pub async fn create_app_password(
     let held = host.app_passwords(group)?;
     if held.len() >= APP_PASSWORDS_AT_MOST {
         let said = format!("a group holds {APP_PASSWORDS_AT_MOST} app passwords at most");
-        return Err(XrpcError::new(
+        return Err(Error::new(
             StatusCode::BAD_REQUEST,
             "TooManyAppPasswords",
             said,
@@ -372,17 +355,12 @@ pub async fn create_app_password(
     let kept = host
         .store
         .make_app_password(group, &made, &hash_of(&password));
-    if !kept.map_err(XrpcError::internal)? {
+    if !kept.map_err(internal)? {
         let said = "the group has an app password by that name";
-        return Err(XrpcError::new(
-            StatusCode::BAD_REQUEST,
-            "DuplicateName",
-            said,
-        ));
+        return Err(Error::new(StatusCode::BAD_REQUEST, "DuplicateName", said));
     }
     let action = format!("made the app password \"{name}\"");
-    host.record(group, &me, None, &action)
-        .map_err(XrpcError::internal)?;
+    host.record(group, &me, None, &action).map_err(internal)?;
     Ok(Json(json!({
         "name": made.name,
         "password": password,
@@ -408,7 +386,7 @@ pub async fn list_app_passwords(
     let sessions = host
         .store
         .grants_of(group, now_millis())
-        .map_err(XrpcError::internal)?;
+        .map_err(internal)?;
     let held = host.app_passwords(group)?;
     let held: Vec<_> = held
         .into_iter()
@@ -457,9 +435,9 @@ pub async fn revoke_app_password(
     let found = host
         .store
         .app_password(group, Some(name), None)
-        .map_err(XrpcError::internal)?;
+        .map_err(internal)?;
     let p = found.ok_or_else(|| {
-        XrpcError::new(
+        Error::new(
             StatusCode::BAD_REQUEST,
             "NotFound",
             "no app password by that name",
@@ -470,9 +448,8 @@ pub async fn revoke_app_password(
     }
     host.store
         .drop_app_password(group, name)
-        .map_err(XrpcError::internal)?;
+        .map_err(internal)?;
     let action = format!("revoked the app password \"{name}\"");
-    host.record(group, &me, None, &action)
-        .map_err(XrpcError::internal)?;
+    host.record(group, &me, None, &action).map_err(internal)?;
     Ok(Json(json!({})))
 }

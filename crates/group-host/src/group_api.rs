@@ -16,15 +16,16 @@ use crate::rbac::{
 use crate::scopes::covers;
 use crate::space_api::{service_caller, unauthorized};
 use crate::token_writes::missing;
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
 use atproto::space::SpaceRef;
+use atproto_server::Error;
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-type Answer = Result<Json<Value>, XrpcError>;
+type Answer = Result<Json<Value>, Error>;
 
 /// Whether a token for `aud` is for this host: its DID, or one of its
 /// services, as an OAuth app's rpc scope names it.
@@ -42,10 +43,10 @@ pub(crate) async fn caller(
     host: &Host,
     headers: &HeaderMap,
     lxm: &str,
-) -> Result<Option<String>, XrpcError> {
+) -> Result<Option<String>, Error> {
     // Signed in to the console, with no other say.
     if !headers.contains_key(header::AUTHORIZATION) {
-        return host.console_caller(headers).map_err(XrpcError::internal);
+        return host.console_caller(headers).map_err(internal);
     }
     let ours = |aud: &str| match for_host(host, aud) {
         true => Ok(()),
@@ -63,7 +64,7 @@ pub(crate) async fn signed_in(
     host: &Host,
     headers: &HeaderMap,
     lxm: &str,
-) -> Result<String, XrpcError> {
+) -> Result<String, Error> {
     let who = caller(host, headers, lxm).await?;
     who.ok_or_else(|| unauthorized("AuthMissing", "service auth is required"))
 }
@@ -108,8 +109,8 @@ pub(crate) async fn doing(
     Ok((group, me))
 }
 
-fn forbidden(message: impl Into<String>) -> XrpcError {
-    XrpcError::new(StatusCode::FORBIDDEN, "Forbidden", message)
+fn forbidden(message: impl Into<String>) -> Error {
+    Error::new(StatusCode::FORBIDDEN, "Forbidden", message)
 }
 
 fn strings(body: &Value, key: &str, field: &str) -> Option<Vec<String>> {
@@ -117,7 +118,7 @@ fn strings(body: &Value, key: &str, field: &str) -> Option<Vec<String>> {
 }
 
 /// The group a `createGroup` body asks for, `founder`'s.
-pub(crate) fn new_group(body: &Value, founder: String) -> Result<NewGroup, XrpcError> {
+pub(crate) fn new_group(body: &Value, founder: String) -> Result<NewGroup, Error> {
     let text = |k: &str| body[k].as_str().map(String::from);
     Ok(NewGroup {
         handle: text("handle").expect("its lexicon requires it"),
@@ -141,8 +142,8 @@ pub async fn create_group(
     Ok(Json(json!({"did": did, "meta": meta, "members": members})))
 }
 
-pub(crate) fn not_found() -> XrpcError {
-    XrpcError::new(
+pub(crate) fn not_found() -> Error {
+    Error::new(
         StatusCode::BAD_REQUEST,
         "GroupNotFound",
         "no such group here",
@@ -150,13 +151,10 @@ pub(crate) fn not_found() -> XrpcError {
 }
 
 /// A group here: its handle, if `did` is one.
-pub(crate) fn group_of(host: &Host, did: &str) -> Result<String, XrpcError> {
-    let account = host.store.account(did).map_err(XrpcError::internal)?;
+pub(crate) fn group_of(host: &Host, did: &str) -> Result<String, Error> {
+    let account = host.store.account(did).map_err(internal)?;
     let account = account.filter(|a| a.did == did).ok_or_else(not_found)?;
-    let space = host
-        .store
-        .space(&members_space(did))
-        .map_err(XrpcError::internal)?;
+    let space = host.store.space(&members_space(did)).map_err(internal)?;
     space.map(|_| account.handle).ok_or_else(not_found)
 }
 
@@ -179,10 +177,10 @@ fn show_about(view: &mut Value, about: &Value) {
 
 /// The group's rules, in its members space, in the order they are
 /// presented: by `order`, then as written, then by key.
-fn rules(host: &Host, group: &str) -> Result<Vec<Value>, XrpcError> {
+fn rules(host: &Host, group: &str) -> Result<Vec<Value>, Error> {
     let mut rules = host
         .group_records(group, &members_space(group), &format!("{NS}.rule"))
-        .map_err(XrpcError::internal)?;
+        .map_err(internal)?;
     rules.sort_by(|(ak, a), (bk, b)| {
         let order = |r: &Value| r["order"].as_i64().unwrap_or(i64::MAX);
         let at = |r: &Value| r["createdAt"].as_str().unwrap_or_default().to_string();
@@ -202,8 +200,8 @@ fn rules(host: &Host, group: &str) -> Result<Vec<Value>, XrpcError> {
         .collect())
 }
 
-fn base(host: &Host, did: &str, handle: &str) -> Result<Value, XrpcError> {
-    let address = host.store.address(did).map_err(XrpcError::internal)?;
+fn base(host: &Host, did: &str, handle: &str) -> Result<Value, Error> {
+    let address = host.store.address(did).map_err(internal)?;
     let mut view = json!({
         "did": did,
         "handle": handle,
@@ -211,7 +209,7 @@ fn base(host: &Host, did: &str, handle: &str) -> Result<Value, XrpcError> {
         "meta": meta_space(did),
         "members": members_space(did),
     });
-    let domain = host.store.domain(did).map_err(XrpcError::internal)?;
+    let domain = host.store.domain(did).map_err(internal)?;
     if let Some(domain) = domain {
         view["domain"] = json!(domain);
     }
@@ -275,14 +273,14 @@ pub async fn get_group(
     }
     let record = |space: &str, collection: &str, rkey: &str| {
         host.group_record(group, space, &format!("{NS}.{collection}"), rkey)
-            .map_err(XrpcError::internal)
+            .map_err(internal)
     };
     let (meta, members) = (meta_space(group), members_space(group));
-    let roles = host.roles(group, &me).map_err(XrpcError::internal)?;
+    let roles = host.roles(group, &me).map_err(internal)?;
     let reads = |space: &str| host.reads_space(space, &roles);
     let reads_meta = reads(&meta)?;
     let reads_members = reads(&members)?;
-    let granted = host.role_grants(group).map_err(XrpcError::internal)?;
+    let granted = host.role_grants(group).map_err(internal)?;
     let actions = actions_for(&granted, &roles);
 
     let mut view = base(&host, group, &handle)?;
@@ -312,12 +310,12 @@ pub async fn get_group(
         "actions": actions,
     });
     if member {
-        viewer["accepted"] = json!(accepted(&host, &members, &me).map_err(XrpcError::internal)?);
+        viewer["accepted"] = json!(accepted(&host, &members, &me).map_err(internal)?);
         viewer["grantable"] = json!(grantable(&granted, &roles, group));
         viewer["labelSpaces"] = json!(label_spaces(&host, group, &roles, &granted)?);
     }
     // Their own request, while it waits.
-    let asked = host.store.asked(group, &me).map_err(XrpcError::internal)?;
+    let asked = host.store.asked(group, &me).map_err(internal)?;
     if let Some(request) = asked.filter(|_| !member) {
         viewer["request"] = crate::group_join::request_view(&request);
     }
@@ -327,7 +325,7 @@ pub async fn get_group(
     }
     let records = |collection: &str| {
         host.group_records(group, &members, &format!("{NS}.{collection}"))
-            .map_err(XrpcError::internal)
+            .map_err(internal)
     };
     view["memberCount"] = json!(records("membership")?.len());
     let mut out = json!({ "group": view });
@@ -373,7 +371,7 @@ pub async fn get_group(
     let mut uris = own.to_vec();
     let indexed = records("space")?.into_iter();
     let indexed = indexed.filter_map(|(_, e)| e["space"].as_str().map(String::from));
-    let rest = host.store.spaces_of(group).map_err(XrpcError::internal)?;
+    let rest = host.store.spaces_of(group).map_err(internal)?;
     for uri in indexed.chain(rest) {
         if !uris.contains(&uri) {
             uris.push(uri);
@@ -395,10 +393,7 @@ pub async fn get_group(
     out["spaces"] = json!(spaces);
     // The requests waiting, for one who may admit them.
     if actions.contains("admit") {
-        let waiting = host
-            .store
-            .asking(group, None, 100)
-            .map_err(XrpcError::internal)?;
+        let waiting = host.store.asking(group, None, 100).map_err(internal)?;
         let actors = waiting.iter().map(|r| host.actor_view(&r.did));
         let actors = futures::future::join_all(actors).await;
         out["joinRequests"] = waiting
@@ -428,10 +423,10 @@ pub async fn list_members(
     group_of(&host, group)?;
     let me = signed_in(&host, &headers, &format!("{INTERNAL}.listMembers")).await?;
     let members = members_space(group);
-    let roles = host.roles(group, &me).map_err(XrpcError::internal)?;
+    let roles = host.roles(group, &me).map_err(internal)?;
     if !host.reads_space(&members, &roles)? {
         let closed = "only those who may read its members space see them";
-        return Err(XrpcError::new(StatusCode::FORBIDDEN, "Forbidden", closed));
+        return Err(Error::new(StatusCode::FORBIDDEN, "Forbidden", closed));
     }
     let limit = page(&p, 50, 100)? as usize;
     let after = p.get("cursor").cloned().unwrap_or_default();
@@ -441,7 +436,7 @@ pub async fn list_members(
         .unwrap_or_default();
     let memberships = host
         .group_records(group, &members, &format!("{NS}.membership"))
-        .map_err(XrpcError::internal)?;
+        .map_err(internal)?;
     let left: Vec<(String, Value)> = memberships
         .into_iter()
         .filter(|(rkey, _)| *rkey > after)
@@ -488,11 +483,11 @@ fn label_spaces(
     group: &str,
     roles: &[String],
     grants: &[Grant],
-) -> Result<Vec<Value>, XrpcError> {
-    let spaces = host.store.spaces_of(group).map_err(XrpcError::internal)?;
+) -> Result<Vec<Value>, Error> {
+    let spaces = host.store.spaces_of(group).map_err(internal)?;
     let mut out = Vec::new();
     for uri in spaces {
-        let policy = host.policy(&uri).map_err(XrpcError::internal)?;
+        let policy = host.policy(&uri).map_err(internal)?;
         let policy = policy.expect("a space the group has");
         if label_writes_in(grants, roles, &policy).contains("create") {
             out.push(json!({ "space": uri }));

@@ -126,8 +126,12 @@ async fn a_flood_from_one_address_is_refused() {
     assert!(reset > now() as i64, "{reset}");
     // A browser app reads why.
     assert_eq!(headers["access-control-allow-origin"], "*");
-    let exposed = headers["access-control-expose-headers"].to_str().unwrap();
-    assert!(exposed.contains("retry-after"), "{exposed}");
+    let exposed = headers.get_all("access-control-expose-headers").iter();
+    let exposed: Vec<&str> = exposed.map(|v| v.to_str().unwrap()).collect();
+    let exposed = exposed.join(", ").to_lowercase();
+    for header in ["retry-after", "ratelimit-reset", "ratelimit-remaining"] {
+        assert!(exposed.contains(header), "{exposed}");
+    }
     // Another client, as a proxy here names it, has its own.
     assert_eq!(register(&h, Some("203.0.113.9")).await.status(), 201);
     // The host's health is asked however often.

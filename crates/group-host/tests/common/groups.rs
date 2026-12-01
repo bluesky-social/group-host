@@ -28,14 +28,7 @@ pub fn auth(h: &Running, who: &Authority, lxm: &str) -> (&'static str, String) {
 }
 
 pub fn auth_for(who: &Authority, aud: &str, lxm: &str) -> (&'static str, String) {
-    let claims = Claims {
-        iss: who.did.clone(),
-        aud: aud.into(),
-        exp: now() + 60,
-        iat: Some(now()),
-        lxm: Some(lxm.into()),
-        jti: None,
-    };
+    let claims = Claims::new(&who.did, aud, Some(lxm), now(), 60);
     (
         "authorization",
         format!("Bearer {}", service_auth::sign(&who.key, &claims)),

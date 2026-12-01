@@ -10,9 +10,10 @@ use crate::authority::{Access, DELIVER_FOR};
 use crate::repo::{Asked, Checked, Write, invalid, resolve};
 use crate::store::{Change, Notice, SpaceHead};
 use crate::time::now_millis;
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
 use anyhow::{Context, Result, bail};
 use atproto::space::{Commit, LtHash, SpaceRef, element};
+use atproto_server::Error;
 
 /// The method a repo host tells an authority of a write with.
 pub const NOTIFY_REPO_UPDATE: &str = "com.atproto.space.notifyRepoUpdate";
@@ -29,7 +30,7 @@ impl Host {
         did: &str,
         space: &str,
         writes: &[Write],
-    ) -> Result<Commit, XrpcError> {
+    ) -> Result<Commit, Error> {
         let made = self
             .space_write_asked(did, space, writes, &Asked::default())
             .await?;
@@ -45,7 +46,7 @@ impl Host {
         space: &str,
         writes: &[Write],
         asked: &Asked<'_>,
-    ) -> Result<Option<(Commit, Vec<Write>)>, XrpcError> {
+    ) -> Result<Option<(Commit, Vec<Write>)>, Error> {
         let space = SpaceRef::parse(space).map_err(|e| invalid(e.to_string()))?;
         let Some((commit, made)) = self.space_commit(did, &space, writes, asked)? else {
             return Ok(None);
@@ -84,10 +85,10 @@ impl Host {
         space: &SpaceRef,
         writes: &[Write],
         asked: &Asked,
-    ) -> Result<Option<(Commit, Vec<Write>)>, XrpcError> {
-        let account = self.store.account(did).map_err(XrpcError::internal)?;
+    ) -> Result<Option<(Commit, Vec<Write>)>, Error> {
+        let account = self.store.account(did).map_err(internal)?;
         let account = account.ok_or_else(|| {
-            XrpcError::new(
+            Error::new(
                 axum::http::StatusCode::BAD_REQUEST,
                 "RepoNotFound",
                 format!("no repo {did} here"),
@@ -101,7 +102,7 @@ impl Host {
         let head = self
             .store
             .space_head(&account.did, &uri)
-            .map_err(XrpcError::internal)?;
+            .map_err(internal)?;
         let mut hash = match &head {
             Some(h) => LtHash::from_state(&h.state).expect("a state the host wrote"),
             None => LtHash::default(),
@@ -109,7 +110,7 @@ impl Host {
         let mut paths = self
             .store
             .space_paths(&account.did, &uri)
-            .map_err(XrpcError::internal)?;
+            .map_err(internal)?;
         let writes = resolve(writes, &paths, asked)?;
         if asked.put && writes.is_empty() {
             return Ok(None);
@@ -147,7 +148,7 @@ impl Host {
         let raced = format!("{did}'s repo in {uri} moved under a write");
         let orphans = moved
             .and_then(|moved| moved.context(raced))
-            .map_err(XrpcError::internal)?;
+            .map_err(internal)?;
         self.remove_blobs(orphans.iter().map(|cid| (account.did.as_str(), cid)));
         let commit = Commit {
             repo: account.did.clone(),

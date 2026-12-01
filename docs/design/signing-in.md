@@ -121,7 +121,7 @@ group session are upper bounds. `authManageAdmin` holds
 keeps the parts the roles grant, under a tier's name when they make up a
 whole one. So a moderator whose app asks for `authManageAdmin` gets
 `authModerate`. Another app's set is read as that app publishes it,
-through its `_lexicon` TXT record (over `DNS_OVER_HTTPS`). Its repo and
+through its `_lexicon` TXT record (asked of `DNS_SERVERS`), its record proved by its publisher's key. Its repo and
 `rpc` parts are kept as `repo:` and `rpc:` scopes would be, and its space
 permissions give a group session nothing. A set that doesn't resolve is
 withheld.

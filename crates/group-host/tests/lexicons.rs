@@ -35,14 +35,15 @@ async fn refuses_what_a_lexicon_does_not_describe_before_its_handler() {
     .await;
     assert_eq!(said.0, 400);
     assert_eq!(said.1["error"], "InvalidRequest");
-    assert_eq!(said.1["message"], "input.group must be a string");
+    assert_eq!(said.1["message"], "Input/group must be a string");
     let said = send(
         &h,
         "org.atgrp.internal.deactivateGroup",
         b"not json".to_vec(),
     )
     .await;
-    assert_eq!(said.1["message"], "the input is not JSON");
+    let said = said.1["message"].as_str().unwrap();
+    assert!(said.starts_with("the input is not JSON"), "{said}");
     let said = send(
         &h,
         "org.atgrp.internal.deactivateGroup",
@@ -51,7 +52,7 @@ async fn refuses_what_a_lexicon_does_not_describe_before_its_handler() {
     .await;
     assert_eq!(
         (said.0, said.1["error"].as_str()),
-        (413, Some("PayloadTooLarge"))
+        (413, Some("PayloadTooLargeError"))
     );
     let (status, said) = h
         .get("org.atgrp.internal.getGroup", "group=not-a-did")
@@ -60,7 +61,7 @@ async fn refuses_what_a_lexicon_does_not_describe_before_its_handler() {
     let (status, said) = h.get("org.atgrp.internal.getGroup", "").await;
     assert_eq!(
         (status, said["message"].as_str()),
-        (400, Some("params must have the property \"group\""))
+        (400, Some("Error: Params must have the property \"group\""))
     );
     // What the lexicon lets through reaches the handler.
     let (status, said) = h
@@ -70,8 +71,12 @@ async fn refuses_what_a_lexicon_does_not_describe_before_its_handler() {
         (status, said["error"].as_str()),
         (400, Some("GroupNotFound"))
     );
-    // A method asked the wrong way is the router's to refuse.
-    assert_eq!(h.get("org.atgrp.internal.deactivateGroup", "").await.0, 405);
+    // A method asked the wrong way is refused as the reference does.
+    let (status, said) = h.get("org.atgrp.internal.deactivateGroup", "").await;
+    assert_eq!(
+        (status, said["message"].as_str()),
+        (400, Some("Incorrect HTTP method (GET) expected POST"))
+    );
     // A method with no lexicon here is not looked at.
     let (status, _) = h.get("org.atgrp.noSuchMethod", "").await;
     assert_eq!(status, 501);

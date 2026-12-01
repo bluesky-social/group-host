@@ -309,14 +309,7 @@ async fn xrpc(
         "com.atproto.server.getServiceAuth" => {
             assert_eq!(q["lxm"], "com.atproto.server.createAccount");
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-            let claims = Claims {
-                iss: did,
-                aud: q["aud"].clone(),
-                exp: now + 60,
-                iat: Some(now),
-                lxm: Some(q["lxm"].clone()),
-                jti: None,
-            };
+            let claims = Claims::new(&did, &q["aud"], Some(&q["lxm"]), now, 60);
             Json(json!({"token": service_auth::sign(&old.key(), &claims)})).into_response()
         }
         // Two pages: the forum and an empty space of its own, then the
@@ -522,6 +515,14 @@ impl World {
         (res.status().as_u16(), res.json().await.unwrap_or_default())
     }
 
+    /// `cancelAccountMove`, which takes no input, posted with no body.
+    async fn cancel(&self) -> (u16, Json_) {
+        let url = format!("{}/xrpc/{INTERNAL}.cancelAccountMove", self.h.url);
+        let req = self.h.http.post(url).header("cookie", &self.cookie);
+        let res = req.send().await.unwrap();
+        (res.status().as_u16(), res.json().await.unwrap_or_default())
+    }
+
     async fn sign_in_to_move(&self) -> reqwest::Response {
         through(
             &self.h,
@@ -659,15 +660,16 @@ async fn refreshes_a_token_about_to_lapse_and_says_what_its_server_refused() {
         !calls.iter().any(|c| c.starts_with("com.atproto.space.")),
         "{calls:?}"
     );
-    // Finishing before starting, or with nothing signed in, is refused.
-    assert_eq!(
-        error(&w.call("cancelAccountMove", Some(json!({}))).await).0,
-        200
-    );
+    // Cancelling takes no input: a body is refused, as a reference server
+    // refuses one.
+    let bodied = w.call("cancelAccountMove", Some(json!({}))).await;
+    assert_eq!(error(&bodied), (400, "InvalidRequest"));
+    assert_eq!(w.cancel().await.0, 200);
     assert!(
         w.h.host.store.account(&w.did).unwrap().is_none(),
         "the copy is discarded"
     );
+    // Finishing before starting, or with nothing signed in, is refused.
     assert_eq!(
         error(
             &w.call("finishAccountMove", Some(json!({"code": CODE})))
@@ -675,10 +677,7 @@ async fn refreshes_a_token_about_to_lapse_and_says_what_its_server_refused() {
         ),
         (400, "NotFound")
     );
-    assert_eq!(
-        error(&w.call("cancelAccountMove", Some(json!({}))).await),
-        (400, "NotFound")
-    );
+    assert_eq!(error(&w.cancel().await), (400, "NotFound"));
     w.sign_in_to_move().await;
     assert_eq!(
         error(
@@ -697,11 +696,11 @@ async fn refreshes_a_token_about_to_lapse_and_says_what_its_server_refused() {
     let nothing = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     kept.pds = format!("http://{}", nothing.local_addr().unwrap());
     drop(nothing);
-    assert!(store.keep_oauth_session(&kept).unwrap());
+    assert!(store.keep_oauth_session(&kept.did, &kept).unwrap());
     let unreachable = w.call("startAccountMove", Some(json!({}))).await;
     assert_eq!(error(&unreachable), (502, "UpstreamFailure"));
     // Forgotten before it started, it leaves nothing to discard.
-    assert_eq!(w.call("cancelAccountMove", Some(json!({}))).await.0, 200);
+    assert_eq!(w.cancel().await.0, 200);
 }
 
 #[tokio::test]

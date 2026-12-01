@@ -24,10 +24,11 @@ use crate::oauth_scope::{may_write, with_labels};
 use crate::oauth_store::{Grant, Tokens};
 use crate::rbac::{INTERNAL, LABEL, NS, Policy, label_writes, meta_writes};
 use crate::time::{iso, now_millis};
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
 use atproto::jose;
 use atproto::space::SpaceRef;
 use atproto::syntax::is_nsid;
+use atproto_server::Error;
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -42,8 +43,8 @@ pub const GROUP_AUTH_CLIENT: &str = "getGroupAuth";
 /// How much of the log `listGroupTokens` shows.
 const ACTIVITY_SHOWN: u32 = 20;
 
-fn forbidden(message: impl Into<String>) -> XrpcError {
-    XrpcError::new(StatusCode::FORBIDDEN, "Forbidden", message)
+fn forbidden(message: impl Into<String>) -> Error {
+    Error::new(StatusCode::FORBIDDEN, "Forbidden", message)
 }
 
 /// A group token's scope, and the kinds of record it writes in its space
@@ -65,11 +66,11 @@ impl Host {
         &self,
         group: &str,
         roles: &[String],
-    ) -> Result<BTreeMap<String, BTreeSet<String>>, XrpcError> {
-        let spaces = self.store.spaces_of(group).map_err(XrpcError::internal)?;
+    ) -> Result<BTreeMap<String, BTreeSet<String>>, Error> {
+        let spaces = self.store.spaces_of(group).map_err(internal)?;
         let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for uri in spaces {
-            let policy = self.policy(&uri).map_err(XrpcError::internal)?;
+            let policy = self.policy(&uri).map_err(internal)?;
             let policy = policy.expect("a space the group has");
             for (collection, actions) in policy.writes(roles) {
                 out.entry(collection).or_default().extend(actions);
@@ -99,7 +100,7 @@ impl Host {
     }
 
     /// `member`'s standing to act as `group`: may they configure it?
-    fn configures(&self, group: &str, member: &str) -> Result<(), XrpcError> {
+    fn configures(&self, group: &str, member: &str) -> Result<(), Error> {
         group_of(self, group)?;
         if !self.may_do(group, member, "group.configure")? {
             return Err(forbidden("missing group.configure"));
@@ -149,10 +150,10 @@ impl Host {
         member: &str,
         uri: &str,
         space: &SpaceRef,
-    ) -> Result<(Writable, Writable, String), XrpcError> {
-        let roles = self.roles(group, member).map_err(XrpcError::internal)?;
-        let grants = self.role_grants(group).map_err(XrpcError::internal)?;
-        let policy = self.policy(uri).map_err(XrpcError::internal)?;
+    ) -> Result<(Writable, Writable, String), Error> {
+        let roles = self.roles(group, member).map_err(internal)?;
+        let grants = self.role_grants(group).map_err(internal)?;
+        let policy = self.policy(uri).map_err(internal)?;
         let writes = policy
             .as_ref()
             .map(|p| p.writes(&roles))
@@ -200,7 +201,7 @@ impl Host {
         member: &str,
         roles: &[String],
         policy: Option<&Policy>,
-    ) -> Result<Vec<&'static str>, XrpcError> {
+    ) -> Result<Vec<&'static str>, Error> {
         let Some(policy) = policy else {
             let creates = self.may_do(group, member, "space.create")?;
             return Ok(creates.then_some("create").into_iter().collect());
@@ -262,12 +263,10 @@ pub async fn get_group_auth(
         source: GROUP_AUTH_CLIENT.into(),
         used_at: None,
     };
-    host.store
-        .issue(&grant, &tokens)
-        .map_err(XrpcError::internal)?;
+    host.store.issue(&grant, &tokens).map_err(internal)?;
     let took = format!("took a token for {uri}");
     host.record(group, &me, Some(GROUP_AUTH_CLIENT), &took)
-        .map_err(XrpcError::internal)?;
+        .map_err(internal)?;
     Ok(Json(json!({
         "did": group,
         "accessJwt": access_token,
@@ -375,18 +374,18 @@ pub async fn list_group_tokens(
     State(host): State<Arc<Host>>,
     Query(p): Query<Params>,
     headers: HeaderMap,
-) -> Result<Json<Value>, XrpcError> {
+) -> Result<Json<Value>, Error> {
     let me = signed_in(&host, &headers, &format!("{INTERNAL}.listGroupTokens")).await?;
     let group = param(&p, "group")?;
     host.configures(group, &me)?;
     let grants = host
         .store
         .grants_of(group, now_millis())
-        .map_err(XrpcError::internal)?;
+        .map_err(internal)?;
     let log = host
         .store
         .activity(group, ACTIVITY_SHOWN)
-        .map_err(XrpcError::internal)?;
+        .map_err(internal)?;
     let writes: Vec<_> = log.iter().map(|a| write_of(&a.action)).collect();
     // Whom each names, by their handle where it can be read.
     let members = grants.iter().map(|g| g.member.as_str());
@@ -466,25 +465,25 @@ pub async fn revoke_group_token(
     State(host): State<Arc<Host>>,
     headers: HeaderMap,
     Json(body): Json<Value>,
-) -> Result<Json<Value>, XrpcError> {
+) -> Result<Json<Value>, Error> {
     let me = signed_in(&host, &headers, &format!("{INTERNAL}.revokeGroupToken")).await?;
     let group = body["group"].as_str().expect("its lexicon requires it");
     let id = body["tokenId"].as_str().expect("its lexicon requires it");
     host.configures(group, &me)?;
-    let grant = host.store.grant_by_id(id).map_err(XrpcError::internal)?;
+    let grant = host.store.grant_by_id(id).map_err(internal)?;
     let Some(grant) = grant.filter(|g| g.group == group) else {
-        return Err(XrpcError::new(
+        return Err(Error::new(
             StatusCode::BAD_REQUEST,
             "NotFound",
             "no such grant of this group",
         ));
     };
-    host.store.end_grant(id).map_err(XrpcError::internal)?;
+    host.store.end_grant(id).map_err(internal)?;
     // What it bought of the group's spaces ends with it.
     let bought = host.end_grant_reads(group).await;
-    bought.map_err(XrpcError::internal)?;
+    bought.map_err(internal)?;
     let ended = format!("revoked {}'s grant to {}", grant.member, grant.client_id);
     host.record(group, &me, Some(&grant.client_id), &ended)
-        .map_err(XrpcError::internal)?;
+        .map_err(internal)?;
     Ok(Json(json!({})))
 }

@@ -30,10 +30,11 @@ use crate::repo::{Write, record_cid};
 use crate::scopes::Permissions;
 use crate::store::Store;
 use crate::time::{iso, now_millis};
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
 use anyhow::Result;
 use atproto::space::SpaceRef;
 use atproto::{dpop, jose};
+use atproto_server::Error;
 use axum::body::Body;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, Request, StatusCode, header};
@@ -415,7 +416,7 @@ fn redirects_ok(uris: &[String]) -> bool {
 pub async fn register(
     State(host): State<Arc<Host>>,
     Json(body): Json<Value>,
-) -> Result<Response, XrpcError> {
+) -> Result<Response, Error> {
     let uris: Vec<String> = body["redirect_uris"]
         .as_array()
         .into_iter()
@@ -432,7 +433,7 @@ pub async fn register(
     let kept = host
         .store
         .register_mcp_client(&id, &name, &uris, now_millis());
-    kept.map_err(XrpcError::internal)?;
+    kept.map_err(internal)?;
     let out = json!({
         "client_id": id,
         "client_name": name,
@@ -456,7 +457,7 @@ fn with_query(uri: &str, query: &[(&str, &str)]) -> String {
 pub async fn authorize(
     State(host): State<Arc<Host>>,
     Query(p): Query<Params>,
-) -> Result<Response, XrpcError> {
+) -> Result<Response, Error> {
     let refused = |why: &'static str| Ok((StatusCode::BAD_REQUEST, why).into_response());
     let (Some(client_id), Some(redirect_uri)) = (p.get("client_id"), p.get("redirect_uri")) else {
         return refused("client_id and redirect_uri are required");
@@ -499,7 +500,7 @@ pub async fn authorize(
         member: None,
     };
     let kept = host.store.keep_mcp_request(&request);
-    kept.map_err(XrpcError::internal)?;
+    kept.map_err(internal)?;
     let console = &host.config.console_url;
     let approve = with_query(
         &format!("{console}/authorize"),
@@ -510,9 +511,9 @@ pub async fn authorize(
 
 /// The pending request `uri` names, for the console: the client, and the
 /// groups the member could connect it to.
-pub(crate) fn mcp_view(host: &Host, uri: &str, me: &str) -> Result<Value, XrpcError> {
+pub(crate) fn mcp_view(host: &Host, uri: &str, me: &str) -> Result<Value, Error> {
     let request = host.store.mcp_request(uri, now_millis());
-    let request = request.map_err(XrpcError::internal)?.ok_or_else(expired)?;
+    let request = request.map_err(internal)?.ok_or_else(expired)?;
     let mut groups = Vec::new();
     // It asks for no scope: it does what the member's roles allow.
     for group in host.groups_of(me)? {
@@ -527,8 +528,8 @@ pub(crate) fn mcp_view(host: &Host, uri: &str, me: &str) -> Result<Value, XrpcEr
     }))
 }
 
-pub(crate) fn expired() -> XrpcError {
-    XrpcError::new(
+pub(crate) fn expired() -> Error {
+    Error::new(
         StatusCode::BAD_REQUEST,
         "ExpiredRequest",
         "this sign-in request has expired; go back to the app and try again",
@@ -537,20 +538,20 @@ pub(crate) fn expired() -> XrpcError {
 
 /// Approves an MCP client's request for `me` in `group`: where to send the
 /// browser back to, with its code.
-pub(crate) fn approve(host: &Host, uri: &str, me: &str, group: &str) -> Result<String, XrpcError> {
+pub(crate) fn approve(host: &Host, uri: &str, me: &str, group: &str) -> Result<String, Error> {
     group_of(host, group)?;
     host.active(group)?;
-    let roles = host.roles(group, me).map_err(XrpcError::internal)?;
+    let roles = host.roles(group, me).map_err(internal)?;
     if roles.is_empty() {
         let said = "you hold no role in this group";
-        return Err(XrpcError::new(StatusCode::FORBIDDEN, "Forbidden", said));
+        return Err(Error::new(StatusCode::FORBIDDEN, "Forbidden", said));
     }
     let code = jose::random(32);
     let hash = jose::sha256(&code);
     let approved = host
         .store
         .approve_mcp_request(uri, group, me, &hash, now_millis());
-    let request = approved.map_err(XrpcError::internal)?.ok_or_else(expired)?;
+    let request = approved.map_err(internal)?.ok_or_else(expired)?;
     tracing::info!(
         member = me,
         client = request.client_id,
@@ -566,12 +567,10 @@ pub(crate) fn approve(host: &Host, uri: &str, me: &str, group: &str) -> Result<S
 }
 
 /// Declines an MCP client's request: where to send the browser back to.
-pub(crate) fn decline(host: &Host, uri: &str) -> Result<String, XrpcError> {
+pub(crate) fn decline(host: &Host, uri: &str) -> Result<String, Error> {
     let request = host.store.mcp_request(uri, now_millis());
-    let request = request.map_err(XrpcError::internal)?.ok_or_else(expired)?;
-    host.store
-        .drop_mcp_request(uri)
-        .map_err(XrpcError::internal)?;
+    let request = request.map_err(internal)?.ok_or_else(expired)?;
+    host.store.drop_mcp_request(uri).map_err(internal)?;
     let iss = host.mcp_url();
     let mut query = vec![("error", "access_denied"), ("iss", iss.as_str())];
     if let Some(s) = &request.state {
@@ -602,7 +601,7 @@ fn issued(access: &str, refresh: &str) -> Response {
 pub async fn token(
     State(host): State<Arc<Host>>,
     Form(f): Form<HashMap<String, String>>,
-) -> Result<Response, XrpcError> {
+) -> Result<Response, Error> {
     let field = |k: &str| f.get(k).map(String::as_str).unwrap_or_default();
     let now = now_millis();
     let ((access, refresh), (access_hash, refresh_hash)) = tokens();
@@ -611,7 +610,7 @@ pub async fn token(
             let redeemed = host
                 .store
                 .redeem_mcp_code(&jose::sha256(field("code")), now);
-            let Some(request) = redeemed.map_err(XrpcError::internal)? else {
+            let Some(request) = redeemed.map_err(internal)? else {
                 return Ok(bad("invalid_grant", "an unknown or used code"));
             };
             let verifier = field("code_verifier");
@@ -635,7 +634,7 @@ pub async fn token(
             let kept = host
                 .store
                 .connect_mcp_client(&connection, &access_hash, &refresh_hash, now);
-            kept.map_err(XrpcError::internal)?;
+            kept.map_err(internal)?;
             Ok(issued(&access, &refresh))
         }
         "refresh_token" => {
@@ -644,7 +643,7 @@ pub async fn token(
             let rotated =
                 host.store
                     .refresh_mcp_grant(client, &old, &access_hash, &refresh_hash, now);
-            match rotated.map_err(XrpcError::internal)? {
+            match rotated.map_err(internal)? {
                 Some(_) => Ok(issued(&access, &refresh)),
                 None => Ok(bad(
                     "invalid_grant",
@@ -699,7 +698,7 @@ impl Host {
     /// A session as `who`'s group for the space at `uri`, as a group token
     /// `who`'s member asked for it would be: its scope what their roles
     /// there grant now.
-    fn session_for(&self, who: &McpGrant, uri: &str) -> Result<(Acting, SpaceRef), XrpcError> {
+    fn session_for(&self, who: &McpGrant, uri: &str) -> Result<(Acting, SpaceRef), Error> {
         let group = &who.group;
         let space = SpaceRef::parse(uri).map_err(|e| invalid(e.to_string()))?;
         let (_, _, scope) = self.group_scope(group, &who.member, uri, &space)?;
@@ -737,7 +736,7 @@ impl Host {
         collection: String,
         rkey: Option<String>,
         record: Option<Value>,
-    ) -> Result<Value, XrpcError> {
+    ) -> Result<Value, Error> {
         let group = &who.group;
         let (acting, space) = self.session_for(who, uri)?;
         let rkey = rkey.unwrap_or_else(|| self.clock.next());
@@ -770,7 +769,7 @@ impl Host {
         cid: Option<&str>,
         val: &str,
         undo: bool,
-    ) -> Result<Value, XrpcError> {
+    ) -> Result<Value, Error> {
         let group = &who.group;
         let space = group_host_mcp::label_space(group, subject);
         let space = space.ok_or_else(|| {
@@ -784,7 +783,7 @@ impl Host {
                 .await;
         }
         let kept = self.group_records(group, &space, group_host_mcp::LABEL);
-        let kept = kept.map_err(XrpcError::internal)?;
+        let kept = kept.map_err(internal)?;
         let mut uris = Vec::new();
         for (rkey, _) in kept
             .iter()
@@ -803,7 +802,7 @@ impl Host {
     /// console asks it, a record written as their own session for the
     /// group would.
     async fn carry_out(self: &Arc<Self>, who: &McpGrant, plan: Plan) -> Result<Value, String> {
-        let said = |e: XrpcError| format!("{}: {}", e.error, e.message);
+        let said = |e: Error| format!("{}: {}", e.error, e.message);
         match plan {
             Plan::Call {
                 nsid,
@@ -845,7 +844,7 @@ impl Host {
                 let mut done = Vec::new();
                 for (collection, fields) in records {
                     let kept = self.group_record(&who.group, &uri, &collection, &rkey);
-                    let kept = kept.map_err(XrpcError::internal).map_err(said)?;
+                    let kept = kept.map_err(internal).map_err(said)?;
                     let kept = kept.unwrap_or_default();
                     let write = group_host_mcp::edited(
                         &kept,
@@ -867,7 +866,7 @@ impl Host {
                 let members = crate::group::members_space(&who.group);
                 let collection = format!("{NS}.role");
                 let kept = self.group_record(&who.group, &members, &collection, &role);
-                let kept = kept.map_err(XrpcError::internal).map_err(said)?;
+                let kept = kept.map_err(internal).map_err(said)?;
                 let kept = kept.unwrap_or_default();
                 let write = group_host_mcp::regrant(&kept, &role, &permissions, &can_assign, undo)?;
                 Box::pin(self.carry_out(who, write)).await
@@ -888,7 +887,7 @@ impl Host {
         kind: &str,
         skey: &str,
         policy: Value,
-    ) -> Result<Value, XrpcError> {
+    ) -> Result<Value, Error> {
         let uri = space_uri(&who.group, kind, skey);
         let (acting, _) = self.session_for(who, &uri)?;
         let body = json!({"spaceType": kind, "skey": skey, "policy": policy});
@@ -912,9 +911,16 @@ impl Host {
         );
         let path = format!("/xrpc/{nsid}");
         let request = match procedure {
-            true => Request::post(path)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(input.to_string())),
+            true => {
+                // Its length said, as a client's request says it: the
+                // lexicon check reads whether a request has a body from
+                // its headers.
+                let input = input.to_string();
+                Request::post(path)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::CONTENT_LENGTH, input.len())
+                    .body(Body::from(input))
+            }
             false => {
                 let mut url = reqwest::Url::parse("http://host/").expect("a URL");
                 url.set_path(&path);
@@ -968,7 +974,7 @@ pub async fn mcp(
     State(host): State<Arc<Host>>,
     headers: HeaderMap,
     body: axum::body::Bytes,
-) -> Result<Response, XrpcError> {
+) -> Result<Response, Error> {
     let token = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -979,7 +985,7 @@ pub async fn mcp(
     let found = host
         .store
         .mcp_grant_by_access(&jose::sha256(token), now_millis());
-    let Some(who) = found.map_err(XrpcError::internal)? else {
+    let Some(who) = found.map_err(internal)? else {
         return Ok(challenge(&host, Some("invalid_token")));
     };
     let Ok(message) = serde_json::from_slice::<Value>(&body) else {
@@ -998,13 +1004,13 @@ pub async fn list_connected_apps(
     State(host): State<Arc<Host>>,
     Query(p): Query<Params>,
     headers: HeaderMap,
-) -> Result<Json<Value>, XrpcError> {
+) -> Result<Json<Value>, Error> {
     let me = signed_in(&host, &headers, &format!("{INTERNAL}.listConnectedApps")).await?;
     let group = param(&p, "group")?;
     group_of(&host, group)?;
     let connected = host.store.mcp_clients_of(group, &me, now_millis());
     let apps: Vec<Value> = connected
-        .map_err(XrpcError::internal)?
+        .map_err(internal)?
         .iter()
         .map(|c| {
             json!({
@@ -1023,13 +1029,13 @@ pub async fn revoke_connected_app(
     State(host): State<Arc<Host>>,
     headers: HeaderMap,
     Json(body): Json<Value>,
-) -> Result<Json<Value>, XrpcError> {
+) -> Result<Json<Value>, Error> {
     let me = signed_in(&host, &headers, &format!("{INTERNAL}.revokeConnectedApp")).await?;
     let group = body["group"].as_str().expect("its lexicon requires it");
     let client = body["clientId"].as_str();
     let client = client.expect("its lexicon requires it");
     group_of(&host, group)?;
     let ended = host.store.disconnect_mcp_client(group, &me, client);
-    ended.map_err(XrpcError::internal)?;
+    ended.map_err(internal)?;
     Ok(Json(json!({})))
 }

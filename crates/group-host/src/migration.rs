@@ -37,7 +37,7 @@ use crate::rbac::INTERNAL;
 use crate::repo::{Asked, Write};
 use crate::store::{Account, Space, Store};
 use crate::time::now_millis;
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
 use anyhow::Result;
 use atproto::service_auth::{self, Claims};
 use atproto::space::{
@@ -45,6 +45,7 @@ use atproto::space::{
     write_star,
 };
 use atproto::{Cid, Curve, Keypair, car, did, drisl, jose, mst::Tree};
+use atproto_server::Error;
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -54,26 +55,26 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-type Answer = Result<Json<Value>, XrpcError>;
+type Answer = Result<Json<Value>, Error>;
 
 /// How long the destination may pull the group with its export token.
 const EXPORT_FOR: i64 = 60 * 60_000;
 /// The method the group's service token is for.
 pub const RECEIVE: &str = "org.atgrp.internal.migrateReceive";
 
-fn refused(error: &'static str, message: impl Into<String>) -> XrpcError {
-    XrpcError::new(StatusCode::BAD_REQUEST, error, message)
+fn refused(error: &'static str, message: impl Into<String>) -> Error {
+    Error::new(StatusCode::BAD_REQUEST, error, message)
 }
 
 /// A JSON answer of the group's host, read up to `ANSWER_AT_MOST`.
-async fn json_at_most(res: reqwest::Response) -> Result<Value, XrpcError> {
+async fn json_at_most(res: reqwest::Response) -> Result<Value, Error> {
     let read = capped(res, ANSWER_AT_MOST).await;
     let bytes = read.ok_or(source(too_much(ANSWER_AT_MOST)))?;
     serde_json::from_slice(&bytes).map_err(source)
 }
 
-fn source(why: impl std::fmt::Display) -> XrpcError {
-    XrpcError::new(
+fn source(why: impl std::fmt::Display) -> Error {
+    Error::new(
         StatusCode::BAD_GATEWAY,
         "SourceUnreadable",
         format!("the group's host: {why}"),
@@ -134,12 +135,12 @@ impl Host {
         headers: &HeaderMap,
         lxm: &str,
         group: Option<&str>,
-    ) -> Result<(String, String), XrpcError> {
+    ) -> Result<(String, String), Error> {
         let me = signed_in(self, headers, &format!("{INTERNAL}.{lxm}")).await?;
         let group = group.expect("its lexicon requires it");
         crate::group_api::group_of(self, group)?;
         if !self.may_do(group, &me, "group.configure")? {
-            return Err(XrpcError::new(
+            return Err(Error::new(
                 StatusCode::FORBIDDEN,
                 "Forbidden",
                 "missing group.configure",
@@ -162,11 +163,7 @@ pub async fn migrate_prepare(
         .as_str()
         .filter(|d| atproto::syntax::is_did(d));
     let dest = dest.expect("its lexicon requires it");
-    let last = host
-        .plc
-        .last_op(&group)
-        .await
-        .map_err(XrpcError::internal)?;
+    let last = host.plc.last_op(&group).await.map_err(internal)?;
     let ours = host.secrets.rotation.public().did_key();
     let holds = matches!(&last, atproto::plc::Signed::Update { op, .. } if op.rotation_keys.contains(&ours));
     if !holds {
@@ -178,24 +175,18 @@ pub async fn migrate_prepare(
     let account = host
         .store
         .account(&group)
-        .map_err(XrpcError::internal)?
+        .map_err(internal)?
         .expect("a group here");
     let now = now_millis();
     let token = jose::random(32);
     host.store
         .allow_export(&group, &jose::sha256(&token), now + EXPORT_FOR)
-        .map_err(XrpcError::internal)?;
-    let claims = Claims {
-        iss: group.clone(),
-        aud: dest.into(),
-        exp: ((now + EXPORT_FOR) / 1000) as u64,
-        iat: Some((now / 1000) as u64),
-        lxm: Some(RECEIVE.into()),
-        jti: Some(jose::random(12)),
-    };
+        .map_err(internal)?;
+    let (secs, ttl) = ((now / 1000) as u64, (EXPORT_FOR / 1000) as u64);
+    let claims = Claims::new(&group, dest, Some(RECEIVE), secs, ttl);
     let jwt = service_auth::sign(&account.signing, &claims);
-    let spaces = host.store.spaces_of(&group).map_err(XrpcError::internal)?;
-    let address = host.store.address(&group).map_err(XrpcError::internal)?;
+    let spaces = host.store.spaces_of(&group).map_err(internal)?;
+    let address = host.store.address(&group).map_err(internal)?;
     let snapshot = json!({"handle": account.handle, "address": address, "spaces": spaces});
     Ok(Json(
         json!({"serviceJwt": jwt, "exportToken": token, "snapshot": snapshot}),
@@ -207,14 +198,14 @@ pub async fn migrate_prepare(
 pub async fn migrate_export(
     State(host): State<Arc<Host>>,
     Query(p): Query<Params>,
-) -> Result<Response, XrpcError> {
+) -> Result<Response, Error> {
     let group = param(&p, "group")?;
     let token = param(&p, "token")?;
     let allowed = host
         .store
         .may_export(group, &jose::sha256(token), now_millis());
-    if !allowed.map_err(XrpcError::internal)? {
-        return Err(XrpcError::new(
+    if !allowed.map_err(internal)? {
+        return Err(Error::new(
             StatusCode::UNAUTHORIZED,
             "InvalidToken",
             "not a token to export this group with",
@@ -222,7 +213,7 @@ pub async fn migrate_export(
     }
     match param(&p, "part")? {
         "blobs" => {
-            let held = host.store.held_blobs(group).map_err(XrpcError::internal)?;
+            let held = host.store.held_blobs(group).map_err(internal)?;
             let blobs: Vec<Value> = held
                 .iter()
                 .map(|(cid, mime)| json!({"cid": cid, "mimeType": mime}))
@@ -231,14 +222,14 @@ pub async fn migrate_export(
         }
         "blob" => {
             let cid = Cid::parse(param(&p, "cid")?).map_err(|e| invalid(format!("cid: {e}")))?;
-            let read = host.read_blob(group, &cid).map_err(XrpcError::internal)?;
+            let read = host.read_blob(group, &cid).map_err(internal)?;
             let (blob, bytes) =
                 read.ok_or_else(|| refused("BlobNotFound", "no such file of the group's"))?;
             Ok(([(header::CONTENT_TYPE, blob.mime_type)], bytes).into_response())
         }
         part => {
             let space = param(&p, "space")?;
-            let hosted = host.store.space(space).map_err(XrpcError::internal)?;
+            let hosted = host.store.space(space).map_err(internal)?;
             let hosted = hosted.filter(|s| s.authority == group);
             let hosted = hosted.ok_or_else(|| invalid("not one of the group's spaces"))?;
             if part == "meta" {
@@ -250,14 +241,8 @@ pub async fn migrate_export(
                     "part is meta, repo, blobs or blob, not {part}"
                 )));
             }
-            let head = host
-                .store
-                .space_head(group, space)
-                .map_err(XrpcError::internal)?;
-            let records = host
-                .store
-                .space_records(group, space)
-                .map_err(XrpcError::internal)?;
+            let head = host.store.space_head(group, space).map_err(internal)?;
+            let records = host.store.space_records(group, space).map_err(internal)?;
             // A space of the group's always holds its published policy.
             let head = head.unwrap_or(crate::store::SpaceHead {
                 rev: String::new(),
@@ -291,7 +276,7 @@ fn star_answer(archive: Vec<u8>) -> Response {
 /// (`atproto-space-meta`): its policy; each account's grant beside it, as
 /// a memberspace's member; and its writers but its authority, each at the
 /// space's revision it was last heard of at.
-fn space_meta(host: &Host, uri: &str, hosted: &Space) -> Result<Vec<u8>, XrpcError> {
+fn space_meta(host: &Host, uri: &str, hosted: &Space) -> Result<Vec<u8>, Error> {
     use atproto::Value as D;
     let map = |pairs: Vec<(&str, D)>| -> Vec<u8> {
         let map = pairs.into_iter().map(|(k, v)| (k.to_string(), v));
@@ -305,7 +290,7 @@ fn space_meta(host: &Host, uri: &str, hosted: &Space) -> Result<Vec<u8>, XrpcErr
     let policy = D::from_json(&hosted.policy).expect("a policy the host kept");
     let mut pairs = vec![("policy".to_string(), drisl::encode(&policy))];
     let mut state = BTreeMap::new();
-    for (did, read, write) in host.store.grants(uri).map_err(XrpcError::internal)? {
+    for (did, read, write) in host.store.grants(uri).map_err(internal)? {
         let member = map(vec![
             ("$type", D::String(MEMBER.into())),
             ("read", D::Bool(read)),
@@ -315,7 +300,7 @@ fn space_meta(host: &Host, uri: &str, hosted: &Space) -> Result<Vec<u8>, XrpcErr
     }
     let writers = host.store.writers(uri, None, u32::MAX);
     let mut written = BTreeMap::new();
-    for w in writers.map_err(XrpcError::internal)? {
+    for w in writers.map_err(internal)? {
         let writer = map(vec![
             ("repoRev", D::String(w.repo_rev)),
             ("data", D::Bytes(w.data)),
@@ -407,7 +392,7 @@ impl Host {
         group: &str,
         token: &str,
         extra: &[(&str, &str)],
-    ) -> Result<reqwest::Response, XrpcError> {
+    ) -> Result<reqwest::Response, Error> {
         let url = format!("{pds}/xrpc/org.atgrp.internal.migrateExport");
         let mut query = vec![("group", group), ("token", token)];
         query.extend_from_slice(extra);
@@ -420,7 +405,7 @@ impl Host {
         &self,
         url: &str,
         query: &[(&str, &str)],
-    ) -> Result<reqwest::Response, XrpcError> {
+    ) -> Result<reqwest::Response, Error> {
         let asked = self.guarded.get(url).map_err(source)?;
         let res = asked.query(query).send().await.map_err(source)?;
         if !res.status().is_success() {
@@ -438,7 +423,7 @@ pub(crate) async fn take_in(
     did: &str,
     handle: &str,
     address: &str,
-) -> Result<Account, XrpcError> {
+) -> Result<Account, Error> {
     let account = Account {
         did: did.into(),
         handle: address.into(),
@@ -449,7 +434,7 @@ pub(crate) async fn take_in(
     let made = host
         .store
         .create_account(&account, &empty, now_millis() / 1000, &[]);
-    if !made.map_err(XrpcError::internal)? {
+    if !made.map_err(internal)? {
         return Err(refused(
             "HandleNotAvailable",
             format!("{address} is taken here"),
@@ -520,12 +505,7 @@ pub async fn migrate_receive(
     let jwt = body["serviceJwt"]
         .as_str()
         .expect("its lexicon requires it");
-    if host
-        .store
-        .account(group)
-        .map_err(XrpcError::internal)?
-        .is_some()
-    {
+    if host.store.account(group).map_err(internal)?.is_some() {
         return Err(refused("AlreadyHere", "the group is on this host already"));
     }
     // The group itself says it is moving here, by its current key.
@@ -592,10 +572,10 @@ async fn receive(
     token: &str,
     snapshot: &Value,
     writes: Vec<Write>,
-) -> Result<(usize, usize, usize), XrpcError> {
+) -> Result<(usize, usize, usize), Error> {
     host.store
         .deactivate(group, now_millis(), me, &[], &[])
-        .map_err(XrpcError::internal)?;
+        .map_err(internal)?;
     let off = Asked {
         off: true,
         ..Asked::default()
@@ -656,7 +636,7 @@ async fn receive(
 
     // Only one who may configure the group, by its own records, takes it.
     if !host.may_do(group, me, "group.configure")? {
-        return Err(XrpcError::new(
+        return Err(Error::new(
             StatusCode::FORBIDDEN,
             "Forbidden",
             "only one who configures the group may move it",
@@ -692,11 +672,7 @@ pub async fn migrate_complete(
         return Err(invalid("recommendedCreds names no rotation key"));
     }
     let turn = host.plc.turn().await;
-    let last = host
-        .plc
-        .last_op(&group)
-        .await
-        .map_err(XrpcError::internal)?;
+    let last = host.plc.last_op(&group).await.map_err(internal)?;
     let ours = host.secrets.rotation.public().did_key();
     let atproto::plc::Signed::Update { op, .. } = &last else {
         return Err(refused("NotController", "the group's DID is ended"));
@@ -742,11 +718,11 @@ pub async fn migrate_complete(
         .map_err(crate::plc::not_published)?;
     drop(turn);
     let off = host.store.deactivate(&group, now_millis(), &me, &[], &[]);
-    off.map_err(XrpcError::internal)?;
+    off.map_err(internal)?;
     // Handed over, there is nothing more to pull.
-    host.store.end_export(&group).map_err(XrpcError::internal)?;
+    host.store.end_export(&group).map_err(internal)?;
     host.record(&group, &me, None, &format!("moved the group to {endpoint}"))
-        .map_err(XrpcError::internal)?;
+        .map_err(internal)?;
     Ok(Json(json!({ "movedTo": endpoint })))
 }
 
@@ -764,7 +740,7 @@ pub async fn migrate_activate(
     let account = host
         .store
         .account(&group)
-        .map_err(XrpcError::internal)?
+        .map_err(internal)?
         .expect("a group here");
     let here = did::pds(&doc).as_deref() == Some(host.config.public_url.as_str());
     let signs = did::signing_key(&doc).is_ok_and(|k| k == account.signing.public());
@@ -775,11 +751,11 @@ pub async fn migrate_activate(
         ));
     }
     let on = host.activate_arrived(&group, &account.handle);
-    on.map_err(XrpcError::internal)?;
+    on.map_err(internal)?;
     // Its repos in spaces were written while it was off, which no space
     // hears of: each is told now, as an account brought here is.
     host.tell_spaces(&group).await?;
     host.open_spaces(&group).await?;
-    let spaces = host.store.spaces_of(&group).map_err(XrpcError::internal)?;
+    let spaces = host.store.spaces_of(&group).map_err(internal)?;
     Ok(Json(json!({ "spaces": spaces.len() })))
 }

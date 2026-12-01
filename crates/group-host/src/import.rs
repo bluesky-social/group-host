@@ -34,12 +34,13 @@ use crate::rbac::INTERNAL;
 use crate::repo::{Asked, Write};
 use crate::store::Store;
 use crate::time::now_millis;
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
 use anyhow::Result;
 use atproto::plc::Signed;
 use atproto::service_auth;
 use atproto::{Cid, PublicKey, did};
 use atproto_client::service_auth::{Error as Unverified, verify_with};
+use atproto_server::Error;
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -49,7 +50,7 @@ use serde_json::{Value, json};
 use std::fmt::Display;
 use std::sync::Arc;
 
-type Answer = Result<Json<Value>, XrpcError>;
+type Answer = Result<Json<Value>, Error>;
 
 /// The method an account's token for moving here is for.
 const CREATE_ACCOUNT: &str = "com.atproto.server.createAccount";
@@ -59,20 +60,20 @@ const CREATE_ACCOUNT: &str = "com.atproto.server.createAccount";
 const NAME_MAX: usize = 64;
 const DESCRIPTION_MAX: usize = 2000;
 
-fn refused(error: &'static str, message: impl Into<String>) -> XrpcError {
-    XrpcError::new(StatusCode::BAD_REQUEST, error, message)
+fn refused(error: &'static str, message: impl Into<String>) -> Error {
+    Error::new(StatusCode::BAD_REQUEST, error, message)
 }
 
 /// The account's server, unreachable or refusing.
-fn upstream(why: impl Display) -> XrpcError {
-    XrpcError::new(
+fn upstream(why: impl Display) -> Error {
+    Error::new(
         StatusCode::BAD_GATEWAY,
         "UpstreamFailure",
         format!("the account's server: {why}"),
     )
 }
 
-fn not_plc() -> XrpcError {
+fn not_plc() -> Error {
     refused(
         "NotPlc",
         "only a did:plc account can move here: a did:web one is repointed on its own domain",
@@ -160,14 +161,14 @@ struct Plan {
     handle: String,
     keeps: bool,
     /// Why it cannot have that address, or that handle.
-    refused: Option<XrpcError>,
+    refused: Option<Error>,
 }
 
 impl Host {
     /// What moving `did` here would make of it: its handle kept if it is
     /// a domain of its own that still names it, otherwise its address,
     /// which takes its handle's first label, or `asked`'s.
-    async fn plan_import(&self, did: &str, asked: Option<&str>) -> Result<Plan, XrpcError> {
+    async fn plan_import(&self, did: &str, asked: Option<&str>) -> Result<Plan, Error> {
         if !did.starts_with("did:plc:") {
             return Err(not_plc());
         }
@@ -214,9 +215,9 @@ impl Host {
 
     /// Whether `name`, a handle or an address, is another account's than
     /// `did`'s here: an earlier move of `did` holds nothing that counts.
-    fn held(&self, name: &str, did: &str) -> Result<bool, XrpcError> {
-        let by_handle = self.store.account(name).map_err(XrpcError::internal)?;
-        let by_address = self.store.addressed(name).map_err(XrpcError::internal)?;
+    fn held(&self, name: &str, did: &str) -> Result<bool, Error> {
+        let by_handle = self.store.account(name).map_err(internal)?;
+        let by_address = self.store.addressed(name).map_err(internal)?;
         let theirs = by_handle.map(|a| a.did).or(by_address);
         Ok(theirs.is_some_and(|d| d != did))
     }
@@ -247,7 +248,7 @@ impl Host {
         &self,
         url: &str,
         query: &[(&str, &str)],
-    ) -> Result<reqwest::Response, XrpcError> {
+    ) -> Result<reqwest::Response, Error> {
         let asked = self.guarded.get(url).map_err(upstream)?;
         let res = asked.query(query).send().await.map_err(upstream)?;
         if !res.status().is_success() {
@@ -259,7 +260,7 @@ impl Host {
     /// Every file `did` holds at `pds`, copied four at a time: how many
     /// came. One that does not, or is not what it says, is left out, as a
     /// file deleted there is.
-    async fn copy_blobs(&self, did: &str, pds: &str) -> Result<usize, XrpcError> {
+    async fn copy_blobs(&self, did: &str, pds: &str) -> Result<usize, Error> {
         let list = format!("{pds}/xrpc/com.atproto.sync.listBlobs");
         let mut cids: Vec<String> = Vec::new();
         let mut cursor: Option<String> = None;
@@ -314,7 +315,7 @@ impl Host {
     /// its key, into its account here, switched off: how many records and
     /// files, and its profile. A record this host would not keep (one not
     /// of its collection's type) is left out.
-    async fn copy(&self, did: &str, plan: &Plan) -> Result<(usize, usize, Value), XrpcError> {
+    async fn copy(&self, did: &str, plan: &Plan) -> Result<(usize, usize, Value), Error> {
         // Its files first: its records hold them.
         let blobs = self.copy_blobs(did, &plan.pds).await?;
         let url = format!("{}/xrpc/com.atproto.sync.getRepo", plan.pds);
@@ -353,7 +354,7 @@ impl Host {
 
 /// The account a token is the word of, for moving it here: its own
 /// token, signed with its key, for this host and `createAccount`.
-async fn proof(host: &Host, jwt: &str) -> Result<String, XrpcError> {
+async fn proof(host: &Host, jwt: &str) -> Result<String, Error> {
     let bad = |why: &str| refused("InvalidToken", format!("not the account's token: {why}"));
     let (_, claims) = service_auth::parts(jwt).map_err(|e| bad(&e.0))?;
     let did = claims.account().to_string();
@@ -392,12 +393,9 @@ pub async fn check_import(
         "pds": plan.pds,
     });
     // What its operation should name, again, for whoever is moving it.
-    let pending = host
-        .store
-        .pending_import(did)
-        .map_err(XrpcError::internal)?;
+    let pending = host.store.pending_import(did).map_err(internal)?;
     if pending.is_some_and(|p| p.founder == me) {
-        let account = host.store.account(did).map_err(XrpcError::internal)?;
+        let account = host.store.account(did).map_err(internal)?;
         out["recommendedCreds"] = creds(&host, &account.expect("a move's account"));
     }
     if let Some(from) = &plan.from {
@@ -432,7 +430,7 @@ impl Host {
         me: &str,
         jwt: &str,
         address: Option<&str>,
-    ) -> Result<Value, XrpcError> {
+    ) -> Result<Value, Error> {
         self.founding(me)?;
         let did = proof(self, jwt).await?;
         if did == me {
@@ -442,8 +440,8 @@ impl Host {
             ));
         }
         let started = self.store.pending_import(&did);
-        let here = self.store.account(&did).map_err(XrpcError::internal)?;
-        match started.map_err(XrpcError::internal)? {
+        let here = self.store.account(&did).map_err(internal)?;
+        match started.map_err(internal)? {
             Some(p) if p.founder != me => {
                 return Err(refused(
                     "AlreadyHere",
@@ -462,7 +460,7 @@ impl Host {
         }
         let account = take_in(self, &did, &plan.handle, &plan.address).await?;
         let off = self.store.deactivate(&did, now_millis(), me, &[], &[]);
-        off.map_err(XrpcError::internal)?;
+        off.map_err(internal)?;
         let (records, blobs, profile) = match self.copy(&did, &plan).await {
             Ok(copied) => copied,
             Err(e) => {
@@ -483,7 +481,7 @@ impl Host {
             description,
         };
         let kept = self.store.start_import(&did, &pending, now_millis());
-        kept.map_err(XrpcError::internal)?;
+        kept.map_err(internal)?;
         tracing::info!(did, records, blobs, "an account copied here, switched off");
         Ok(json!({
             "did": did,
@@ -543,15 +541,12 @@ impl Host {
         me: &str,
         did: &str,
         operation: &Value,
-    ) -> Result<Value, XrpcError> {
-        let pending = self
-            .store
-            .pending_import(did)
-            .map_err(XrpcError::internal)?;
+    ) -> Result<Value, Error> {
+        let pending = self.store.pending_import(did).map_err(internal)?;
         let Some(pending) = pending.filter(|p| p.founder == me) else {
             return Err(refused("NotFound", "no move of that account here of yours"));
         };
-        let account = self.store.account(did).map_err(XrpcError::internal)?;
+        let account = self.store.account(did).map_err(internal)?;
         let account = account.expect("a move's account");
         let signed = Signed::from_json(operation).ok();
         let Some(signed) = signed.filter(|s| gives_here(self, &account, s)) else {
@@ -574,7 +569,7 @@ impl Host {
             )
         })?;
         let on = self.activate_arrived(did, &account.handle);
-        on.map_err(XrpcError::internal)?;
+        on.map_err(internal)?;
         self.tell_spaces(did).await?;
         let group = NewGroup {
             handle: account.handle.clone(),
@@ -585,10 +580,10 @@ impl Host {
         };
         let made = self.make_group(did, &group).await?;
         self.open_spaces(did).await?;
-        self.store.end_import(did).map_err(XrpcError::internal)?;
+        self.store.end_import(did).map_err(internal)?;
         let logged = self.record(did, me, None, "moved the account here as a group");
-        logged.map_err(XrpcError::internal)?;
-        let address = self.store.address(did).map_err(XrpcError::internal)?;
+        logged.map_err(internal)?;
+        let address = self.store.address(did).map_err(internal)?;
         Ok(json!({
             "did": did,
             "handle": account.handle,

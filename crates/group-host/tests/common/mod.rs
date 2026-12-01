@@ -355,7 +355,7 @@ async fn start_on(
         ("PUBLIC_URL", "https://host.test"),
         // No lexicon of another app's resolves but where a test serves
         // one: the internet is never asked.
-        ("DNS_OVER_HTTPS", "http://127.0.0.1:1/dns-query"),
+        ("DNS_SERVERS", "127.0.0.1:1"),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_string(), v.to_string()))

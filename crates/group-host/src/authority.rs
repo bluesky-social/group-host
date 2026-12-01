@@ -25,15 +25,16 @@ use crate::space::NOTIFY_REPO_UPDATE;
 use crate::space_api::NOTIFY_REVOKED;
 use crate::store::{Notice, Registration, Space, Store, SyncerNotice, SyncerUpdate};
 use crate::time::now_millis;
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
 use anyhow::{Context, Result};
-use atproto::service_auth::{self, Claims};
+use atproto::service_auth::{self, Claims, LIFETIME};
 use atproto::space::SpaceRef;
 use atproto::space_auth::{self, space_host_aud};
 use atproto::{Value, jose, syntax};
 use atproto_client::guard::Guarded;
 use atproto_client::identity;
 use atproto_client::sender::SendError;
+use atproto_server::Error;
 use axum::http::StatusCode;
 use futures::future::{OptionFuture, join_all};
 use futures::{StreamExt, stream};
@@ -315,19 +316,6 @@ impl Syncers {
 }
 
 impl Host {
-    /// Service auth from `iss` to `aud` for `lxm`, for a minute.
-    pub(crate) fn claims(&self, iss: &str, aud: &str, lxm: &str) -> Claims {
-        let now = now() as u64;
-        Claims {
-            iss: iss.into(),
-            aud: aud.into(),
-            exp: now + 60,
-            iat: Some(now),
-            lxm: Some(lxm.into()),
-            jti: Some(self.clock.next()),
-        }
-    }
-
     /// Makes a space of `authority`'s, a group here, of `kind` at `skey`,
     /// under `policy`. Its URI.
     pub fn create_space(
@@ -336,19 +324,19 @@ impl Host {
         kind: &str,
         skey: &str,
         policy: &Json,
-    ) -> Result<String, XrpcError> {
+    ) -> Result<String, Error> {
         let uri = crate::group::space_uri(authority, kind, skey);
         SpaceRef::parse(&uri).map_err(|e| invalid(e.to_string()))?;
-        let account = self.store.account(authority).map_err(XrpcError::internal)?;
+        let account = self.store.account(authority).map_err(internal)?;
         if !account.is_some_and(|a| a.did == authority) {
             return Err(invalid(format!("{authority} is no group here")));
         }
         let made = self
             .store
             .create_space(&uri, authority, policy, now())
-            .map_err(XrpcError::internal)?;
+            .map_err(internal)?;
         if !made {
-            return Err(XrpcError::new(
+            return Err(Error::new(
                 StatusCode::BAD_REQUEST,
                 "SpaceAlreadyExists",
                 format!("{uri} exists"),
@@ -367,28 +355,26 @@ impl Host {
     }
 
     /// The space at `uri`, if its authority is a group here.
-    pub fn hosted_space(&self, uri: &str) -> Result<Space, XrpcError> {
-        let space = self.store.space(uri).map_err(XrpcError::internal)?;
-        space.ok_or_else(|| {
-            XrpcError::new(StatusCode::BAD_REQUEST, "SpaceNotFound", "space not found")
-        })
+    pub fn hosted_space(&self, uri: &str) -> Result<Space, Error> {
+        let space = self.store.space(uri).map_err(internal)?;
+        space.ok_or_else(|| Error::new(StatusCode::BAD_REQUEST, "SpaceNotFound", "space not found"))
     }
 
     /// Lets `did` read `space`, write it, or both: what it was let do
     /// before is replaced.
-    pub fn grant(&self, space: &str, did: &str, read: bool, write: bool) -> Result<(), XrpcError> {
+    pub fn grant(&self, space: &str, did: &str, read: bool, write: bool) -> Result<(), Error> {
         self.hosted_space(space)?;
         if !syntax::is_did(did) {
             return Err(invalid(format!("{did} is no DID")));
         }
         let granted = self.store.grant(space, did, read, write);
-        granted.map_err(XrpcError::internal)
+        granted.map_err(internal)
     }
 
     /// Takes back whatever `did` was let do in `space`.
-    pub fn ungrant(&self, space: &str, did: &str) -> Result<(), XrpcError> {
+    pub fn ungrant(&self, space: &str, did: &str) -> Result<(), Error> {
         self.hosted_space(space)?;
-        self.store.ungrant(space, did).map_err(XrpcError::internal)
+        self.store.ungrant(space, did).map_err(internal)
     }
 
     /// Whether `user` may do `access` in `space` (at `uri`): with no user,
@@ -506,7 +492,7 @@ impl Host {
         &self,
         space: &str,
         to: &Registration,
-    ) -> Result<(), XrpcError> {
+    ) -> Result<(), Error> {
         let challenge = jose::random(16);
         let url = format!(
             "{}/xrpc/{CONFIRM_REGISTRATION}",
@@ -526,7 +512,7 @@ impl Host {
             return Ok(());
         }
         tracing::warn!(space, endpoint = to.endpoint, "registration not confirmed");
-        Err(XrpcError::new(
+        Err(Error::new(
             StatusCode::BAD_REQUEST,
             "RegistrationNotConfirmed",
             "the notify endpoint did not confirm the registration",
@@ -661,7 +647,13 @@ impl Host {
         jtis: &[String],
     ) -> Result<()> {
         let doc = self.identity.document_now(writer).await?;
-        let claims = self.claims(authority, writer, NOTIFY_REVOKED);
+        let claims = Claims::new(
+            authority,
+            writer,
+            Some(NOTIFY_REVOKED),
+            now() as u64,
+            LIFETIME,
+        );
         let pds = identity::pds(writer, &doc, self.guarded.guard())?;
         let asked = self.guarded.post(&format!("{pds}/xrpc/{NOTIFY_REVOKED}"))?;
         let res = asked
@@ -718,7 +710,13 @@ impl Host {
         let aud = space_host_aud(&space.authority);
         let token = service_auth::sign(
             &account.signing,
-            &self.claims(&account.did, &aud, NOTIFY_REPO_UPDATE),
+            &Claims::new(
+                &account.did,
+                &aud,
+                Some(NOTIFY_REPO_UPDATE),
+                now() as u64,
+                LIFETIME,
+            ),
         );
         let body = json!({
             "space": notice.space,

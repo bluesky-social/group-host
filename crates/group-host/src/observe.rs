@@ -135,10 +135,15 @@ pub async fn observe(State(host): State<Arc<Host>>, req: Request, next: Next) ->
     let id = HeaderValue::try_from(trace.as_str()).expect("hex is a header's value");
     res.headers_mut().insert("x-trace-id", id);
     let duration_ms = u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
-    // Why it was refused or failed, as its answer said.
-    let failure = res.extensions().get::<crate::xrpc::XrpcError>();
-    let error = failure.map(|f| f.error);
-    let error_message = failure.map(|f| f.message.as_str());
+    // Why it was refused or failed: its cause, or, where it gave none,
+    // what its answer said (`Method Not Implemented`).
+    let failure = res.extensions().get::<atproto_server::Error>();
+    let error = failure.map(|f| f.error.as_ref());
+    let answered = failure.map(atproto_server::Error::body);
+    let error_message = match (failure, &answered) {
+        (Some(f), _) if !f.message.is_empty() => Some(f.message.as_str()),
+        (_, said) => said.as_ref().and_then(|s| s["message"].as_str()),
+    };
     span.in_scope(|| {
         if route == HEALTH {
             tracing::debug!(

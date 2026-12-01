@@ -4,7 +4,8 @@
 //! small (`atproto::mst`).
 
 use anyhow::{Context, Result};
-use atproto::{Cid, Curve, Keypair};
+use atproto::stream::{Body, Frame, RepoEvent};
+use atproto::{Cid, Curve, Keypair, Value, drisl};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::BTreeMap;
@@ -815,8 +816,27 @@ pub struct Record {
 /// database gives it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Event {
-    pub kind: &'static str,
+    pub kind: String,
     pub body: Vec<u8>,
+}
+
+impl Event {
+    /// `event` as kept, its `seq` left for the database to give.
+    pub fn of(event: RepoEvent) -> Event {
+        let (kind, mut body) = message(event.to_frame());
+        body.remove("seq");
+        let body = drisl::encode(&Value::Map(body));
+        Event { kind, body }
+    }
+}
+
+/// A frame's kind and body: a repo event's is always a message, and an
+/// error frame, which none is, its name and nothing.
+fn message(frame: Frame) -> (String, Body) {
+    match frame {
+        Frame::Message { t, body } => (t, body),
+        Frame::Error { error, .. } => (error, Body::new()),
+    }
 }
 
 /// An event as kept: its `seq`, kind and body.
@@ -2503,5 +2523,24 @@ impl Store {
     pub fn last_seq(&self) -> Result<i64> {
         let conn = self.conn();
         Ok(conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM event", [], |r| r.get(0))?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_is_a_kind_and_a_body() {
+        let t = "#identity".to_string();
+        let body = Body::from([("did".to_string(), Value::String("did:plc:x".into()))]);
+        let sent = Frame::Message { t, body };
+        assert_eq!(message(sent.clone()).0, "#identity");
+        assert_eq!(message(sent).1.len(), 1);
+        let refused = Frame::Error {
+            error: "FutureCursor".into(),
+            message: None,
+        };
+        assert_eq!(message(refused), ("FutureCursor".into(), Body::new()));
     }
 }

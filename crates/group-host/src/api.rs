@@ -3,8 +3,9 @@
 
 use crate::Host;
 use crate::store::Record;
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
 use atproto::drisl;
+use atproto_server::Error;
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -25,16 +26,16 @@ pub(crate) fn too_much(max: usize) -> String {
 use std::sync::Arc;
 
 pub(crate) type Params = HashMap<String, String>;
-type Answer = Result<Json<Value>, XrpcError>;
+type Answer = Result<Json<Value>, Error>;
 
-pub(crate) fn invalid(message: impl Into<String>) -> XrpcError {
-    XrpcError::new(StatusCode::BAD_REQUEST, "InvalidRequest", message)
+pub(crate) fn invalid(message: impl Into<String>) -> Error {
+    Error::new(StatusCode::BAD_REQUEST, "InvalidRequest", message)
 }
 
 /// A cursor this host never gave, as a list whose lexicon names
 /// `InvalidCursor` refuses it.
-pub(crate) fn invalid_cursor() -> XrpcError {
-    XrpcError::new(
+pub(crate) fn invalid_cursor() -> Error {
+    Error::new(
         StatusCode::BAD_REQUEST,
         "InvalidCursor",
         "a cursor this host gave",
@@ -52,7 +53,7 @@ pub(crate) fn paged(mut body: Value, cursor: Option<String>) -> Value {
 }
 
 /// The parameter `name`, which the method needs.
-pub(crate) fn param<'a>(params: &'a Params, name: &str) -> Result<&'a str, XrpcError> {
+pub(crate) fn param<'a>(params: &'a Params, name: &str) -> Result<&'a str, Error> {
     params
         .get(name)
         .map(String::as_str)
@@ -60,12 +61,12 @@ pub(crate) fn param<'a>(params: &'a Params, name: &str) -> Result<&'a str, XrpcE
 }
 
 /// The page size `limit` asks for: 1 to 100, 50 unless it says.
-fn limit(params: &Params) -> Result<u32, XrpcError> {
+fn limit(params: &Params) -> Result<u32, Error> {
     page(params, 50, 100)
 }
 
 /// The page size `limit` asks for: 1 to `max`, `default` unless it says.
-pub(crate) fn page(params: &Params, default: u32, max: u32) -> Result<u32, XrpcError> {
+pub(crate) fn page(params: &Params, default: u32, max: u32) -> Result<u32, Error> {
     match params.get("limit") {
         None => Ok(default),
         Some(l) => l
@@ -76,8 +77,8 @@ pub(crate) fn page(params: &Params, default: u32, max: u32) -> Result<u32, XrpcE
     }
 }
 
-fn repo_not_found(repo: &str) -> XrpcError {
-    XrpcError::new(
+fn repo_not_found(repo: &str) -> Error {
+    Error::new(
         StatusCode::BAD_REQUEST,
         "RepoNotFound",
         format!("no repo {repo} here"),
@@ -86,8 +87,8 @@ fn repo_not_found(repo: &str) -> XrpcError {
 
 /// The DID of the account `repo` names, by DID or handle.
 /// Refused for an account switched off.
-fn did_of(host: &Host, repo: &str) -> Result<String, XrpcError> {
-    let account = host.store.account(repo).map_err(XrpcError::internal)?;
+fn did_of(host: &Host, repo: &str) -> Result<String, Error> {
+    let account = host.store.account(repo).map_err(internal)?;
     let did = account.map(|a| a.did).ok_or_else(|| repo_not_found(repo))?;
     host.active(&did)?;
     Ok(did)
@@ -137,17 +138,10 @@ pub async fn describe_server(State(host): State<Arc<Host>>) -> Json<Value> {
 
 pub async fn describe_repo(State(host): State<Arc<Host>>, Query(p): Query<Params>) -> Answer {
     let repo = param(&p, "repo")?;
-    let account = host.store.account(repo).map_err(XrpcError::internal)?;
+    let account = host.store.account(repo).map_err(internal)?;
     let account = account.ok_or_else(|| repo_not_found(repo))?;
-    let doc = host
-        .plc
-        .document(&account.did)
-        .await
-        .map_err(XrpcError::internal)?;
-    let collections = host
-        .store
-        .collections(&account.did)
-        .map_err(XrpcError::internal)?;
+    let doc = host.plc.document(&account.did).await.map_err(internal)?;
+    let collections = host.store.collections(&account.did).map_err(internal)?;
     Ok(Json(json!({
         "handle": account.handle,
         "did": account.did,
@@ -163,11 +157,11 @@ pub async fn get_record(State(host): State<Arc<Host>>, Query(p): Query<Params>) 
     let found = host
         .store
         .record(&did, collection, rkey)
-        .map_err(XrpcError::internal)?;
+        .map_err(internal)?;
     // A `cid` asks for that version, which is only ever the one here.
     let found = found.filter(|r| p.get("cid").is_none_or(|c| *c == r.cid.to_string()));
     let not_found = || {
-        XrpcError::new(
+        Error::new(
             StatusCode::BAD_REQUEST,
             "RecordNotFound",
             format!("no record {collection}/{rkey}"),
@@ -184,7 +178,7 @@ pub async fn list_records(State(host): State<Arc<Host>>, Query(p): Query<Params>
     let records = host
         .store
         .list(&did, collection, cursor, limit, reverse)
-        .map_err(XrpcError::internal)?;
+        .map_err(internal)?;
     // A full page may have more after it.
     let cursor = records
         .last()
@@ -197,9 +191,9 @@ pub async fn list_records(State(host): State<Arc<Host>>, Query(p): Query<Params>
 pub async fn get_repo(
     State(host): State<Arc<Host>>,
     Query(p): Query<Params>,
-) -> Result<Response, XrpcError> {
+) -> Result<Response, Error> {
     let did = &did_of(&host, param(&p, "did")?)?;
-    let car = host.export(did).map_err(XrpcError::internal)?;
+    let car = host.export(did).map_err(internal)?;
     Ok(([(header::CONTENT_TYPE, "application/vnd.ipld.car")], car).into_response())
 }
 
@@ -208,17 +202,17 @@ pub async fn get_repo(
 pub async fn get_sync_record(
     State(host): State<Arc<Host>>,
     Query(p): Query<Params>,
-) -> Result<Response, XrpcError> {
+) -> Result<Response, Error> {
     let did = &did_of(&host, param(&p, "did")?)?;
     let (collection, rkey) = (param(&p, "collection")?, param(&p, "rkey")?);
     let car = host.record_proof(did, collection, rkey);
-    let car = car.map_err(XrpcError::internal)?;
+    let car = car.map_err(internal)?;
     Ok(([(header::CONTENT_TYPE, "application/vnd.ipld.car")], car).into_response())
 }
 
 pub async fn get_latest_commit(State(host): State<Arc<Host>>, Query(p): Query<Params>) -> Answer {
     let did = &did_of(&host, param(&p, "did")?)?;
-    let head = host.store.head(did).map_err(XrpcError::internal)?;
+    let head = host.store.head(did).map_err(internal)?;
     let head = head.expect("an account has a repo");
     Ok(Json(json!({"cid": head.cid.to_string(), "rev": head.rev})))
 }
@@ -226,7 +220,7 @@ pub async fn get_latest_commit(State(host): State<Arc<Host>>, Query(p): Query<Pa
 /// The page size of the sync methods that list a host's repos or a repo's
 /// blobs, as atproto's lexicons have it: 1 to 1000, 500 unless asked; a
 /// relay crawling the host asks for 1000.
-fn sync_limit(params: &Params) -> Result<u32, XrpcError> {
+fn sync_limit(params: &Params) -> Result<u32, Error> {
     page(params, 500, 1000)
 }
 
@@ -235,7 +229,7 @@ pub async fn list_repos(State(host): State<Arc<Host>>, Query(p): Query<Params>) 
     let repos = host
         .store
         .accounts(p.get("cursor").map(String::as_str), limit)
-        .map_err(XrpcError::internal)?;
+        .map_err(internal)?;
     let cursor = repos
         .last()
         .filter(|_| repos.len() == limit as usize)
@@ -263,7 +257,7 @@ pub async fn resolve_handle(
     headers: HeaderMap,
 ) -> Answer {
     let handle = param(&p, "handle")?.to_ascii_lowercase();
-    let account = host.store.account(&handle).map_err(XrpcError::internal)?;
+    let account = host.store.account(&handle).map_err(internal)?;
     let mut did = account.filter(|a| a.handle == handle).map(|a| a.did);
     // Anyone else's, as a PDS resolves them, for someone signed in: the
     // host asks the handle's own server, which no stranger sends it to.
@@ -276,7 +270,7 @@ pub async fn resolve_handle(
         did = host.identity.resolve_handle(&handle).await.ok();
     }
     let not_found = || {
-        XrpcError::new(
+        Error::new(
             StatusCode::BAD_REQUEST,
             "HandleNotFound",
             format!("no account {handle} we can find"),
@@ -291,17 +285,17 @@ pub async fn resolve_handle(
 pub async fn get_blob(
     State(host): State<Arc<Host>>,
     Query(p): Query<Params>,
-) -> Result<Response, XrpcError> {
+) -> Result<Response, Error> {
     let did = did_of(&host, param(&p, "did")?)?;
     let cid = param(&p, "cid")?;
     let cid = atproto::Cid::parse(cid).map_err(|e| invalid(format!("cid: {e}")))?;
     let public = host.store.held_publicly(&did, &cid);
-    let found = match public.map_err(XrpcError::internal)? {
-        true => host.read_blob(&did, &cid).map_err(XrpcError::internal)?,
+    let found = match public.map_err(internal)? {
+        true => host.read_blob(&did, &cid).map_err(internal)?,
         false => None,
     };
     let not_found = || {
-        XrpcError::new(
+        Error::new(
             StatusCode::BAD_REQUEST,
             "BlobNotFound",
             format!("no blob {cid} here"),
@@ -329,7 +323,7 @@ pub async fn list_blobs(State(host): State<Arc<Host>>, Query(p): Query<Params>) 
     let cids = host
         .store
         .list_blobs(&did, since, cursor, limit)
-        .map_err(XrpcError::internal)?;
+        .map_err(internal)?;
     let cursor = cids
         .last()
         .filter(|_| cids.len() == limit as usize)

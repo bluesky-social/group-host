@@ -7,55 +7,31 @@
 //! its DID ended in the directory.
 
 use crate::Host;
-use crate::repo::event;
+use crate::repo::{account_status, identity};
 use crate::store::Deactivation;
-use crate::time::{iso, now_millis};
-use crate::xrpc::XrpcError;
+use crate::time::now_millis;
+use crate::xrpc::internal;
 use anyhow::{Context, Result};
-use atproto::Value;
+use atproto_server::Error;
 use axum::http::StatusCode;
 
 /// The refusal of a repo whose account is switched off.
-pub fn deactivated(did: &str) -> XrpcError {
-    XrpcError::new(
+pub fn deactivated(did: &str) -> Error {
+    Error::new(
         StatusCode::BAD_REQUEST,
         "RepoDeactivated",
         format!("{did} is deactivated"),
     )
 }
 
-/// An `#account` event: whether it is active, and if not, why.
-fn status(did: &str, status: Option<&str>) -> crate::store::Event {
-    let at = Value::String(iso(now_millis()));
-    match status {
-        None => event(
-            "#account",
-            [
-                ("did", Value::String(did.into())),
-                ("active", Value::Bool(true)),
-                ("time", at),
-            ],
-        ),
-        Some(status) => event(
-            "#account",
-            [
-                ("did", Value::String(did.into())),
-                ("active", Value::Bool(false)),
-                ("status", Value::String(status.into())),
-                ("time", at),
-            ],
-        ),
-    }
-}
-
 impl Host {
     /// How `did` was switched off, if it is.
-    pub fn deactivation(&self, did: &str) -> Result<Option<Deactivation>, XrpcError> {
-        self.store.deactivation(did).map_err(XrpcError::internal)
+    pub fn deactivation(&self, did: &str) -> Result<Option<Deactivation>, Error> {
+        self.store.deactivation(did).map_err(internal)
     }
 
     /// Refuses `did` if it is switched off.
-    pub fn active(&self, did: &str) -> Result<(), XrpcError> {
+    pub fn active(&self, did: &str) -> Result<(), Error> {
         match self.deactivation(did)? {
             Some(_) => Err(deactivated(did)),
             None => Ok(()),
@@ -65,7 +41,7 @@ impl Host {
     /// Switches `did` off, by `by`, for `stewards` to switch back on:
     /// `false` if it was off.
     pub fn deactivate_account(&self, did: &str, by: &str, stewards: &[String]) -> Result<bool> {
-        let events = [status(did, Some("deactivated"))];
+        let events = [account_status(did, Some("deactivated"))];
         let done = self
             .store
             .deactivate(did, now_millis(), by, stewards, &events)?;
@@ -75,7 +51,7 @@ impl Host {
 
     /// Switches `did` back on: `false` if it was on.
     pub fn activate_account(&self, did: &str) -> Result<bool> {
-        let done = self.store.activate(did, &[status(did, None)])?;
+        let done = self.store.activate(did, &[account_status(did, None)])?;
         self.announce();
         Ok(done)
     }
@@ -83,7 +59,7 @@ impl Host {
     /// Switches on `did`, arrived from another server as `handle`: the
     /// relays told who it is now, and that it is on.
     pub fn activate_arrived(&self, did: &str, handle: &str) -> Result<bool> {
-        let told = [crate::repo::identity(did, handle), status(did, None)];
+        let told = [identity(did, handle), account_status(did, None)];
         let done = self.store.activate(did, &told)?;
         self.announce();
         Ok(done)
@@ -100,7 +76,7 @@ impl Host {
         let ended = self.tombstone(did).await?;
         let blobs = self
             .store
-            .delete_account(did, &[status(did, Some("deleted"))])?;
+            .delete_account(did, &[account_status(did, Some("deleted"))])?;
         self.remove_blobs(blobs.iter().map(|cid| (did, cid)));
         self.announce();
         Ok(ended)

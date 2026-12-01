@@ -53,5 +53,5 @@ export const actions: Actions = {
     const done: { handle: string } = await res.json();
     redirect(303, `/g/${done.handle}`);
   },
-  cancel: async (event) => act(event, 'org.atgrp.internal.cancelAccountMove', {})
+  cancel: async (event) => act(event, 'org.atgrp.internal.cancelAccountMove')
 };

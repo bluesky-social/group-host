@@ -11,11 +11,12 @@ use crate::group_api::{group_of, signed_in};
 use crate::rbac::INTERNAL;
 use crate::store::Indexed;
 use crate::time::iso;
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
 use atproto::space::SpaceRef;
 use atproto::space_auth::{self, Kind, Make, sign_request};
 use atproto::{Cid, Curve, Keypair, drisl};
 use atproto_client::identity;
+use atproto_server::Error;
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -29,8 +30,8 @@ pub(crate) const SYNC_AT_MOST: std::time::Duration = std::time::Duration::from_s
 /// The most bytes a file is fetched from its writer's PDS for.
 pub const FILE_AT_MOST: usize = 5 * 1024 * 1024;
 
-fn not_found(message: &str) -> XrpcError {
-    XrpcError::new(StatusCode::BAD_REQUEST, "NotFound", message)
+fn not_found(message: &str) -> Error {
+    Error::new(StatusCode::BAD_REQUEST, "NotFound", message)
 }
 
 /// The space a read names, once it is one of the group's and the caller
@@ -40,7 +41,7 @@ async fn readable(
     p: &Params,
     headers: &HeaderMap,
     lxm: &str,
-) -> Result<(String, String), XrpcError> {
+) -> Result<(String, String), Error> {
     let group = param(p, "group")?;
     let space = param(p, "space")?;
     group_of(host, group).map_err(|_| not_found("unknown group"))?;
@@ -49,13 +50,13 @@ async fn readable(
     let me = signed_in(host, headers, &format!("{INTERNAL}.{lxm}")).await?;
     let named = SpaceRef::parse(space).ok().filter(|s| s.authority == group);
     let policy = match named {
-        Some(_) => host.policy(space).map_err(XrpcError::internal)?,
+        Some(_) => host.policy(space).map_err(internal)?,
         None => None,
     };
     let policy = policy.ok_or_else(|| not_found("not one of this group's spaces"))?;
-    let roles = host.roles(group, &me).map_err(XrpcError::internal)?;
+    let roles = host.roles(group, &me).map_err(internal)?;
     if !policy.can_read(&roles) {
-        return Err(XrpcError::new(
+        return Err(Error::new(
             StatusCode::UNAUTHORIZED,
             "NotAuthorized",
             "not readable by you",
@@ -84,16 +85,14 @@ pub async fn list_space_records(
     State(host): State<Arc<Host>>,
     Query(p): Query<Params>,
     headers: HeaderMap,
-) -> Result<Json<Value>, XrpcError> {
+) -> Result<Json<Value>, Error> {
     let (group, space) = readable(&host, &p, &headers, "listSpaceRecords").await?;
     // A space with writes the index has not read yet is read first.
     // Read at most a few seconds: past that, the index as it is.
     let synced = tokio::time::timeout(SYNC_AT_MOST, host.sync_space(&space)).await;
     tracing::debug!(space, ?synced, "read before listing");
     let limit = page(&p, 50, 100)?;
-    let down = host
-        .taken_down(&group, &space)
-        .map_err(XrpcError::internal)?;
+    let down = host.taken_down(&group, &space).map_err(internal)?;
     let uri_of = |r: &Indexed| format!("{space}/{}/{}/{}", r.did, r.collection, r.rkey);
     let hidden = |r: &Indexed| down.hides(&uri_of(r), &r.did, &r.cid.to_string());
     let view = |r: &Indexed| {
@@ -117,7 +116,7 @@ pub async fn list_space_records(
         let one = host
             .store
             .indexed_one(&space, did, &format!("{collection}/{rkey}"))
-            .map_err(XrpcError::internal)?;
+            .map_err(internal)?;
         let records: Vec<Value> = one.iter().filter(|r| !hidden(r)).map(view).collect();
         return Ok(Json(json!({ "records": records })));
     }
@@ -139,7 +138,7 @@ pub async fn list_space_records(
         let batch = host
             .store
             .indexed(&space, collection, before, limit)
-            .map_err(XrpcError::internal)?;
+            .map_err(internal)?;
         let ended = batch.len() < limit as usize;
         for r in &batch {
             before = Some(r.seq);
@@ -172,16 +171,14 @@ pub async fn get_space_blob(
     State(host): State<Arc<Host>>,
     Query(p): Query<Params>,
     headers: HeaderMap,
-) -> Result<Response, XrpcError> {
+) -> Result<Response, Error> {
     let (group, space) = readable(&host, &p, &headers, "getSpaceBlob").await?;
     let repo = param(&p, "repo")?;
     let cid = Cid::parse(param(&p, "cid")?).map_err(|e| invalid(format!("cid: {e}")))?;
     // One the group has taken down is not served, as though not there.
-    let down = host
-        .taken_down(&group, &space)
-        .map_err(XrpcError::internal)?;
+    let down = host.taken_down(&group, &space).map_err(internal)?;
     let gone = host.file_taken_down(&down, &space, repo, &cid);
-    if gone.map_err(XrpcError::internal)? {
+    if gone.map_err(internal)? {
         return Err(not_found("no such file in this space"));
     }
     let fetched = host.space_blob(&group, &space, repo, &cid).await;

@@ -12,20 +12,21 @@ use crate::blobs::PROFILE_IMAGES;
 use crate::group::{join_policy, members_space, meta_space, rkey_did};
 use crate::rbac::{NS, actions_for, roles_of};
 use crate::repo::Write;
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
 use atproto::Cid;
 use atproto::syntax::is_tid;
+use atproto_server::Error;
 use axum::Json;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
-type Answer = Result<Json<Value>, XrpcError>;
+type Answer = Result<Json<Value>, Error>;
 
 /// The most bytes the group's picture may be, as its lexicon has it.
 pub const IMAGE_AT_MOST: i64 = 2_000_000;
 
-pub(crate) fn forbidden() -> XrpcError {
-    XrpcError::new(
+pub(crate) fn forbidden() -> Error {
+    Error::new(
         StatusCode::FORBIDDEN,
         "Forbidden",
         "missing group.configure",
@@ -34,24 +35,24 @@ pub(crate) fn forbidden() -> XrpcError {
 
 impl Host {
     /// Whether `did` holds `group.configure` in `group`, by its records now.
-    pub fn may_configure(&self, group: &str, did: &str) -> Result<bool, XrpcError> {
+    pub fn may_configure(&self, group: &str, did: &str) -> Result<bool, Error> {
         Ok(self.configurers(group)?.iter().any(|c| c == did))
     }
 
     /// Whether `did`'s roles in `group` carry `action`.
-    pub fn may_do(&self, group: &str, did: &str, action: &str) -> Result<bool, XrpcError> {
-        let granted = self.role_grants(group).map_err(XrpcError::internal)?;
-        let roles = self.roles(group, did).map_err(XrpcError::internal)?;
+    pub fn may_do(&self, group: &str, did: &str, action: &str) -> Result<bool, Error> {
+        let granted = self.role_grants(group).map_err(internal)?;
+        let roles = self.roles(group, did).map_err(internal)?;
         Ok(actions_for(&granted, &roles).contains(action))
     }
 
     /// Everyone whose roles in `group` carry `group.configure`.
-    pub fn configurers(&self, group: &str) -> Result<Vec<String>, XrpcError> {
+    pub fn configurers(&self, group: &str) -> Result<Vec<String>, Error> {
         let members = members_space(group);
-        let granted = self.role_grants(group).map_err(XrpcError::internal)?;
+        let granted = self.role_grants(group).map_err(internal)?;
         let memberships = self
             .group_records(group, &members, &format!("{NS}.membership"))
-            .map_err(XrpcError::internal)?;
+            .map_err(internal)?;
         Ok(memberships
             .iter()
             .filter(|(_, m)| actions_for(&granted, &roles_of(m)).contains("group.configure"))
@@ -72,7 +73,7 @@ pub(crate) async fn put_in(
 ) -> Answer {
     let current = host
         .group_record(group, space, collection, rkey)
-        .map_err(XrpcError::internal)?;
+        .map_err(internal)?;
     let (collection, rkey) = (collection.to_string(), rkey.to_string());
     let write = match current {
         Some(_) => Write::Update {
@@ -90,7 +91,7 @@ pub(crate) async fn put_in(
     let kept = host
         .store
         .space_record(group, space, &collection, &rkey)
-        .map_err(XrpcError::internal)?
+        .map_err(internal)?
         .expect("the record just written");
     let uri = format!("{space}/{group}/{collection}/{rkey}");
     Ok(Json(json!({"uri": uri, "cid": kept.cid.to_string()})))
@@ -102,7 +103,7 @@ fn said(text: &Value) -> bool {
 }
 
 /// Refuses a website that is not on the web.
-fn website(about: &Value) -> Result<(), XrpcError> {
+fn website(about: &Value) -> Result<(), Error> {
     let website = about
         .get("website")
         .map(|website| website.as_str().unwrap_or_default());
@@ -118,7 +119,7 @@ impl Host {
     /// of the group's own uploads, of a kind of image a page is given and
     /// no larger than the record takes, with the type and size the host
     /// kept.
-    fn picture(&self, group: &str, about: &Value, key: &str) -> Result<(), XrpcError> {
+    fn picture(&self, group: &str, about: &Value, key: &str) -> Result<(), Error> {
         let Some(asked) = about.get(key) else {
             return Ok(());
         };
@@ -129,7 +130,7 @@ impl Host {
         };
         let link = asked["ref"]["$link"].as_str().unwrap_or_default();
         let cid = Cid::parse(link).map_err(|_| not_one())?;
-        let kept = self.store.blob(group, &cid).map_err(XrpcError::internal)?;
+        let kept = self.store.blob(group, &cid).map_err(internal)?;
         let kept = kept.ok_or_else(not_one)?;
         let image = PROFILE_IMAGES.contains(&kept.mime_type.as_str());
         let as_kept = asked["mimeType"] == kept.mime_type && asked["size"] == kept.size;
@@ -142,7 +143,7 @@ impl Host {
     /// Refuses an about record the group should not keep: one with no
     /// name, a website not on the web, or a picture that is not one of its
     /// own.
-    fn about(&self, group: &str, about: &Value) -> Result<(), XrpcError> {
+    fn about(&self, group: &str, about: &Value) -> Result<(), Error> {
         if !said(&about["displayName"]) {
             return Err(invalid("displayName is required"));
         }
@@ -155,7 +156,7 @@ impl Host {
     /// has it), config (with a join policy the host knows) and labeler,
     /// each kept at `self` and never deleted; a rule with a title, at a
     /// TID, so that a label citing it keeps its URI however it changes.
-    pub(crate) fn face(&self, group: &str, write: &Write) -> Result<(), XrpcError> {
+    pub(crate) fn face(&self, group: &str, write: &Write) -> Result<(), Error> {
         let (collection, rkey) = write.path();
         let value = match write {
             Write::Create { value, .. } | Write::Update { value, .. } => Some(value),
@@ -191,7 +192,7 @@ impl Host {
     /// that does not follow who may read its meta space: it is kept at
     /// `self`, and made only while anyone may read that space. Taking it
     /// away is always the group's to do.
-    pub(crate) fn declaration(&self, group: &str, write: &Write) -> Result<(), XrpcError> {
+    pub(crate) fn declaration(&self, group: &str, write: &Write) -> Result<(), Error> {
         let (collection, rkey) = write.path();
         if collection != format!("{NS}.declaration") {
             return Ok(());

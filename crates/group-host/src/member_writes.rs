@@ -44,15 +44,16 @@ use crate::rbac::{
 use crate::repo::Write;
 use crate::scopes::covers;
 use crate::time::now_millis;
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
 use atproto::space::SpaceRef;
 use atproto::syntax::is_did;
+use atproto_server::Error;
 use axum::http::StatusCode;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-fn bad(error: &'static str, message: impl Into<String>) -> XrpcError {
-    XrpcError::new(StatusCode::BAD_REQUEST, error, message)
+fn bad(error: &'static str, message: impl Into<String>) -> Error {
+    Error::new(StatusCode::BAD_REQUEST, error, message)
 }
 
 /// The longest role ID.
@@ -63,7 +64,7 @@ const ROLE_ID_AT_LEAST: usize = 3;
 
 /// Refuses a role ID that is not as the proposal has them: label value
 /// syntax (lowercase letters and `-`), 3 to 64 characters.
-fn role_id(rkey: &str) -> Result<(), XrpcError> {
+fn role_id(rkey: &str) -> Result<(), Error> {
     let syntax = rkey.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
     let length = (ROLE_ID_AT_LEAST..=ROLE_ID_AT_MOST).contains(&rkey.len());
     if !syntax || !length {
@@ -167,7 +168,7 @@ struct Book {
 }
 
 impl Book {
-    fn of(members: &Members) -> Result<Book, XrpcError> {
+    fn of(members: &Members) -> Result<Book, Error> {
         let roles = members.grants.iter().map(|g| (g.role.clone(), g.clone()));
         let held = members.records("membership")?.into_iter();
         Ok(Book {
@@ -187,7 +188,7 @@ impl Book {
     }
 
     /// Refuses `roles` unless each is defined.
-    fn defined<'a>(&self, roles: impl IntoIterator<Item = &'a String>) -> Result<(), XrpcError> {
+    fn defined<'a>(&self, roles: impl IntoIterator<Item = &'a String>) -> Result<(), Error> {
         let undefined: Vec<&String> = roles
             .into_iter()
             .filter(|r| !self.roles.contains_key(*r))
@@ -210,7 +211,7 @@ struct Writer<'a> {
 impl Writer<'_> {
     /// Refuses a membership whose key is not its member's DID, or which
     /// leaves out `member`: their DID, and their roles.
-    fn membership(&self, rkey: &str, value: &Value) -> Result<(String, Vec<String>), XrpcError> {
+    fn membership(&self, rkey: &str, value: &Value) -> Result<(String, Vec<String>), Error> {
         let did = rkey_did(rkey);
         if !is_did(&did) || did_rkey(&did) != rkey {
             return Err(invalid("a membership is kept at its member's DID"));
@@ -231,7 +232,7 @@ impl Writer<'_> {
         &self,
         changed: impl IntoIterator<Item = &'a String>,
         action: &str,
-    ) -> Result<(), XrpcError> {
+    ) -> Result<(), Error> {
         let mine = can_assign(self.grants, self.roles, Some(action));
         let blocked: Vec<&String> = changed.into_iter().filter(|r| !assigns(&mine, r)).collect();
         if !blocked.is_empty() {
@@ -255,7 +256,7 @@ impl Writer<'_> {
         was: Option<&Grant>,
         now: Option<&Grant>,
         new: bool,
-    ) -> Result<Vec<String>, XrpcError> {
+    ) -> Result<Vec<String>, Error> {
         let none = Grant::of(key, &Value::Null);
         let (before, after) = (was.unwrap_or(&none), now.unwrap_or(&none));
         if (&before.permissions, &before.can_assign) == (&after.permissions, &after.can_assign) {
@@ -304,7 +305,7 @@ impl Host {
         &self,
         group: &str,
         roles: &[String],
-    ) -> Result<BTreeMap<String, BTreeSet<String>>, XrpcError> {
+    ) -> Result<BTreeMap<String, BTreeSet<String>>, Error> {
         let members = Members::of(self, group)?;
         Ok(members_writes(&members.grants, roles, group))
     }
@@ -318,7 +319,7 @@ impl Host {
         roles: &[String],
         grants: &[Grant],
         writes: &[Write],
-    ) -> Result<(), XrpcError> {
+    ) -> Result<(), Error> {
         let members = Members::of(self, group)?;
         let before = Book::of(&members)?;
         let mut book = before.clone();
@@ -353,7 +354,7 @@ impl Host {
                 }
                 (_, Write::Create { value, .. }) => {
                     let (did, roles) = writer.membership(rkey, value)?;
-                    let asked = self.store.asked(group, &did).map_err(XrpcError::internal)?;
+                    let asked = self.store.asked(group, &did).map_err(internal)?;
                     if asked.is_none() {
                         return Err(bad(
                             "JoinRequestNotFound",
@@ -405,7 +406,7 @@ impl Host {
         uri: &str,
         space: &SpaceRef,
         writes: &[Write],
-    ) -> Result<BTreeMap<String, String>, XrpcError> {
+    ) -> Result<BTreeMap<String, String>, Error> {
         let group = &acting.grant.group;
         let mut out = BTreeMap::new();
         let mut gone = Vec::new();
@@ -413,7 +414,7 @@ impl Host {
         for w in deletes.filter(|w| kind(w) == Some("membership")) {
             let (collection, rkey) = w.path();
             let record = self.group_record(group, uri, collection, rkey);
-            if record.map_err(XrpcError::internal)?.is_none() {
+            if record.map_err(internal)?.is_none() {
                 continue;
             }
             out.insert(rkey.to_string(), rkey_did(rkey));
@@ -423,7 +424,7 @@ impl Host {
         if !gone.is_empty() && self.may_space(acting, uri, space, &gone).is_ok() {
             for member in out.values() {
                 let revoked = self.revoke_credentials(group, member).await;
-                revoked.map_err(XrpcError::internal)?;
+                revoked.map_err(internal)?;
             }
         }
         Ok(out)
@@ -437,7 +438,7 @@ impl Host {
         acting: &Acting,
         made: &[Write],
         leaving: &BTreeMap<String, String>,
-    ) -> Result<(), XrpcError> {
+    ) -> Result<(), Error> {
         let (group, by) = (&acting.grant.group, &acting.grant.member);
         for w in made.iter().filter(|w| kind(w) == Some("membership")) {
             match w {
@@ -453,15 +454,15 @@ impl Host {
                         ..Event::default()
                     };
                     let noted = self.store.moderate(group, member, &event);
-                    noted.map_err(XrpcError::internal)?;
+                    noted.map_err(internal)?;
                 }
                 Write::Create { rkey, .. } | Write::Update { rkey, .. } => {
                     let did = rkey_did(rkey);
                     let decided = self.store.decide(group, &did);
-                    decided.map_err(XrpcError::internal)?;
+                    decided.map_err(internal)?;
                     // Roles taken away may take writing in a space with them.
                     let pruned = self.prune_writer_of(group, &did);
-                    pruned.map_err(XrpcError::internal)?;
+                    pruned.map_err(internal)?;
                 }
             }
         }

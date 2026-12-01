@@ -10,10 +10,11 @@ use crate::rbac::{EVERY_ROLE, Grant, NS, POLICY, grants, roles_of};
 use crate::repo::{Write, invalid};
 use crate::store::Record;
 use crate::time::{iso, now_millis};
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
 use anyhow::Result;
 use atproto::drisl;
 use atproto::space::SpaceRef;
+use atproto_server::Error;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
@@ -84,7 +85,7 @@ fn labeler() -> Value {
 
 /// How a group lets people in, as its config says it (`joinPolicy`):
 /// `open`, `approval` or `invite`; `approval` unless it says.
-pub fn join_policy(asked: Option<&str>) -> Result<&'static str, XrpcError> {
+pub fn join_policy(asked: Option<&str>) -> Result<&'static str, Error> {
     match asked {
         None | Some("approval") => Ok("approval"),
         Some("open") => Ok("open"),
@@ -156,7 +157,7 @@ struct Shape {
 }
 
 /// What `new` asks of a group's first day, checked.
-fn shape(new: &NewGroup) -> Result<Shape, XrpcError> {
+fn shape(new: &NewGroup) -> Result<Shape, Error> {
     let join = join_policy(new.join_policy.as_deref())?;
     let mut stewards = vec![new.founder.clone()];
     for s in &new.stewards {
@@ -181,11 +182,11 @@ impl Host {
 
     /// Refuses `did` a group here, made, moved or brought, unless the host
     /// starts groups for them.
-    pub(crate) fn founding(&self, did: &str) -> Result<(), XrpcError> {
+    pub(crate) fn founding(&self, did: &str) -> Result<(), Error> {
         if self.may_found(did) {
             return Ok(());
         }
-        Err(XrpcError::new(
+        Err(Error::new(
             StatusCode::FORBIDDEN,
             "NotAllowed",
             "this host is not starting groups for you",
@@ -194,12 +195,12 @@ impl Host {
 
     /// Makes a group: its account, its two spaces and what they hold from
     /// its first day, and its declaration if anyone may read its meta.
-    pub async fn create_group(&self, new: &NewGroup) -> Result<Made, XrpcError> {
+    pub async fn create_group(&self, new: &NewGroup) -> Result<Made, Error> {
         self.founding(&new.founder)?;
         let shape = shape(new)?;
         let did = self.create_account(&new.handle).await.map_err(|e| {
             if e.error == "HandleNotAvailable" {
-                XrpcError::new(e.status, "HandleTaken", e.message)
+                Error::new(e.status, "HandleTaken", e.message)
             } else {
                 e
             }
@@ -219,12 +220,12 @@ impl Host {
     /// Makes `did`, an account here already and switched on, the group
     /// `new` asks for: its two spaces and what they hold from its first
     /// day, and its declaration if anyone may read its meta.
-    pub async fn make_group(&self, did: &str, new: &NewGroup) -> Result<Made, XrpcError> {
+    pub async fn make_group(&self, did: &str, new: &NewGroup) -> Result<Made, Error> {
         let shape = shape(new)?;
         self.set_up(did, new, &shape).await
     }
 
-    async fn set_up(&self, did: &str, new: &NewGroup, shape: &Shape) -> Result<Made, XrpcError> {
+    async fn set_up(&self, did: &str, new: &NewGroup, shape: &Shape) -> Result<Made, Error> {
         let Shape {
             join,
             public,
@@ -292,10 +293,10 @@ impl Host {
     }
 
     /// Lists the group, by its declaration in its public repo, or not.
-    pub async fn declare(&self, group: &str, listed: bool) -> Result<(), XrpcError> {
+    pub async fn declare(&self, group: &str, listed: bool) -> Result<(), Error> {
         let collection = format!("{NS}.declaration");
         let declared = self.store.record(group, &collection, "self");
-        let declared = declared.map_err(XrpcError::internal)?.is_some();
+        let declared = declared.map_err(internal)?.is_some();
         let write = match (listed, declared) {
             (true, false) => put(&collection, "self", json!({ "$type": collection })),
             (false, true) => Write::Delete {

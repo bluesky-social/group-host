@@ -5,7 +5,7 @@ mod common;
 
 use atproto::{Cid, Value, drisl};
 use common::{Running, start};
-use group_host::blobs::{TEMPORARY_FOR, blob_refs};
+use group_host::blobs::TEMPORARY_FOR;
 use group_host::repo::Write;
 use group_host::time::now_millis;
 use serde_json::{Value as Json, json};
@@ -238,20 +238,4 @@ async fn sweeps_uploads_no_record_took() {
     let dir = h.data.path().join("blobs").join(did.replace(':', "_"));
     assert!(!dir.join(link(&left)).exists());
     assert!(dir.join(link(&kept)).exists());
-}
-
-#[test]
-fn finds_every_blob_a_record_references() {
-    let a = Cid::of_raw(b"a");
-    let b = Cid::of_raw(b"b");
-    let blob = |c: &Cid| json!({"$type": "blob", "ref": {"$link": c.to_string()}});
-    let record = json!({
-        "avatar": blob(&a),
-        "gallery": [blob(&b), blob(&a), {"$type": "blob", "ref": {"$link": "not a cid"}}],
-        "other": {"$type": "org.atgrp.rule", "ref": {"$link": b.to_string()}},
-        "n": 1,
-    });
-    let mut want = vec![a, b];
-    want.sort();
-    assert_eq!(blob_refs(&record), want);
 }

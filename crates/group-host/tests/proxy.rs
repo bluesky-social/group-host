@@ -5,8 +5,10 @@
 
 mod common;
 
-use atproto::did;
-use atproto::service_auth;
+use atproto::keys::{Curve, Keypair};
+use atproto::lexicon::SCHEMA_COLLECTION;
+use atproto::mst::Tree;
+use atproto::{Cid, Commit, car, did, drisl, service_auth};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -20,7 +22,7 @@ use group_host::group::members_space;
 use group_host::permission_sets::included;
 use group_host::repo::Write;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 const SERVICE: &str = "did:web:grain.test";
@@ -68,13 +70,25 @@ fn set() -> Value {
     })
 }
 
+/// A lexicon document of `id`, its main def `main`.
+fn lexicon(id: &str, main: Value) -> Value {
+    json!({"$type": SCHEMA_COLLECTION, "lexicon": 1, "id": id, "defs": {"main": main}})
+}
+
+/// The key the service signs its repo's commits with.
+fn signer() -> Keypair {
+    Keypair::from_bytes(Curve::K256, &[9; 32]).unwrap()
+}
+
 async fn did_json(State(s): State<Arc<Service>>) -> Json<Value> {
     let url = s.url.lock().unwrap().clone();
     let port = url.rsplit(':').next().unwrap().to_string();
     let service =
         |id: &str, at: String| json!({"id": format!("#{id}"), "type": "x", "serviceEndpoint": at});
+    let key = signer().public().to_multibase();
     Json(json!({
         "id": SERVICE,
+        "verificationMethod": [{"id": format!("{SERVICE}#atproto"), "type": "Multikey", "controller": SERVICE, "publicKeyMultibase": key}],
         "service": [
             service("grain_appview", url.clone()),
             service("atproto_pds", format!("{url}/")),
@@ -84,59 +98,114 @@ async fn did_json(State(s): State<Arc<Service>>) -> Json<Value> {
     }))
 }
 
-/// TXT records as DNS-over-HTTPS's JSON gives them.
-async fn dns(Query(q): Query<HashMap<String, String>>) -> Json<Value> {
-    let txt = |data: &str| json!({"name": q["name"], "type": 16, "data": data});
-    let answer = match q["name"].as_str() {
-        "_lexicon.grain.test" => vec![
-            json!({"name": "_lexicon.grain.test", "type": 5, "data": "elsewhere."}),
-            txt("\"did=did:web:\" \"grain.test\""),
-            txt("\"v=spf1\""),
-        ],
-        "_lexicon.twice.test" => vec![
-            txt("\"did=did:web:grain.test\""),
-            txt("\"did=did:web:other.test\""),
-        ],
-        _ => return Json(json!({"Status": 3})),
-    };
-    assert_eq!(q["type"], "TXT");
-    Json(json!({"Status": 0, "Answer": answer}))
+/// A DNS server on a loopback UDP port answering each TXT question, its
+/// name in lower case with no last dot, with the strings of each record
+/// `records` gives, or no such name where it gives none. Its address.
+async fn dns(records: fn(&str) -> Option<Vec<Vec<&'static str>>>) -> std::net::SocketAddr {
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let at = socket.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut buf = [0u8; 512];
+        loop {
+            let (n, from) = socket.recv_from(&mut buf).await.unwrap();
+            let query = &buf[..n];
+            // The question's name, then its type and class.
+            let (mut labels, mut end) = (Vec::new(), 12);
+            while query[end] != 0 {
+                let len = usize::from(query[end]);
+                labels.push(String::from_utf8_lossy(&query[end + 1..end + 1 + len]).to_lowercase());
+                end += 1 + len;
+            }
+            let kind = u16::from_be_bytes([query[end + 1], query[end + 2]]);
+            end += 5;
+            let found = records(&labels.join(".")).filter(|_| kind == 16);
+            let rcode = if found.is_some() { 0 } else { 3 };
+            let found = found.unwrap_or_default();
+            let mut out = query[..2].to_vec();
+            out.extend_from_slice(&[0x81, 0x80 | rcode, 0, 1, 0, found.len() as u8, 0, 0, 0, 0]);
+            out.extend_from_slice(&query[12..end]);
+            for strings in found {
+                let data = strings.iter().fold(Vec::new(), |mut d, s| {
+                    d.push(s.len() as u8);
+                    d.extend_from_slice(s.as_bytes());
+                    d
+                });
+                // The question's name, TXT, IN, a minute.
+                out.extend_from_slice(&[0xc0, 0x0c, 0, 16, 0, 1, 0, 0, 0, 60]);
+                out.extend_from_slice(&(data.len() as u16).to_be_bytes());
+                out.extend_from_slice(&data);
+            }
+            socket.send_to(&out, from).await.unwrap();
+        }
+    });
+    at
 }
 
+/// The `_lexicon` TXT records of the service's lexicons.
+fn lexicon_records(name: &str) -> Option<Vec<Vec<&'static str>>> {
+    match name {
+        "_lexicon.grain.test" => Some(vec![vec!["did=did:web:", "grain.test"], vec!["v=spf1"]]),
+        "_lexicon.twice.test" => Some(vec![
+            vec!["did=did:web:grain.test"],
+            vec!["did=did:web:other.test"],
+        ]),
+        _ => None,
+    }
+}
+
+/// The service's repo, where its lexicons are published: each NSID's
+/// schema record.
+fn schemas() -> BTreeMap<String, Vec<u8>> {
+    let photo = json!({"type": "record", "description": "A photo in a gallery"});
+    let mut gallery = lexicon(
+        "test.grain.gallery",
+        json!({"type": "record", "key": "tid"}),
+    );
+    gallery["description"] = json!("Galleries of photos");
+    let records = [
+        (SET, lexicon(SET, set())),
+        (
+            "test.grain.notASet",
+            lexicon("test.grain.notASet", json!({"type": "query"})),
+        ),
+        (
+            "test.grain.photo",
+            lexicon("test.grain.photo", photo.clone()),
+        ),
+        ("test.grain.gallery", gallery),
+        // Published under another's name.
+        ("test.grain.comment", lexicon("test.grain.photo", photo)),
+    ];
+    let encode = |v: &Value| drisl::encode(&drisl::Value::from_json(v).unwrap());
+    records
+        .iter()
+        .map(|(nsid, v)| (nsid.to_string(), encode(v)))
+        .collect()
+}
+
+/// `com.atproto.sync.getRecord`: the proof of a schema record, or of its
+/// absence, from the service's repo.
 async fn get_record(Query(q): Query<HashMap<String, String>>) -> Response {
     assert_eq!(
-        (q["repo"].as_str(), q["collection"].as_str()),
-        (SERVICE, "com.atproto.lexicon.schema")
+        (q["did"].as_str(), q["collection"].as_str()),
+        (SERVICE, SCHEMA_COLLECTION)
     );
-    let record = json!({"type": "record", "key": "tid"});
-    let mut id = q["rkey"].clone();
-    let mut description = None;
-    let main = match q["rkey"].as_str() {
-        SET => set(),
-        "test.grain.notASet" => json!({"type": "query"}),
-        "test.grain.photo" => json!({"type": "record", "description": "A photo in a gallery"}),
-        "test.grain.gallery" => {
-            description = Some("Galleries of photos");
-            record
-        }
-        // Published under another's name.
-        "test.grain.comment" => {
-            id = "test.grain.photo".into();
-            json!({"type": "record", "description": "A photo in a gallery"})
-        }
-        _ => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": "RecordNotFound"})),
-            )
-                .into_response();
-        }
-    };
-    let mut value = json!({"$type": "com.atproto.lexicon.schema", "lexicon": 1, "id": id, "defs": {"main": main}});
-    if let Some(description) = description {
-        value["description"] = json!(description);
-    }
-    Json(json!({"uri": "at://x", "value": value})).into_response()
+    let records = schemas();
+    let paths = records
+        .iter()
+        .map(|(nsid, r)| (format!("{SCHEMA_COLLECTION}/{nsid}"), Cid::of_cbor(r)));
+    let tree = Tree::build(&paths.collect());
+    let rev = atproto::tid::tid_from(now() * 1_000_000, 1);
+    let commit = Commit::sign(SERVICE, tree.root(), &rev, &signer());
+    let mut blocks = vec![(commit.cid(), commit.to_bytes())];
+    blocks.extend(tree.covering_proof(&format!("{SCHEMA_COLLECTION}/{}", q["rkey"])));
+    let record = records.get(&q["rkey"]);
+    blocks.extend(record.map(|r| (Cid::of_cbor(r), r.clone())));
+    let proof = car::write(
+        &[commit.cid()],
+        blocks.iter().map(|(c, b)| (c, b.as_slice())),
+    );
+    ([("content-type", "application/vnd.ipld.car")], proof).into_response()
 }
 
 /// A method of the service's: its service auth checked first.
@@ -203,8 +272,7 @@ async fn service() -> (Arc<Service>, String) {
     let s = Arc::new(Service::default());
     let router = Router::new()
         .route("/.well-known/did.json", routing::get(did_json))
-        .route("/dns-query", routing::get(dns))
-        .route("/xrpc/com.atproto.repo.getRecord", routing::get(get_record))
+        .route("/xrpc/com.atproto.sync.getRecord", routing::get(get_record))
         .route("/xrpc/{nsid}", routing::get(method).post(method))
         .with_state(s.clone());
     let url = serve(router).await;
@@ -218,11 +286,11 @@ async fn network(reachable: bool) -> (Running, Arc<Service>) {
     let (s, url) = service().await;
     let address = url.strip_prefix("http://").unwrap();
     let hosts = format!("grain.test={address}");
-    let dns = format!("{url}/dns-query");
+    let dns = dns(lexicon_records).await.to_string();
     let vars = [
         ("DID_WEB_SCHEME", "http"),
         ("DID_WEB_HOSTS", hosts.as_str()),
-        ("DNS_OVER_HTTPS", dns.as_str()),
+        ("DNS_SERVERS", dns.as_str()),
     ];
     let h = match reachable {
         true => start_reachable(&vars).await,
@@ -454,7 +522,7 @@ async fn sends_a_call_on_signed_as_the_group_and_its_answer_back() {
 async fn reads_another_apps_permission_set_as_it_publishes_it() {
     let (h, _) = network(true).await;
     let (did, [alice, _, carol]) = group(&h).await;
-    let set = set();
+    let set = lexicon(SET, set());
     assert_eq!(
         included(INCLUDE, &set),
         [
@@ -720,7 +788,7 @@ async fn refuses_what_it_never_proxies() {
             None,
             501,
             "MethodNotImplemented",
-            "test.grain.anything is not a method this host answers",
+            "Method Not Implemented",
         ),
         (
             "com.atproto.server.updateEmail",

@@ -27,18 +27,19 @@ use crate::scopes::Permissions;
 use crate::store::Invite;
 use crate::time::{iso, now_millis};
 use crate::token_writes::{action, missing, no_longer};
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
 use atproto::space::SpaceRef;
+use atproto_server::Error;
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-type Answer = Result<Json<Value>, XrpcError>;
+type Answer = Result<Json<Value>, Error>;
 
-fn bad(error: &'static str, message: impl Into<String>) -> XrpcError {
-    XrpcError::new(StatusCode::BAD_REQUEST, error, message)
+fn bad(error: &'static str, message: impl Into<String>) -> Error {
+    Error::new(StatusCode::BAD_REQUEST, error, message)
 }
 
 /// Someone's inbox: where groups' invites to them arrive.
@@ -146,7 +147,7 @@ pub fn millis_of(text: &str) -> Option<i64> {
 impl Host {
     /// Takes `invite` back: its record out of the group's repo in the
     /// inbox, and the host's list.
-    pub(crate) async fn take_back(&self, invite: &Invite) -> Result<(), XrpcError> {
+    pub(crate) async fn take_back(&self, invite: &Invite) -> Result<(), Error> {
         let gone = Write::Delete {
             collection: format!("{NS}.invite"),
             rkey: invite.rkey.clone(),
@@ -155,7 +156,7 @@ impl Host {
         let written = self.space_write(&invite.group, &inbox, std::slice::from_ref(&gone));
         written.await?;
         let forgot = self.store.uninvite(&invite.group, &invite.invitee);
-        forgot.map_err(XrpcError::internal)
+        forgot.map_err(internal)
     }
 
     /// `group`'s invite to `did`, if one waits and has not lapsed. One
@@ -164,11 +165,8 @@ impl Host {
         &self,
         group: &str,
         did: &str,
-    ) -> Result<Option<Invite>, XrpcError> {
-        let invited = self
-            .store
-            .invited(group, did)
-            .map_err(XrpcError::internal)?;
+    ) -> Result<Option<Invite>, Error> {
+        let invited = self.store.invited(group, did).map_err(internal)?;
         match invited {
             Some(lapsed) if lapsed.expires_at.is_some_and(|at| at <= now_millis()) => {
                 self.take_back(&lapsed).await?;
@@ -214,7 +212,7 @@ impl Host {
         acting: &Acting,
         inbox: &SpaceRef,
         writes: Vec<Write>,
-    ) -> Result<Vec<Write>, XrpcError> {
+    ) -> Result<Vec<Write>, Error> {
         let Ok([write]) = <[Write; 1]>::try_from(writes) else {
             return Err(invalid("an inbox takes one invite write at a time"));
         };
@@ -236,7 +234,7 @@ impl Host {
         acting: &Acting,
         inbox: &SpaceRef,
         write: Write,
-    ) -> Result<Write, XrpcError> {
+    ) -> Result<Write, Error> {
         let (group, member) = (&acting.grant.group, &acting.grant.member);
         let kind = format!("{NS}.invite");
         let (collection, rkey) = write.path();
@@ -275,7 +273,7 @@ impl Host {
         }
         if let Some(other) = waiting.as_ref().filter(|w| w.rkey != rkey) {
             let record = self.group_record(group, &uri, &kind, &other.rkey);
-            let record = record.map_err(XrpcError::internal)?.unwrap_or_default();
+            let record = record.map_err(internal)?.unwrap_or_default();
             let (collection, rkey) = (kind, other.rkey.clone());
             return Ok(Write::Create {
                 collection,
@@ -301,7 +299,7 @@ impl Host {
         written.await?;
         if waiting.is_some() {
             let replaced = self.store.uninvite(group, invitee);
-            replaced.map_err(XrpcError::internal)?;
+            replaced.map_err(internal)?;
         }
         let invite = Invite {
             seq: 0,
@@ -313,7 +311,7 @@ impl Host {
             created_at: now_millis(),
             expires_at,
         };
-        self.store.invite(&invite).map_err(XrpcError::internal)?;
+        self.store.invite(&invite).map_err(internal)?;
         self.wrote(acting, Some(&uri), std::slice::from_ref(&made))?;
         Ok(made)
     }
@@ -328,7 +326,7 @@ impl Host {
         who: &McpGrant,
         person: &str,
         record: Option<Value>,
-    ) -> Result<Value, XrpcError> {
+    ) -> Result<Value, Error> {
         let inbox = SpaceRef::parse(&inbox_of(person)).map_err(|e| invalid(e.to_string()))?;
         let now = now_millis();
         let grant = Grant {
@@ -356,7 +354,7 @@ impl Host {
             },
             None => {
                 let waiting = self.store.invited(&who.group, person);
-                let waiting = waiting.map_err(XrpcError::internal)?;
+                let waiting = waiting.map_err(internal)?;
                 let rkey = waiting.map(|w| w.rkey).unwrap_or_default();
                 Write::Delete { collection, rkey }
             }
@@ -393,7 +391,7 @@ pub async fn list_invites(
     let waiting = host
         .store
         .invites(&members.group, before, now_millis(), limit)
-        .map_err(XrpcError::internal)?;
+        .map_err(internal)?;
     let cursor = waiting
         .last()
         .filter(|_| waiting.len() == limit as usize)
@@ -421,10 +419,7 @@ pub async fn get_actor_invites(
     headers: HeaderMap,
 ) -> Answer {
     let me = signed_in(&host, &headers, &format!("{INTERNAL}.getActorInvites")).await?;
-    let waiting = host
-        .store
-        .invites_to(&me, now_millis())
-        .map_err(XrpcError::internal)?;
+    let waiting = host.store.invites_to(&me, now_millis()).map_err(internal)?;
     let only = p.get("group");
     let mut invites = Vec::new();
     for invite in waiting
@@ -435,7 +430,7 @@ pub async fn get_actor_invites(
             continue;
         }
         let handle = group_of(&host, &invite.group)?;
-        let mut group = json!({"did": invite.group, "handle": handle, "address": host.store.address(&invite.group).map_err(XrpcError::internal)?});
+        let mut group = json!({"did": invite.group, "handle": handle, "address": host.store.address(&invite.group).map_err(internal)?});
         let profile = host
             .group_record(
                 &invite.group,
@@ -443,7 +438,7 @@ pub async fn get_actor_invites(
                 &format!("{NS}.about"),
                 "self",
             )
-            .map_err(XrpcError::internal)?
+            .map_err(internal)?
             .unwrap_or_default();
         if let Some(name) = profile.get("displayName") {
             group["displayName"] = name.clone();
@@ -470,10 +465,7 @@ pub async fn decline_invite(
     let me = signed_in(&host, &headers, &format!("{INTERNAL}.declineInvite")).await?;
     let group = body["group"].as_str().expect("its lexicon requires it");
     group_of(&host, group)?;
-    let invited = host
-        .store
-        .invited(group, &me)
-        .map_err(XrpcError::internal)?;
+    let invited = host.store.invited(group, &me).map_err(internal)?;
     let invite = invited.ok_or_else(|| bad("InviteNotFound", "no invite to you waits"))?;
     host.take_back(&invite).await?;
     Ok(Json(json!({})))

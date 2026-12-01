@@ -21,8 +21,9 @@ use crate::Host;
 use crate::group_api::{group_of, signed_in};
 use crate::rbac::INTERNAL;
 use crate::time::now_millis;
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
 use atproto_client::identity::LOOKUP;
+use atproto_server::Error;
 use axum::Json;
 use axum::extract::{Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
@@ -33,10 +34,10 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-type Answer = Result<Json<Value>, XrpcError>;
+type Answer = Result<Json<Value>, Error>;
 
-fn bad(error: &'static str, message: String) -> XrpcError {
-    XrpcError::new(StatusCode::BAD_REQUEST, error, message)
+fn bad(error: &'static str, message: String) -> Error {
+    Error::new(StatusCode::BAD_REQUEST, error, message)
 }
 
 /// The group a body names, once its caller of `lxm` may configure it.
@@ -45,7 +46,7 @@ async fn configuring(
     headers: &HeaderMap,
     body: &Value,
     lxm: &str,
-) -> Result<String, XrpcError> {
+) -> Result<String, Error> {
     let me = signed_in(host, headers, &format!("{INTERNAL}.{lxm}")).await?;
     let group = body["group"].as_str().expect("its lexicon requires it");
     group_of(host, group)?;
@@ -58,9 +59,9 @@ async fn configuring(
 impl Host {
     /// The domain of `group`'s handle, when it is one of its own and not
     /// its address here.
-    fn own_domain(&self, group: &str) -> Result<Option<String>, XrpcError> {
-        let account = self.store.account(group).map_err(XrpcError::internal)?;
-        let address = self.store.address(group).map_err(XrpcError::internal)?;
+    fn own_domain(&self, group: &str) -> Result<Option<String>, Error> {
+        let account = self.store.account(group).map_err(internal)?;
+        let address = self.store.address(group).map_err(internal)?;
         Ok(account
             .map(|a| a.handle)
             .filter(|h| Some(h) != address.as_ref()))
@@ -199,7 +200,7 @@ pub async fn put_group_domain(
         return Err(bad("NotReaching", why));
     }
     let set = host.store.set_domain(&group, Some(&domain), now_millis());
-    set.map_err(XrpcError::internal)?;
+    set.map_err(internal)?;
     Ok(Json(json!({ "domain": domain })))
 }
 
@@ -211,7 +212,7 @@ pub async fn delete_group_domain(
 ) -> Answer {
     let group = configuring(&host, &headers, &body, "deleteGroupDomain").await?;
     let set = host.store.set_domain(&group, None, now_millis());
-    set.map_err(XrpcError::internal)?;
+    set.map_err(internal)?;
     Ok(Json(json!({})))
 }
 

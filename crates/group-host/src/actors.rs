@@ -7,8 +7,9 @@ use crate::group::{members_space, meta_space};
 use crate::group_api::{caller, group_of, signed_in};
 use crate::rbac::{INTERNAL, NS};
 use crate::store::Store;
-use crate::xrpc::XrpcError;
+use crate::xrpc::internal;
 use atproto::did;
+use atproto_server::Error;
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -16,7 +17,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-type Answer = Result<Json<Value>, XrpcError>;
+type Answer = Result<Json<Value>, Error>;
 
 /// Who is asking, by the console's cookie or service auth, and the other
 /// accounts the browser is signed in to: nothing, for no one.
@@ -27,12 +28,12 @@ pub async fn get_viewer(State(host): State<Arc<Host>>, headers: HeaderMap) -> An
     };
     let mut actor = json!({"did": me, "canCreateGroup": host.may_found(&me)});
     let doc = host.identity.document_now(&me).await.ok();
-    if let Some(handle) = doc.as_ref().and_then(did::handle) {
+    if let Some(handle) = doc.as_deref().and_then(did::handle) {
         actor["handle"] = json!(handle);
     }
     let mut answer = json!({ "actor": actor, "signUpAt": signup });
     let others = host.console_others(&headers, Some(&me));
-    let others = others.map_err(XrpcError::internal)?;
+    let others = others.map_err(internal)?;
     if !others.is_empty() {
         let views = futures::future::join_all(others.iter().map(|(d, _)| host.actor_view(d)));
         answer["accounts"] = json!(views.await);
@@ -45,7 +46,7 @@ impl Host {
     /// document names, if it can be read.
     pub(crate) async fn actor_view(&self, did: &str) -> Value {
         let doc = self.identity.document_now(did).await.ok();
-        match doc.as_ref().and_then(did::handle) {
+        match doc.as_deref().and_then(did::handle) {
             Some(handle) => json!({"did": did, "handle": handle}),
             None => json!({"did": did}),
         }
@@ -66,14 +67,14 @@ impl Host {
     /// name and picture as they may read them, and how many are in it.
     fn group_view_basic(&self, group: &str, viewer: &str) -> Answer {
         let handle = group_of(self, group)?;
-        let address = self.store.address(group).map_err(XrpcError::internal)?;
+        let address = self.store.address(group).map_err(internal)?;
         let address = address.expect("a group has an address");
         let mut view = json!({"did": group, "handle": handle, "address": address});
-        let roles = self.roles(group, viewer).map_err(XrpcError::internal)?;
+        let roles = self.roles(group, viewer).map_err(internal)?;
         let meta = meta_space(group);
         if self.reads_space(&meta, &roles)? {
             let profile = self.group_record(group, &meta, &format!("{NS}.about"), "self");
-            let profile = profile.map_err(XrpcError::internal)?.unwrap_or_default();
+            let profile = profile.map_err(internal)?.unwrap_or_default();
             if let Some(name) = profile.get("displayName") {
                 view["displayName"] = name.clone();
             }
@@ -82,7 +83,7 @@ impl Host {
             }
         }
         let members = self.group_records(group, &members_space(group), &format!("{NS}.membership"));
-        view["memberCount"] = json!(members.map_err(XrpcError::internal)?.len());
+        view["memberCount"] = json!(members.map_err(internal)?.len());
         Ok(Json(view))
     }
 }
@@ -109,12 +110,9 @@ pub async fn get_actor(
     let actor = param(&p, "actor")?;
     let shown = actor == me
         || !host.groups_of(actor)?.is_empty()
-        || host
-            .store
-            .asking_anywhere(actor)
-            .map_err(XrpcError::internal)?;
+        || host.store.asking_anywhere(actor).map_err(internal)?;
     if !shown {
-        return Err(XrpcError::new(
+        return Err(Error::new(
             StatusCode::BAD_REQUEST,
             "ActorNotFound",
             format!("no one here by {actor}"),
@@ -141,7 +139,7 @@ pub async fn get_actor_groups(
         true => Some(asked.clone()),
         false => host.identity.resolve_handle(&asked).await.ok(),
     };
-    let not_found = || XrpcError::new(StatusCode::BAD_REQUEST, "ActorNotFound", "no such actor");
+    let not_found = || Error::new(StatusCode::BAD_REQUEST, "ActorNotFound", "no such actor");
     let actor = actor.ok_or_else(not_found)?;
     let limit = page(&p, 50, 100)? as usize;
     let after = p.get("cursor").map(String::as_str).unwrap_or_default();

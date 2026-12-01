@@ -6,15 +6,14 @@
 //! kept ([`check_record`]).
 
 use crate::api::invalid;
-use crate::xrpc::XrpcError;
 use atproto::lexicon::Lexicons;
-use axum::body::Body;
-use axum::extract::{Query, Request};
-use axum::http::{Method, StatusCode};
+use atproto_server::Error;
+use atproto_server::lexicon::{self, Checker};
+use axum::extract::{Request, State};
 use axum::middleware::Next;
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use serde_json::Value;
-use std::sync::OnceLock;
+use std::sync::{Arc, LazyLock};
 
 macro_rules! lexicon {
     ($path:literal) => {
@@ -129,74 +128,36 @@ pub const FILES: &[&str] = &[
     lexicon!("upstream/com/atproto/space/updateSpace"),
 ];
 
+/// The lexicons, read once, and the check of calls against them, reading
+/// JSON input up to [`INPUT_AT_MOST`].
+static CHECKER: LazyLock<Arc<Checker>> = LazyLock::new(|| {
+    let docs = FILES.iter().map(|text| {
+        let doc: Value = serde_json::from_str(text).expect("a lexicon is JSON");
+        doc
+    });
+    let checker = Checker::new(Lexicons::new(docs)).json_at_most(INPUT_AT_MOST);
+    Arc::new(checker)
+});
+
 /// The lexicons, read once.
 pub fn lexicons() -> &'static Lexicons {
-    static LEXICONS: OnceLock<Lexicons> = OnceLock::new();
-    LEXICONS.get_or_init(|| {
-        let docs = FILES.iter().map(|text| {
-            let doc: Value = serde_json::from_str(text).expect("a lexicon is JSON");
-            doc
-        });
-        Lexicons::new(docs)
-    })
+    CHECKER.lexicons()
 }
 
-/// The most JSON input a method reads, as a handler's `Json` reads it.
+/// The most JSON input a method reads.
 pub const INPUT_AT_MOST: usize = 2 * 1024 * 1024;
 
-fn refuse(err: XrpcError) -> Response {
-    err.into_response()
-}
-
-/// Refuses a call to a `org.atgrp.*` method whose parameters or JSON
-/// input are not what its lexicon describes, as `InvalidRequest` saying
-/// where and what, or whose input is larger than it takes, as
-/// `PayloadTooLarge`: [`INPUT_AT_MOST`]. Any other request passes as it
-/// came.
+/// Checks a call to an `org.atgrp.*` method its lexicon describes as
+/// atproto-server does: asked with the HTTP method its lexicon's type
+/// takes, its parameters, and its input of the encoding it takes, at most
+/// [`INPUT_AT_MOST`] and what the lexicon describes. Any other request,
+/// one of the others' methods among them, passes as it came.
 pub async fn check(request: Request, next: Next) -> Response {
-    let path = request.uri().path();
-    let ours = path
-        .strip_prefix("/xrpc/")
-        .filter(|n| n.starts_with("org.atgrp."));
-    let Some((nsid, def)) = ours.and_then(|n| Some((n.to_string(), lexicons().def(n)?))) else {
-        return next.run(request).await;
-    };
-    // A method asked the wrong way is the router's to refuse.
-    let method = if def["type"] == "query" {
-        Method::GET
-    } else {
-        Method::POST
-    };
-    if request.method() != method {
+    let method = atproto_server::method(request.uri().path());
+    if !method.is_some_and(|n| n.starts_with("org.atgrp.")) {
         return next.run(request).await;
     }
-    let pairs = Query::<Vec<(String, String)>>::try_from_uri(request.uri());
-    let pairs = pairs.map(|Query(p)| p).unwrap_or_default();
-    let params = lexicons().query_params(&nsid, &pairs);
-    if let Err(e) = lexicons().validate_params(&nsid, &params) {
-        return refuse(invalid(e.to_string()));
-    }
-    if def["input"]["encoding"] != "application/json" {
-        return next.run(request).await;
-    }
-    let (parts, body) = request.into_parts();
-    let most = INPUT_AT_MOST;
-    let Ok(bytes) = axum::body::to_bytes(body, most).await else {
-        let said = format!("an input of {most} bytes at most, read whole");
-        return refuse(XrpcError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "PayloadTooLarge",
-            said,
-        ));
-    };
-    let Ok(input) = serde_json::from_slice::<Value>(&bytes) else {
-        return refuse(invalid("the input is not JSON"));
-    };
-    if let Err(e) = lexicons().validate_input(&nsid, &input) {
-        return refuse(invalid(e.to_string()));
-    }
-    next.run(Request::from_parts(parts, Body::from(bytes)))
-        .await
+    lexicon::check(State(CHECKER.clone()), request, next).await
 }
 
 /// What `validationStatus` says of a record of `collection`: `valid` for
@@ -213,7 +174,7 @@ pub fn validation(collection: &str) -> &'static str {
 /// Refuses a record of one of our own collections, or a label, that is
 /// not what its lexicon describes; a record of any other collection
 /// passes unread.
-pub fn check_record(collection: &str, record: &Value) -> Result<(), XrpcError> {
+pub fn check_record(collection: &str, record: &Value) -> Result<(), Error> {
     if validation(collection) == "unknown" {
         return Ok(());
     }

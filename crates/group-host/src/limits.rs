@@ -14,7 +14,7 @@
 
 use crate::Host;
 use crate::time::now_millis;
-use crate::xrpc::XrpcError;
+use atproto_server::Error;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -90,11 +90,6 @@ pub const JOINS: [Limit; 2] = [
     limit!("joins", 10, 5 * MINUTE),
     limit!("joins-day", 100, DAY),
 ];
-
-/// The headers a refusal says when to try again in, for a browser app to
-/// read.
-pub const EXPOSED: &str =
-    "retry-after, ratelimit-limit, ratelimit-remaining, ratelimit-reset, ratelimit-policy";
 
 /// A refusal: the limit spent, and when its window ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,7 +168,7 @@ impl Limiter {
 
 impl Host {
     /// Spends `points` of each of `limits` for `key`, now.
-    pub fn spend(&self, limits: &[Limit], key: &str, points: u32) -> Result<(), XrpcError> {
+    pub fn spend(&self, limits: &[Limit], key: &str, points: u32) -> Result<(), Error> {
         let now = now_millis();
         for limit in limits {
             self.limits.spend(limit, key, points, now)?;
@@ -186,7 +181,7 @@ impl Host {
         &self,
         group: &str,
         writes: &[crate::repo::Write],
-    ) -> Result<(), XrpcError> {
+    ) -> Result<(), Error> {
         self.spend(&WRITES, group, write_points(writes))
     }
 }
