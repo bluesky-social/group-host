@@ -4,6 +4,33 @@ What changed in each version of the group host, its console and the
 `opensocial` command for those who run and use them, from the change
 files in `.changeset/` (see `knope.toml`).
 
+## 0.10.0 (2026-12-02)
+
+### Features
+
+#### A host starts groups only for its founders, who join by invite code
+
+A host is now closed by default: it starts groups, and takes in moved groups and accounts, only for its founders. Someone becomes a founder by redeeming an invite code, in the console's Start a group or Move pages or with `--invite-code` on `atgrp group create`, `group move` or `account import`, or by an operator adding them. Operators (`HOST_ADMINS`) are always founders. Operators make and disable codes with `atgrp admin invite-code` and add or remove founders with `atgrp admin founder`. `describeServer` answers `inviteCodeRequired`.
+
+On upgrade:
+
+- To keep a host open to anyone, set `INVITE_REQUIRED=false` (`GROUP_HOST_INVITE_REQUIRED=false` in compose).
+- `GROUP_FOUNDERS` (`GROUP_HOST_FOUNDERS` in compose) is gone. Run `atgrp admin founder add <did>` for each DID it named.
+
+### Fixes
+
+#### Moving an account here shows its whole address
+
+The console's page for moving an account here showed only the first part of the account's address here, which read as if something were missing. It now shows the domain after the field, as starting a group does, and puts Cancel the move beside Copy it here and Finish moving it, rather than under them.
+
+#### Moving an account here says to back it up first
+
+The console's page for moving an account here now says to back the account up before moving it, as a move that stops partway can leave it hard to get back, and links to PDS MOOver, which backs up an account's records and files (not yet its spaces) and says more on moving an account safely.
+
+#### Moving an account here stops rather than leave behind a file it has
+
+Moving an account here, from the console or with `atgrp account import`, went on without a file its server failed to send, so the account could move without some of its pictures and videos. Now a file that doesn't come stops the move before its server is asked for the code, saying how many files did not come: `UpstreamFailure` when its server failed to send one, so it can be started again, and `BlobTooLarge` for one larger than the host keeps. A file its server lists but no longer has, or sends as something else, is still left out, as it is lost there already.
+
 ## 0.9.0 (2026-12-02)
 
 ### Features
