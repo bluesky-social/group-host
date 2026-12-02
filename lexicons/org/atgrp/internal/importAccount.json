@@ -97,7 +97,12 @@
           "name": "InvalidRepo"
         },
         {
-          "name": "UpstreamFailure"
+          "name": "UpstreamFailure",
+          "description": "The account's server failed, or failed to send a file it has: nothing of the account is copied."
+        },
+        {
+          "name": "BlobTooLarge",
+          "description": "A file of the account's is larger than this host keeps: nothing of the account is copied."
         }
       ]
     }

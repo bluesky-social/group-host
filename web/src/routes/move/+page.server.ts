@@ -5,6 +5,7 @@ import type { Actions, PageServerLoad } from './$types';
 import { fail, redirect } from '@sveltejs/kit';
 import { act, xrpc } from '#lib/data.ts';
 import { refused } from '#lib/errors.ts';
+import { m } from '#lib/paraglide/messages.js';
 
 type Did = `did:${string}:${string}`;
 
@@ -38,9 +39,12 @@ const text = (form: FormData, key: string) => String(form.get(key) ?? '').trim()
 export const actions: Actions = {
   start: async (event) => {
     const form = await event.request.formData();
-    return act(event, 'org.atgrp.internal.startAccountMove', {
-      address: text(form, 'address') || undefined
-    });
+    return act(
+      event,
+      'org.atgrp.internal.startAccountMove',
+      { address: text(form, 'address') || undefined },
+      { BlobTooLarge: m.route_move_blob_too_large }
+    );
   },
   finish: async (event) => {
     const form = await event.request.formData();

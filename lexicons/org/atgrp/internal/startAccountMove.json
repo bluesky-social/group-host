@@ -74,7 +74,11 @@
         },
         {
           "name": "UpstreamFailure",
-          "description": "The account's server failed, or refused what the move asked of it."
+          "description": "The account's server failed, refused what the move asked of it, or failed to send a file it has. The move stops before its server is asked for the code."
+        },
+        {
+          "name": "BlobTooLarge",
+          "description": "A file of the account's is larger than this host keeps. The move stops before its server is asked for the code."
         },
         {
           "name": "SignInAgain",

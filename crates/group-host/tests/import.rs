@@ -42,7 +42,12 @@ struct Old {
     repo: Mutex<Vec<u8>>,
     /// What getRepo and getBlob answer instead of the account's own.
     repo_status: Mutex<Option<u16>>,
+    /// getBlob's file; with none, it fails.
     blob: Mutex<Option<Vec<u8>>>,
+    /// getBlob says it has no such file, as a server that lost it does.
+    gone: Mutex<bool>,
+    /// What listBlobs lists in place of the file's CID.
+    listed: Mutex<Option<String>>,
     names: Mutex<HashMap<String, String>>,
     /// describeServer fails, as a server down does.
     undescribed: Mutex<bool>,
@@ -60,14 +65,23 @@ async fn old_repo(State(o): State<Arc<Old>>) -> Response {
 }
 
 /// Its one file, in two pages, the second empty.
-async fn old_blobs(Query(q): Query<HashMap<String, String>>) -> axum::Json<Json> {
+async fn old_blobs(
+    State(o): State<Arc<Old>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> axum::Json<Json> {
+    let listed = o.listed.lock().unwrap().clone();
+    let cid = listed.unwrap_or_else(|| Cid::of_raw(AVATAR).to_string());
     axum::Json(match q.get("cursor") {
-        None => json!({"cids": [Cid::of_raw(AVATAR).to_string()], "cursor": "next"}),
+        None => json!({"cids": [cid], "cursor": "next"}),
         Some(_) => json!({"cids": [], "cursor": "again"}),
     })
 }
 
 async fn old_blob(State(o): State<Arc<Old>>) -> Response {
+    if *o.gone.lock().unwrap() {
+        let said = json!({"error": "BlobNotFound", "message": "Blob not found"});
+        return (StatusCode::BAD_REQUEST, axum::Json(said)).into_response();
+    }
     let Some(bytes) = o.blob.lock().unwrap().clone() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
@@ -665,9 +679,9 @@ async fn says_when_the_old_server_cannot_be_reached() {
 }
 
 #[tokio::test]
-async fn goes_on_without_a_file_that_does_not_come() {
+async fn leaves_out_a_file_its_server_no_longer_has_whole() {
     let w = world().await;
-    *w.old.blob.lock().unwrap() = None;
+    *w.old.gone.lock().unwrap() = true;
     let (status, out) = w.start(&w.people[0], json!({})).await;
     assert_eq!(status, 200, "{out}");
     assert_eq!(
@@ -681,10 +695,44 @@ async fn goes_on_without_a_file_that_does_not_come() {
             .record(&w.did, "app.bsky.actor.profile", "self");
     assert_eq!(profile.unwrap().unwrap().cid, w.profile);
     // Nor one that is not what it says.
+    *w.old.gone.lock().unwrap() = false;
     *w.old.blob.lock().unwrap() = Some(b"something else".to_vec());
     let (status, out) = w.start(&w.people[0], json!({})).await;
     assert_eq!(status, 200, "{out}");
     assert_eq!(out["blobs"], 0);
+    // Nor one listed as no CID at all.
+    *w.old.listed.lock().unwrap() = Some("not a cid".into());
+    let (status, out) = w.start(&w.people[0], json!({})).await;
+    assert_eq!(status, 200, "{out}");
+    assert_eq!(out["blobs"], 0);
+}
+
+#[tokio::test]
+async fn moves_nothing_while_a_file_its_server_has_does_not_come() {
+    let w = world().await;
+    let dana = &w.people[0];
+    // Its server failing to send it.
+    *w.old.blob.lock().unwrap() = None;
+    let said = w.start(dana, json!({})).await;
+    assert_eq!(error(&said), (502, "UpstreamFailure"), "{}", said.1);
+    let message = said.1["message"].as_str().unwrap();
+    let said = "1 of the account's 1 files did not come";
+    assert!(message.contains(said), "{message}");
+    assert!(w.h.host.store.account(&w.did).unwrap().is_none());
+    assert!(w.h.host.store.pending_import(&w.did).unwrap().is_none());
+    // Sent again, it comes, and the move starts.
+    *w.old.blob.lock().unwrap() = Some(AVATAR.to_vec());
+    let (status, out) = w.start(dana, json!({})).await;
+    assert_eq!(status, 200, "{out}");
+    assert_eq!(out["blobs"], 1);
+}
+
+#[tokio::test]
+async fn moves_nothing_with_a_file_larger_than_this_host_keeps() {
+    let w = world_with("harbor.old.test", &[("BLOB_UPLOAD_LIMIT", "3")]).await;
+    let said = w.start(&w.people[0], json!({})).await;
+    assert_eq!(error(&said), (400, "BlobTooLarge"), "{}", said.1);
+    assert!(w.h.host.store.account(&w.did).unwrap().is_none());
 }
 
 #[tokio::test]

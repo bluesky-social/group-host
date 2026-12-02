@@ -40,7 +40,7 @@ use atproto::service_auth;
 use atproto::{Cid, PublicKey, did};
 use atproto_client::service_auth::{Error as Unverified, verify_with};
 use atproto_client::sync;
-use atproto_client::xrpc::Xrpc;
+use atproto_client::xrpc::{Error as Call, Xrpc};
 use atproto_server::Error;
 use axum::Json;
 use axum::extract::{Query, State};
@@ -248,8 +248,12 @@ impl Host {
     }
 
     /// Every file `did` holds at `at`, its server, copied four at a time:
-    /// how many came. One that does not, or is not what it says, is left
-    /// out, as a file deleted there is.
+    /// how many came. One its server lists but no longer has, or sends as
+    /// other than it is, is left out, as a file deleted there is: it is
+    /// lost there already. Any other that does not come stops the move
+    /// before anything of the account's moves, all its files said: one
+    /// larger than this host keeps (`BlobTooLarge`), or one its server
+    /// failed to send (`UpstreamFailure`).
     async fn copy_blobs(&self, did: &str, at: &Xrpc) -> Result<usize, Error> {
         let listing = sync::list_blobs(at, did).all().await;
         let cids = listing.map_err(|e| upstream(format!("listBlobs: {e}")))?;
@@ -260,24 +264,52 @@ impl Host {
             .map(|cid| self.copy_blob(did, &at, cid))
             .collect();
         let copies = futures::stream::iter(copies).buffer_unordered(4);
-        let came: Vec<bool> = copies.collect().await;
-        Ok(came.into_iter().filter(|c| *c).count())
+        let copied: Vec<Result<bool, Error>> = copies.collect().await;
+        let (mut kept, mut failed) = (0, Vec::new());
+        for c in copied {
+            match c {
+                Ok(came) => kept += usize::from(came),
+                Err(e) => failed.push(e),
+            }
+        }
+        let Some(first) = failed.first() else {
+            return Ok(kept);
+        };
+        let (n, of) = (failed.len(), cids.len());
+        let said = format!(
+            "{n} of the account's {of} files did not come; the first: {}",
+            first.message
+        );
+        Err(Error::new(first.status, first.error.clone(), said))
     }
 
-    /// The file `cid` of `did`'s, from `at`, kept: whether it came, as
-    /// what it says it is.
-    async fn copy_blob(&self, did: &str, at: &Xrpc, cid: &str) -> bool {
-        let came = async {
-            let cid = Cid::parse(cid).map_err(upstream)?;
-            let blob = sync::get_blob(at, did, &cid).await.map_err(upstream)?;
-            let mime = blob.mime_type.unwrap_or_default();
-            self.upload_blob(did, &blob.bytes, &mime)
+    /// The file `cid` of `did`'s, from `at`, kept: whether it came, or was
+    /// lost there already; or why it did not come.
+    async fn copy_blob(&self, did: &str, at: &Xrpc, cid: &str) -> Result<bool, Error> {
+        let read = match Cid::parse(cid) {
+            Ok(parsed) => sync::get_blob(at, did, &parsed).await,
+            Err(e) => Err(sync::Error::Invalid(e.to_string())),
         };
-        let came = came.await;
-        if let Err(e) = &came {
-            tracing::warn!(did, cid, error = %e.message, "a file did not come");
+        let lost = |e: &sync::Error| match e.xrpc() {
+            Some(r) => r.status == 404 || r.error == "BlobNotFound",
+            None => matches!(e, sync::Error::Invalid(_)),
+        };
+        match read {
+            Ok(blob) => {
+                let mime = blob.mime_type.unwrap_or_default();
+                self.upload_blob(did, &blob.bytes, &mime)?;
+                Ok(true)
+            }
+            Err(e) if lost(&e) => {
+                tracing::warn!(did, cid, error = %e, "left out a file its server no longer has whole");
+                Ok(false)
+            }
+            Err(sync::Error::Xrpc(Call::TooLong { at_most, .. })) => Err(refused(
+                "BlobTooLarge",
+                format!("{cid} is larger than the {at_most} bytes this host keeps"),
+            )),
+            Err(e) => Err(upstream(format!("getBlob {cid}: {e}"))),
         }
-        came.is_ok()
     }
 
     /// `did`'s files and repo, copied from its server and checked against

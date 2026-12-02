@@ -78,9 +78,15 @@ export async function call<T>({ fetch }: Load, nsid: string, input: object): Pro
  * Does the XRPC procedure `nsid` with `input`, or with no body where its
  * lexicon takes none (as the host refuses one there), from a form's
  * action: if the host refuses it, the form says why (`failed`), on the
- * page it was sent from, rather than the page failing.
+ * page it was sent from, rather than the page failing, in `own`'s words
+ * for a name the page has better ones for.
  */
-export async function act({ fetch }: Load, nsid: string, input?: object) {
+export async function act(
+  { fetch }: Load,
+  nsid: string,
+  input?: object,
+  own?: Record<string, () => string>
+) {
   const res = await fetch(`/xrpc/${nsid}`, {
     method: 'POST',
     ...(input && {
@@ -90,5 +96,5 @@ export async function act({ fetch }: Load, nsid: string, input?: object) {
   });
   if (res.ok) return;
   const failure: Failure = await res.json().catch(() => null);
-  return fail(res.status, { failed: refusal(failure, res.status) });
+  return fail(res.status, { failed: refusal(failure, res.status, own) });
 }

@@ -91,9 +91,13 @@ their own account.
 The host makes the account switched off with its own keys, then copies
 the files and the repo, checked against the account's current key. A
 record that isn't valid by the data model, or whose `$type` doesn't
-match its collection, is left out. A file that doesn't come or doesn't
-match is left out with a warning. That's looser than a group move,
-because an account on an arbitrary PDS may already have lost files.
+match its collection, is left out. A file its server lists but says it
+doesn't have, or sends as other than its CID, is left out with a
+warning: it is lost there already, and an account on an arbitrary PDS
+may have lost files. Any other file that doesn't come, one its server
+failed to send or one larger than `BLOB_UPLOAD_LIMIT`, stops the move
+before anything is kept here or its server is asked for the code, so no
+account moves without a file it still has.
 
 The account keeps its handle only on a domain of its own that still
 resolves to it, and always gets an address under `HANDLE_DOMAIN`. The
