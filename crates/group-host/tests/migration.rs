@@ -745,8 +745,7 @@ async fn takes_in_nothing_it_cannot_check() {
 #[tokio::test]
 async fn takes_in_only_what_it_may_and_no_more_than_it_keeps() {
     // A host that starts groups for someone else takes in none of Alice's.
-    let (_, b, _, _, [alice, ..]) =
-        two_hosts_with(&[("GROUP_FOUNDERS", "did:plc:someoneelse")]).await;
+    let (_, b, _, _, [alice, ..]) = two_hosts_with(&[("INVITE_REQUIRED", "true")]).await;
     let key = Keypair::generate(Curve::K256);
     let said = from_fake(&b, &alice, Arc::new(Fake::default()), &key).await;
     assert_eq!(error(&said), (403, "NotAllowed"), "{}", said.1);

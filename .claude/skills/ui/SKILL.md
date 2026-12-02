@@ -34,6 +34,7 @@ just look / --as alice --phone --dark --click '.user-menu summary'              
 just look / --as bob,alice --click '.user-menu summary'   # signed in to both, alice in use, bob to switch to
 just look /new --as alice --type '[name=displayName]=A name long enough to wrap twice over on a phone'  # typed into, then shot
 just look /g/lanterns.groups.test --as alice --out target/look/before --name group  # pictures to keep apart
+just look /new --as alice --invites           # a host that starts groups by invite: alice is asked for a code
 ```
 
 Each world starts with alice, bob, carol, dan, erin, frank, harbor and
@@ -56,6 +57,11 @@ the rest, once per kept world:
   tagged `escalated` with a note, and bob resolved with a note.
 - `moving`: alice signed in at `/move` to harbor, to move it here,
   the move not yet started: `just look /move --as alice --seed moving`.
+- `invite-code`, with `--invites`: dan, the host's operator there,
+  makes a one-use invite code and prints it, for alice to type into
+  `/new` or `/move` (`--type '[name=code]=<it>' --press Enter`). A world
+  started with `--invites` (`just look-up --invites`) is kept so, and a
+  look uses it only when given `--invites` too.
 
 A state none of them makes is a seed of your own: a module that writes
 it, `--seed path/to/it.mjs` (the top of `harness/look/look.mjs` says

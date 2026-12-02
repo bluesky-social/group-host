@@ -1,7 +1,7 @@
 //! What the host's operators, the accounts `HOST_ADMINS` names, may read
 //! of it: the lines it logged (`org.atgrp.internal.getLogs`) and how it is
 //! used (`org.atgrp.internal.getStats`); and the writing of both, as it
-//! serves.
+//! serves. Who they admit as founders is `founders`.
 
 use crate::Host;
 use crate::group_api::signed_in;
@@ -27,10 +27,10 @@ pub const FLUSH: Duration = Duration::from_secs(1);
 const PRUNE: Duration = Duration::from_secs(60);
 
 /// The caller of `lxm`, who must be one of the host's operators.
-async fn operator(host: &Host, headers: &HeaderMap, lxm: &str) -> Result<String, Error> {
+pub(crate) async fn operator(host: &Host, headers: &HeaderMap, lxm: &str) -> Result<String, Error> {
     let who = signed_in(host, headers, lxm).await?;
     if !host.config.host_admins.contains(&who) {
-        return Err(forbidden("only this host's operators may read this"));
+        return Err(forbidden("only this host's operators may do this"));
     }
     Ok(who)
 }

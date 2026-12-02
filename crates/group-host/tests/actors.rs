@@ -73,7 +73,7 @@ async fn says_who_is_asking() {
     let said = viewer(&h, Some(&carol)).await;
     assert_eq!(said["actor"]["did"], carol.did.as_str());
     assert_eq!(said["actor"].get("handle"), None);
-    let h = start(&[("GROUP_FOUNDERS", "did:plc:someone")], false).await;
+    let h = start(&[("INVITE_REQUIRED", "true")], false).await;
     let [alice, ..] = people(&h).await;
     assert_eq!(
         viewer(&h, Some(&alice)).await["actor"]["canCreateGroup"],
@@ -277,7 +277,7 @@ async fn names_a_person_the_host_shows() {
     let said = get(&h, &lxm, &format!("actor={}", bob.did), &[]).await;
     assert_eq!(said.0, 401);
 
-    let closed = start(&[("GROUP_FOUNDERS", "did:plc:someone")], false).await;
+    let closed = start(&[("INVITE_REQUIRED", "true")], false).await;
     let [dana, ..] = people(&closed).await;
     let (_, me) = get(
         &closed,

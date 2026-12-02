@@ -173,23 +173,33 @@ fn shape(new: &NewGroup) -> Result<Shape, Error> {
 }
 
 impl Host {
-    /// Whether this host starts groups for `did`: anyone, unless
-    /// `GROUP_FOUNDERS` names who.
-    pub fn may_found(&self, did: &str) -> bool {
-        let founders = &self.config.group_founders;
-        founders.is_empty() || founders.iter().any(|f| f == did)
+    /// Whether this host starts groups for `did` whatever its founders:
+    /// it starts them for anyone, as `INVITE_REQUIRED` is off, or `did`
+    /// is one of its operators.
+    pub(crate) fn founds_anyway(&self, did: &str) -> bool {
+        let config = &self.config;
+        !config.invite_required || config.host_admins.iter().any(|a| a == did)
+    }
+
+    /// Whether this host starts groups for `did`: anyway, or as one of its
+    /// founders, admitted by an invite code or an operator.
+    pub fn may_found(&self, did: &str) -> Result<bool, Error> {
+        if self.founds_anyway(did) {
+            return Ok(true);
+        }
+        self.store.is_founder(did).map_err(internal)
     }
 
     /// Refuses `did` a group here, made, moved or brought, unless the host
     /// starts groups for them.
     pub(crate) fn founding(&self, did: &str) -> Result<(), Error> {
-        if self.may_found(did) {
+        if self.may_found(did)? {
             return Ok(());
         }
         Err(Error::new(
             StatusCode::FORBIDDEN,
             "NotAllowed",
-            "this host is not starting groups for you",
+            "this host starts groups by invite: redeem an invite code first",
         ))
     }
 

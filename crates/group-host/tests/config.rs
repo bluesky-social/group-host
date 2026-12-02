@@ -20,7 +20,7 @@ fn defaults_serve_localhost() {
     assert_eq!(c.handle_domain, ".test");
     assert_eq!(c.data_dir, std::path::PathBuf::from("data"));
     assert_eq!(c.did_web_scheme, "https");
-    assert!(c.group_founders.is_empty());
+    assert!(c.invite_required);
     assert_eq!(
         c.handle_resolvers,
         ["well-known", "https://public.api.bsky.app"]
@@ -49,7 +49,6 @@ fn the_environment_names_the_host() {
     let c = config(&[
         ("SERVICE_DID", "did:web:other.example"),
         ("DID_WEB_SCHEME", "http"),
-        ("GROUP_FOUNDERS", "did:plc:a, did:plc:b,"),
         ("HANDLE_RESOLVERS", "https://resolver.example/, /"),
         ("PDS_CRAWLERS", "https://relay.example/"),
         ("DID_WEB_HOSTS", "grain.social=127.0.0.1:2584, "),
@@ -59,7 +58,6 @@ fn the_environment_names_the_host() {
     // A service's URL is taken without its trailing slash.
     assert_eq!(c.handle_resolvers, ["https://resolver.example"]);
     assert_eq!(c.crawlers, ["https://relay.example"]);
-    assert_eq!(c.group_founders, ["did:plc:a", "did:plc:b"]);
     assert_eq!(c.service_did, "did:web:other.example");
     assert_eq!(c.did_web_scheme, "http");
     assert_eq!(
@@ -188,6 +186,22 @@ fn rate_limits_are_on_unless_turned_off() {
     assert!(!config(&[("RATE_LIMITS", "off")]).unwrap().rate_limits);
     let refused = config(&[("RATE_LIMITS", "maybe")]).unwrap_err();
     assert_eq!(refused.to_string(), "RATE_LIMITS is on or off, not maybe");
+}
+
+#[test]
+fn invites_are_required_unless_turned_off() {
+    assert!(config(&[]).unwrap().invite_required);
+    for on in ["true", "on"] {
+        assert!(config(&[("INVITE_REQUIRED", on)]).unwrap().invite_required);
+    }
+    for off in ["false", "off"] {
+        assert!(!config(&[("INVITE_REQUIRED", off)]).unwrap().invite_required);
+    }
+    let refused = config(&[("INVITE_REQUIRED", "maybe")]).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "INVITE_REQUIRED is true or false, not maybe"
+    );
 }
 
 #[test]

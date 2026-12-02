@@ -18,6 +18,7 @@ pub mod brand;
 pub mod config;
 pub mod console_login;
 pub mod firehose;
+pub mod founders;
 pub mod group;
 pub mod group_api;
 pub mod group_config;
@@ -549,6 +550,34 @@ pub(crate) fn routes(host: Arc<Host>) -> Router {
         )
         .route("/xrpc/org.atgrp.internal.getLogs", get(admin::get_logs))
         .route("/xrpc/org.atgrp.internal.getStats", get(admin::get_stats))
+        .route(
+            "/xrpc/org.atgrp.internal.redeemInviteCode",
+            post(founders::redeem_invite_code),
+        )
+        .route(
+            "/xrpc/org.atgrp.internal.createInviteCode",
+            post(founders::create_invite_code),
+        )
+        .route(
+            "/xrpc/org.atgrp.internal.disableInviteCode",
+            post(founders::disable_invite_code),
+        )
+        .route(
+            "/xrpc/org.atgrp.internal.listInviteCodes",
+            get(founders::list_invite_codes),
+        )
+        .route(
+            "/xrpc/org.atgrp.internal.addFounder",
+            post(founders::add_founder),
+        )
+        .route(
+            "/xrpc/org.atgrp.internal.removeFounder",
+            post(founders::remove_founder),
+        )
+        .route(
+            "/xrpc/org.atgrp.internal.listFounders",
+            get(founders::list_founders),
+        )
         .route(
             "/xrpc/org.atgrp.internal.importAccountSpace",
             post(import_space::import_account_space),

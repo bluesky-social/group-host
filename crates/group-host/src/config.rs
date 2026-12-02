@@ -44,9 +44,11 @@ pub struct Config {
     /// comma-separated addresses with their ports: for the `_lexicon`
     /// record of another app's permission set.
     pub dns_servers: Vec<SocketAddr>,
-    /// Who this host starts groups for, `GROUP_FOUNDERS`, comma-separated
-    /// DIDs: anyone when it names none.
-    pub group_founders: Vec<String>,
+    /// Whether this host starts groups only for its founders,
+    /// `INVITE_REQUIRED`: `true` (or `on`) unless `false` (or `off`), for
+    /// anyone. A founder is admitted by an invite code or by an operator;
+    /// `HOST_ADMINS` always are.
+    pub invite_required: bool,
     /// The relays asked to read this host's firehose, `PDS_CRAWLERS`,
     /// comma-separated.
     pub crawlers: Vec<String>,
@@ -71,7 +73,8 @@ pub struct Config {
     /// by its authorization server's sign-up (`prompt=create`).
     pub signup_pds: String,
     /// Who runs this host, `HOST_ADMINS`, comma-separated DIDs: the
-    /// accounts that may read its logs and stats. None unless set.
+    /// accounts that may read its logs and stats and admit founders, and
+    /// are founders themselves. None unless set.
     pub host_admins: Vec<String>,
     /// How many of the lines it logs at info and below it keeps to read
     /// back, `LOGS_KEEP`; any line is kept 30 days at most.
@@ -254,7 +257,6 @@ impl Config {
             };
             did_web_hosts.insert(host.to_string(), address.to_string());
         }
-        let group_founders = list("GROUP_FOUNDERS");
         let mut handle_resolvers = urls("HANDLE_RESOLVERS");
         if handle_resolvers.is_empty() {
             handle_resolvers = vec![WELL_KNOWN.into(), "https://public.api.bsky.app".into()];
@@ -314,6 +316,11 @@ impl Config {
             Some("off") => false,
             Some(other) => bail!("RATE_LIMITS is on or off, not {other}"),
         };
+        let invite_required = match var("INVITE_REQUIRED").as_deref() {
+            None | Some("true" | "on") => true,
+            Some("false" | "off") => false,
+            Some(other) => bail!("INVITE_REQUIRED is true or false, not {other}"),
+        };
         let brand = Brand::from(&var)?;
         Ok(Config {
             port,
@@ -326,7 +333,7 @@ impl Config {
             did_web_hosts,
             handle_resolvers,
             dns_servers,
-            group_founders,
+            invite_required,
             crawlers,
             blob_upload_limit,
             console_url,

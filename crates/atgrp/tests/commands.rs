@@ -47,6 +47,8 @@ async fn host_with(vars: &[(&str, String)]) -> Running {
         ("HANDLE_DOMAIN", ".groups.test".into()),
         ("HANDLE_RESOLVERS", n.pds.clone()),
         ("PUBLIC_URL", url.clone()),
+        // Anyone may start a group, but where a test says otherwise.
+        ("INVITE_REQUIRED", "false".into()),
     ]);
     env.extend(vars.iter().cloned());
     let host = Arc::new(Host::open(Config::from(|k| env.get(k).cloned()).unwrap()).unwrap());
@@ -1049,4 +1051,152 @@ async fn prints_the_tools_the_host_counted() {
     let printed = ok(&env(&h, 0), &["admin", "stats", "--days", "1"]).await;
     let last = printed.lines().last().unwrap();
     assert_eq!(last, "tool\tmember_list\t1 calls, 1 failed");
+}
+
+/// A host where only its founders start groups, run by `admin`th account.
+async fn closed(admin: usize) -> Running {
+    host_with(&[
+        ("HOST_ADMINS", net().accounts[admin].did.clone()),
+        ("INVITE_REQUIRED", "true".into()),
+    ])
+    .await
+}
+
+#[tokio::test]
+async fn makes_invite_codes_and_founders_as_the_hosts_operator() {
+    let h = closed(0).await;
+    let (alice, bob) = (env(&h, 0), env(&h, 1));
+    let bob_did = net().accounts[1].did.clone();
+    let refused = fails(&bob, &["group", "create", "riders.groups.test"]).await;
+    assert!(refused.contains("NotAllowed"), "{refused}");
+
+    let code = ok(&alice, &["admin", "invite-code", "create"]).await;
+    let code = code.trim_end();
+    let listed = said(&ok(&alice, &["admin", "invite-code", "list"]).await);
+    let made = &listed["codes"][0];
+    assert_eq!(made["code"], code, "{listed}");
+    assert_eq!(
+        (&made["useCount"], &made["disabled"]),
+        (&json!(1), &json!(false))
+    );
+    assert_eq!(made["uses"], json!([]), "{listed}");
+
+    // Only the host's operators make and list them.
+    let refused = fails(&bob, &["admin", "invite-code", "create"]).await;
+    assert!(refused.contains("Forbidden"), "{refused}");
+    let refused = fails(&bob, &["admin", "founder", "list"]).await;
+    assert!(refused.contains("Forbidden"), "{refused}");
+
+    // A code that isn't one, then the code: bob starts a group.
+    let wrong = [
+        "group",
+        "create",
+        "riders.groups.test",
+        "--invite-code",
+        "nope",
+    ];
+    let refused = fails(&bob, &wrong).await;
+    assert!(refused.contains("InvalidInviteCode"), "{refused}");
+    let with = [
+        "group",
+        "create",
+        "riders.groups.test",
+        "--invite-code",
+        code,
+    ];
+    let made = ok(&bob, &with).await;
+    assert!(made.starts_with("group    riders.groups.test"), "{made}");
+    let listed = said(&ok(&alice, &["admin", "invite-code", "list"]).await);
+    let uses = &listed["codes"][0]["uses"];
+    assert_eq!(uses[0]["usedBy"], bob_did.as_str(), "{listed}");
+    let founders = said(&ok(&alice, &["admin", "founder", "list"]).await);
+    let founder = &founders["founders"][0];
+    assert_eq!(founder["did"], bob_did.as_str(), "{founders}");
+    assert_eq!(founder["inviteCode"], code, "{founders}");
+
+    // Taken out, then added back by handle, by an operator.
+    let undone = ["admin", "founder", "add", &bob_did, "--undo"];
+    assert_eq!(ok(&alice, &undone).await, format!("removed\t{bob_did}\n"));
+    let founders = said(&ok(&alice, &["admin", "founder", "list"]).await);
+    assert_eq!(founders["founders"], json!([]), "{founders}");
+    let handle = net().accounts[1].handle.clone();
+    let added = ok(&alice, &["admin", "founder", "add", &handle]).await;
+    assert_eq!(added, format!("added\t{bob_did}\n"));
+    let founders = ok(&alice, &["admin", "founder", "list", "--limit", "1"]).await;
+    let founder = &said(&founders)["founders"][0];
+    assert_eq!(
+        founder["admittedBy"],
+        net().accounts[0].did.as_str(),
+        "{founders}"
+    );
+
+    // Switched off, a code admits nobody; a page at a time, with a cursor.
+    let more = ok(&alice, &["admin", "invite-code", "create", "--uses", "3"]).await;
+    let more = more.trim_end();
+    let off = ["admin", "invite-code", "create", more, "--undo"];
+    assert_eq!(ok(&alice, &off).await, format!("disabled\t{more}\n"));
+    let page = said(&ok(&alice, &["admin", "invite-code", "list", "--limit", "1"]).await);
+    let first = &page["codes"][0];
+    assert_eq!(first["code"], more, "{page}");
+    assert_eq!(
+        (&first["useCount"], &first["disabled"]),
+        (&json!(3), &json!(true))
+    );
+    let cursor = page["cursor"].as_str().unwrap();
+    let rest = ["admin", "invite-code", "list", "--cursor", cursor];
+    let rest = said(&ok(&alice, &rest).await);
+    assert_eq!(rest["codes"][0]["code"], code, "{rest}");
+
+    let refused = fails(&alice, &["admin", "invite-code", "create", "--uses", "x"]).await;
+    assert!(refused.starts_with("--uses wants a number"), "{refused}");
+    let refused = fails(&alice, &["admin", "founder", "add"]).await;
+    assert!(refused.starts_with("usage:"), "{refused}");
+}
+
+#[tokio::test]
+async fn redeems_an_invite_code_before_importing_an_account() {
+    let h = closed(1).await;
+    let (alice, bob) = (env(&h, 0), env(&h, 1));
+    let alice_did = net().accounts[0].did.clone();
+    let nobody = ["account", "import", "nobody.invalid"];
+    let wrong = [&nobody[..], &["--invite-code", "nope"]].concat();
+    let refused = fails(&alice, &wrong).await;
+    assert!(refused.contains("InvalidInviteCode"), "{refused}");
+    // Redeemed first, whatever becomes of the import: here, an account
+    // that isn't there.
+    let code = ok(&bob, &["admin", "invite-code", "create"]).await;
+    let with = [&nobody[..], &["--invite-code", code.trim_end()]].concat();
+    fails(&alice, &with).await;
+    let founders = said(&ok(&bob, &["admin", "founder", "list"]).await);
+    assert_eq!(
+        founders["founders"][0]["did"],
+        alice_did.as_str(),
+        "{founders}"
+    );
+}
+
+#[tokio::test]
+async fn redeems_an_invite_code_at_the_host_a_group_moves_to() {
+    let (a, b) = (host().await, closed(1).await);
+    let (alice, bob) = (env(&a, 0), env(&b, 1));
+    ok(&alice, &["group", "create", "riders.groups.test"]).await;
+    let to = format!("{}/", b.url);
+    let said = fails(
+        &alice,
+        &["group", "move", "riders.groups.test", "--to", &to],
+    )
+    .await;
+    assert!(said.contains("NotAllowed"), "{said}");
+    let code = ok(&bob, &["admin", "invite-code", "create"]).await;
+    let with = [
+        "group",
+        "move",
+        "riders.groups.test",
+        "--to",
+        &to,
+        "--invite-code",
+        code.trim_end(),
+    ];
+    let said = ok(&alice, &with).await;
+    assert!(said.ends_with("switched on\n"), "{said}");
 }

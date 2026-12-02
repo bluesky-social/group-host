@@ -83,13 +83,17 @@ export const serviceAuth = async (pds, account, aud, lxm) => {
 /// `front` answers with (`front(consolePort, net, children)`): built, or
 /// with `live`, by the dev server, redrawn as its source changes. `pdsEnv`
 /// is the PDS's environment beyond this one's; `handleDomain`, the domain
-/// its groups' handles and addresses are under. Its parts, and `stop`.
+/// its groups' handles and addresses are under. Its host starts groups for
+/// anyone, unless `invites`: then only for its founders, as a host does by
+/// default. dan is its operator (HOST_ADMINS), so a founder; alice is not
+/// one, though Riders is hers all the same. Its parts, and `stop`.
 export async function start({
   accounts,
   front,
   pdsEnv = {},
   live = false,
-  handleDomain = '.groups.test'
+  handleDomain = '.groups.test',
+  invites = false
 }) {
   const children = [];
   const stop = () => children.reverse().forEach((c) => c.kill('SIGTERM'));
@@ -100,6 +104,12 @@ export async function start({
     });
     children.push(pds);
     const net = JSON.parse(await line(pds, (l) => l.startsWith('{"pds"')));
+    const account = (name) => {
+      const it = net.accounts.find((a) => a.handle === `${name}.test`);
+      if (!it) throw new Error(`${name}.test is not one of this world's accounts`);
+      return it;
+    };
+    const operator = invites ? account('dan') : null;
 
     const [hostPort, consolePort] = [await free(), await free()];
     const base = await front(consolePort, net, children);
@@ -126,7 +136,11 @@ export async function start({
         DNS_SERVERS: '127.0.0.1:1',
         // Every browser, page and command here is one address, asking far
         // more than any one person would.
-        RATE_LIMITS: 'off'
+        RATE_LIMITS: 'off',
+        // Anyone starts groups, as every flow and guide has them do, but
+        // in a world made to show the invite code it asks for.
+        INVITE_REQUIRED: String(invites),
+        ...(operator && { HOST_ADMINS: operator.did })
       }
     });
     children.push(server);
@@ -154,19 +168,29 @@ export async function start({
     children.push(web);
     await up(`http://127.0.0.1:${consolePort}/`);
 
-    // A group of alice's, as her own client would make one.
-    const alice = net.accounts.find((a) => a.handle === 'alice.test');
-    const lxm = 'org.atgrp.internal.createGroup';
-    const made = await fetch(`${host}/xrpc/${lxm}`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: `Bearer ${await serviceAuth(net.pds, alice, did, lxm)}`
-      },
-      body: JSON.stringify({ handle: `riders${handleDomain}`, displayName: 'Riders' })
+    /// `lxm` done as `who`, with service auth from their PDS: its answer.
+    const call = async (who, lxm, input) => {
+      const res = await fetch(`${host}/xrpc/${lxm}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${await serviceAuth(net.pds, who, did, lxm)}`
+        },
+        body: JSON.stringify(input)
+      });
+      if (!res.ok) throw new Error(`${lxm.split('.').at(-1)}: ${await res.text()}`);
+      return res.json();
+    };
+
+    // A group of alice's, as her own client would make one: on a host
+    // that asks for invites, its operator letting her in for it, then not.
+    const alice = account('alice');
+    if (operator) await call(operator, 'org.atgrp.internal.addFounder', { did: alice.did });
+    const riders = await call(alice, 'org.atgrp.internal.createGroup', {
+      handle: `riders${handleDomain}`,
+      displayName: 'Riders'
     });
-    if (!made.ok) throw new Error(`createGroup: ${await made.text()}`);
-    const riders = await made.json();
+    if (operator) await call(operator, 'org.atgrp.internal.removeFounder', { did: alice.did });
 
     return { base, host, did, net, riders: riders.did, apps: apps.origin, stop };
   } catch (e) {

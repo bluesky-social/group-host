@@ -648,15 +648,22 @@ async fn refuses_a_group_it_should_not_start() {
     .await;
     assert_eq!(bad.1["error"], "InvalidHandle");
 
-    // A host that names who may start groups starts none for anyone else.
-    let picky = start(&[("GROUP_FOUNDERS", "did:plc:someone")], false).await;
+    // A host that starts groups by invite starts none for anyone else.
+    let picky = start(
+        &[
+            ("INVITE_REQUIRED", "true"),
+            ("HOST_ADMINS", "did:plc:someone"),
+        ],
+        false,
+    )
+    .await;
     let [dave, _, _] = people(&picky).await;
     let said = post(&picky, &lxm, &body(json!({})), &[auth(&picky, &dave, &lxm)]).await;
     assert_eq!(
         (said.0, said.1["error"].as_str().unwrap()),
         (403, "NotAllowed")
     );
-    assert!(picky.host.may_found("did:plc:someone"));
+    assert!(picky.host.may_found("did:plc:someone").unwrap());
 
     // A group that is not one is not found.
     let (status, said) = get(

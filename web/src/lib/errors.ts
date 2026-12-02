@@ -37,6 +37,7 @@ const SAID: Record<string, () => string> = {
   InvalidArchive: m.error_invalid_archive,
   InvalidHandle: m.error_invalid_handle,
   InvalidInvite: m.error_invalid_invite,
+  InvalidInviteCode: m.error_invalid_invite_code,
   InvalidKey: m.error_invalid_key,
   InvalidName: m.error_invalid_name,
   InvalidOperation: m.error_invalid_operation,

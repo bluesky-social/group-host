@@ -2,7 +2,7 @@ import type * as getViewer from '#lib/lexicons/org/atgrp/internal/getViewer.ts';
 import type * as describeServer from '#lib/lexicons/com/atproto/server/describeServer.ts';
 import type { Actions, PageServerLoad } from './$types';
 import { fail, redirect } from '@sveltejs/kit';
-import { xrpc } from '#lib/data.ts';
+import { act, xrpc } from '#lib/data.ts';
 import { finished } from '#lib/handles.ts';
 import { refused } from '#lib/errors.ts';
 
@@ -24,9 +24,18 @@ export const load: PageServerLoad = async (event) => {
   return { actor: actor ?? null, domain: await domainOf(event) };
 };
 
-/** Starts the group, its founder the person signed in, and goes to its page. */
+/**
+ * An invite code spent, on a host that starts groups by invite; and the
+ * group started, its founder the person signed in, going to its page.
+ */
 export const actions: Actions = {
-  default: async (event) => {
+  redeem: async (event) => {
+    const form = await event.request.formData();
+    return act(event, 'org.atgrp.internal.redeemInviteCode', {
+      code: String(form.get('code') ?? '').trim()
+    });
+  },
+  create: async (event) => {
     const form = await event.request.formData();
     const text = (k: string) => String(form.get(k) ?? '').trim();
     const input = {

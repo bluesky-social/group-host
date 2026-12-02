@@ -63,6 +63,7 @@ group's and its person's limits.
 | every request, but those below that have their own | 3000 | 5 minutes | address |
 | `com.atproto.sync.getRepo`, `com.atproto.sync.getRecord`, together | 6000 | 5 minutes | address |
 | `createGroup`, `provisionGroup` | 100 | 5 minutes | address |
+| `redeemInviteCode` | 30 | 5 minutes | address |
 | `/oauth/par` | 300 | 5 minutes | address |
 | `/mcp/register` | 30 | 5 minutes | address |
 | `/console/login`, `/console/move/login`, together | 30 | 5 minutes | address |

@@ -27,12 +27,15 @@ pub const USAGE: &str = "usage: atgrp <group> <action> <arguments>
 
 group
   group create <handle> [--display-name <name>] [--description <words>] [--join-policy open|approval|invite]
-                         start a group, run by you
+          [--invite-code <code>]
+                         start a group, run by you; with --invite-code, first become one
+                         who may start groups here
   group show <group>     a group as you may see it: its roles, members and spaces
   group seed <handle>    a group to try things on: two rules, a moderator role, and an
                          invite for each handle in ATGRP_SEED_INVITE
-  group move <group> --to <address> [--to-did <did>]
-                         move a group, whole, from this host to the one at <address>
+  group move <group> --to <address> [--to-did <did>] [--invite-code <code>]
+                         move a group, whole, from this host to the one at <address>,
+                         redeeming the invite code there first if given
   group deactivate <group> [--undo]
                          switch a group off, so nothing reads or writes it, or with
                          --undo switch it back on
@@ -111,8 +114,20 @@ admin
   admin stats [--days <n>]
                          how the host is used, day by day, and what it holds; for the
                          host's operators
+  admin invite-code create [--uses <n>]
+                         make an invite code that lets <n> people (1 by default) start
+                         groups here; for the host's operators
+  admin invite-code create <code> --undo
+                         switch an invite code off; who it let in stays in
+  admin invite-code list [--limit <n>] [--cursor <cursor>]
+                         the invite codes, newest first, and how many of each are used
+  admin founder add <person> [--undo]
+                         let someone start groups here, or with --undo no longer; their
+                         groups stay
+  admin founder list [--limit <n>] [--cursor <cursor>]
+                         who may start groups here, newest first, and how each came in
 account
-  account import <account> [--address <label>]
+  account import <account> [--address <label>] [--invite-code <code>]
                          move an account from its server here, its spaces with it, to
                          become a group run by you; its server emails a code
   account import <account> --code <code>
@@ -606,16 +621,21 @@ pub async fn run(args: &[String], env: &Env) -> Result<String> {
     match words.as_slice() {
         [] | ["help" | "--help" | "-h"] => Ok(USAGE.to_string()),
         ["group", "create", rest @ ..] => {
-            let a = parse(rest, &["display-name", "description", "join-policy"])?;
+            let a = parse(
+                rest,
+                &["display-name", "description", "join-policy", "invite-code"],
+            )?;
             let [handle] = a.take()?;
-            create_group(&signed_in(env).await?, &host, handle, &a.flags).await
+            let me = signed_in(env).await?;
+            redeem(&me, &host, &a).await?;
+            create_group(&me, &host, handle, &a.flags).await
         }
         ["group", "seed", rest @ ..] => {
             let [handle] = parse(rest, &[])?.take()?;
             seed(&signed_in(env).await?, &host, handle, &env.seed_invite).await
         }
         ["group", "move", rest @ ..] => {
-            let a = parse(rest, &["to", "to-did"])?;
+            let a = parse(rest, &["to", "to-did", "invite-code"])?;
             let [group] = a.take()?;
             let to = a.flags.get("to").ok_or_else(usage)?.trim_end_matches('/');
             let did = a.flags.get("to-did").map(|d| d.to_string());
@@ -624,16 +644,20 @@ pub async fn run(args: &[String], env: &Env) -> Result<String> {
                 url: to.to_string(),
                 did,
             };
-            migrate(&signed_in(env).await?, &host, &dest, group).await
+            let me = signed_in(env).await?;
+            redeem(&me, &dest, &a).await?;
+            migrate(&me, &host, &dest, group).await
         }
         ["group", "delete", rest @ ..] => {
             let [group] = parse(rest, &[])?.take()?;
             delete(&signed_in(env).await?, &host, group).await
         }
         ["account", "import", rest @ ..] => {
-            let a = parse(rest, &["address", "code"])?;
+            let a = parse(rest, &["address", "code", "invite-code"])?;
             let [account] = a.take()?;
-            import(&signed_in(env).await?, &host, env, account, &a).await
+            let me = signed_in(env).await?;
+            redeem(&me, &host, &a).await?;
+            import(&me, &host, env, account, &a).await
         }
         ["admin", "logs", rest @ ..] => {
             let a = parse(rest, &["trace", "message", "level", "min-ms", "limit"])?;
@@ -655,6 +679,41 @@ pub async fn run(args: &[String], env: &Env) -> Result<String> {
             let said = me.query(&host, &internal("getStats"), &asked).await?;
             Ok(stats_lines(&said))
         }
+        ["admin", "invite-code", "create", rest @ ..] => {
+            let (undo, rest) = undo(rest);
+            let a = parse(&rest, &["uses"])?;
+            let me = signed_in(env).await?;
+            if undo {
+                let [code] = a.take()?;
+                let body = json!({"code": code});
+                me.call(&host, &internal("disableInviteCode"), &body)
+                    .await?;
+                return Ok(format!("disabled\t{code}\n"));
+            }
+            let [] = a.take()?;
+            let uses = a.flags.get("uses").copied().unwrap_or("1");
+            let uses: u32 = uses.parse().map_err(|_| anyhow!("--uses wants a number"))?;
+            let body = json!({"useCount": uses});
+            let said = me.call(&host, &internal("createInviteCode"), &body).await?;
+            Ok(format!("{}\n", text(&said["code"])))
+        }
+        ["admin", "invite-code", "list", rest @ ..] => {
+            page(env, &host, rest, "listInviteCodes").await
+        }
+        ["admin", "founder", "add", rest @ ..] => {
+            let (undo, rest) = undo(rest);
+            let [person] = parse(&rest, &[])?.take()?;
+            let me = signed_in(env).await?;
+            let did = me.resolve(&host, person).await?;
+            let (nsid, done) = match undo {
+                false => ("addFounder", "added"),
+                true => ("removeFounder", "removed"),
+            };
+            me.call(&host, &internal(nsid), &json!({"did": did}))
+                .await?;
+            Ok(format!("{done}\t{did}\n"))
+        }
+        ["admin", "founder", "list", rest @ ..] => page(env, &host, rest, "listFounders").await,
         [group, action, rest @ ..] => {
             let name = format!("{group}_{action}").replace('-', "_");
             let tools = group_host_mcp::tools();
@@ -666,6 +725,34 @@ pub async fn run(args: &[String], env: &Env) -> Result<String> {
         }
         [other] => bail!("no command {other}\n\n{USAGE}"),
     }
+}
+
+/// `rest` without a `--undo`, and whether it had one.
+fn undo<'a>(rest: &[&'a str]) -> (bool, Vec<&'a str>) {
+    let kept: Vec<&str> = rest.iter().copied().filter(|a| *a != "--undo").collect();
+    (kept.len() != rest.len(), kept)
+}
+
+/// Redeems the `--invite-code` given, if one is, at `host`: so `me` may
+/// start groups there.
+async fn redeem(me: &Client, host: &Host, a: &Args<'_>) -> Result<()> {
+    if let Some(code) = a.flags.get("invite-code") {
+        let body = json!({"code": code});
+        me.call(host, &internal("redeemInviteCode"), &body).await?;
+    }
+    Ok(())
+}
+
+/// A page of one of the host's own lists, `nsid`, as its operator, from
+/// `--limit` and `--cursor`: what it answers, as JSON, as the other lists
+/// print it.
+async fn page(env: &Env, host: &Host, rest: &[&str], nsid: &str) -> Result<String> {
+    let a = parse(rest, &["limit", "cursor"])?;
+    let [] = a.take()?;
+    let asked: Vec<(&str, &str)> = a.flags.iter().map(|(k, v)| (*k, *v)).collect();
+    let me = signed_in(env).await?;
+    let said = me.query(host, &internal(nsid), &asked).await?;
+    Ok(format!("{}\n", serde_json::to_string_pretty(&said)?))
 }
 
 /// The lines `getLogs` answered, each as the host logged it, one to a

@@ -587,6 +587,31 @@ pub const MIGRATIONS: &[&str] = &[
     UPDATE oauth_token SET scope = upgraded_scope(scope);
     UPDATE oauth_request SET scope = upgraded_scope(scope) WHERE scope IS NOT NULL;
 ",
+    // The people the host starts groups for, each admitted by an operator
+    // or a code, newest last; the codes, and who used each, once.
+    "
+    CREATE TABLE founder (
+        id INTEGER PRIMARY KEY,
+        did TEXT NOT NULL UNIQUE,
+        admitted_at INTEGER NOT NULL,
+        admitted_by TEXT,
+        invite_code TEXT
+    );
+    CREATE TABLE invite_code (
+        id INTEGER PRIMARY KEY,
+        code TEXT NOT NULL UNIQUE,
+        use_count INTEGER NOT NULL,
+        disabled INTEGER NOT NULL DEFAULT 0,
+        created_by TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+    CREATE TABLE invite_code_use (
+        code TEXT NOT NULL REFERENCES invite_code (code),
+        used_by TEXT NOT NULL,
+        used_at INTEGER NOT NULL,
+        PRIMARY KEY (code, used_by)
+    );
+",
 ];
 
 const NEW_ACCOUNT: &str = "INSERT INTO account (did, handle, signing_key, kem_key, created_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (handle) DO NOTHING";
@@ -1111,6 +1136,12 @@ fn upgraded_scope(ctx: &mut rusqlite::functions::Context) -> rusqlite::Result<St
     Ok(crate::scopes::upgraded(&ctx.get::<String>(0)?))
 }
 
+/// Gives `conn` the functions [`MIGRATIONS`] call.
+pub(crate) fn migration_functions(conn: &Connection) -> rusqlite::Result<()> {
+    let pure = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    conn.create_scalar_function("upgraded_scope", 1, pure, upgraded_scope)
+}
+
 impl Store {
     /// The database at `path`, made or brought up to date. `:memory:` for
     /// one that lasts as long as the process.
@@ -1119,8 +1150,7 @@ impl Store {
         let mut conn = Connection::open(path).context(opening)?;
         conn.pragma_update(None, "journal_mode", "wal")?;
         conn.pragma_update(None, "foreign_keys", true)?;
-        let pure = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
-        conn.create_scalar_function("upgraded_scope", 1, pure, upgraded_scope)?;
+        migration_functions(&conn)?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
         let tx = conn.transaction()?;
         for (i, migration) in (0..).zip(MIGRATIONS).skip(version as usize) {

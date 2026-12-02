@@ -4,6 +4,7 @@
   import Title from '#lib/atoms/Title.svelte';
   import MoveSignIn from '#lib/molecules/MoveSignIn.svelte';
   import AccountMove from '#lib/organisms/AccountMove.svelte';
+  import InviteCodeForm from '#lib/organisms/InviteCodeForm.svelte';
   import SignIn from '#lib/molecules/SignIn.svelte';
   import Page from '#lib/templates/Page.svelte';
   let { data, form } = $props();
@@ -28,7 +29,7 @@
     <p>{m.route_move_sign_in_first()}</p>
     <p><SignIn /></p>
   {:else if !data.actor.canCreateGroup}
-    <p>{m.route_move_not_allowed()}</p>
+    <InviteCodeForm failed={form?.failed} />
   {:else if !data.moving}
     <p>{m.route_move_intro()}</p>
     {@render backUp()}

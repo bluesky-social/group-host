@@ -35,8 +35,15 @@ export const load: PageServerLoad = async (event) => {
 
 const text = (form: FormData, key: string) => String(form.get(key) ?? '').trim();
 
-/** Starting the move, finishing it with the emailed code, and stopping. */
+/**
+ * An invite code spent, on a host that starts groups by invite; starting
+ * the move, finishing it with the emailed code, and stopping.
+ */
 export const actions: Actions = {
+  redeem: async (event) => {
+    const form = await event.request.formData();
+    return act(event, 'org.atgrp.internal.redeemInviteCode', { code: text(form, 'code') });
+  },
   start: async (event) => {
     const form = await event.request.formData();
     return act(

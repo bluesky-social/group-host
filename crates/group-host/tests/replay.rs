@@ -905,6 +905,31 @@ async fn the_console() {
     let heard = act(bob, &int("deleteGroup"), Some(json!({"group": bikers}))).await;
     expect("deleteGroup", &heard, 200, json!("<object>"));
 
+    // On a host that starts groups by invite, a code redeemed from the
+    // form on /new or /move (`redeem`), trimmed by the console; read as
+    // far as `ok`, a refusal by its name.
+    let (op, closed) = operated().await;
+    let closed = &closed;
+    let [dana, erin, _] = people(closed).await;
+    let code = "host-test-aaaaa-bbbbb";
+    let now = group_host::time::now_millis();
+    let made = closed.host.store.create_invite_code(code, 1, &op.did, now);
+    made.unwrap();
+    let redeem = |who: &Authority| {
+        let target = xrpc(&int("redeemInviteCode"), "");
+        let headers = console(closed, who);
+        let body = Body::Json(json!({"code": code}));
+        async move { send(closed, "POST", &target, &headers, body).await }
+    };
+    expect(
+        "redeemInviteCode",
+        &redeem(&dana).await,
+        200,
+        json!("<object>"),
+    );
+    let heard = redeem(&erin).await;
+    refused("redeemInviteCode", &heard, 400, "InvalidInviteCode");
+
     // Signing out, a form from the browser, which sends its `Origin`.
     let mut headers = vec![cookie(h, alice), ("origin", "https://host.test".into())];
     headers.push(("content-type", "application/x-www-form-urlencoded".into()));
@@ -916,13 +941,18 @@ async fn the_console() {
 // for each call, its query encoded by atproto's client; and writes as
 // the group through a DPoP session of its own.
 
-/// A host whose operator is Alice, signed in at a directory it reads:
-/// Alice, and the host.
+/// A host whose operator is Alice, signed in at a directory it reads,
+/// starting groups by invite: Alice, and the host.
 async fn operated() -> (Authority, Running) {
     let directory = start(&[], false).await;
     let [alice, ..] = people(&directory).await;
     let plc = directory.host.config.plc_url.clone();
-    let h = start(&[("PLC_URL", &plc), ("HOST_ADMINS", &alice.did)], false).await;
+    let vars = [
+        ("PLC_URL", plc.as_str()),
+        ("HOST_ADMINS", alice.did.as_str()),
+        ("INVITE_REQUIRED", "true"),
+    ];
+    let h = start(&vars, false).await;
     (alice, h)
 }
 
@@ -1281,6 +1311,52 @@ async fn the_atgrp_command() {
     let stats = json!({"host": {"groups": "<number>", "deactivated": "<number>", "spaces": "<number>", "blobBytes": "<number>"},
         "days": "<array>", "routes": "<array>", "tools": "<array>"});
     expect("getStats", &heard, 200, stats);
+
+    // `admin invite-code create`, `list` and `create <code> --undo`;
+    // `admin founder add`, `add --undo` and `list`, a person named by
+    // DID asking nothing more; and `--invite-code` on `group create`,
+    // `group move` and `account import`, redeemed first.
+    let [bob, carol, _] = people(h).await;
+    let as_op = |nsid: &str| [auth_for(&alice, &h.host.config.service_did, nsid)];
+    let lxm = int("createInviteCode");
+    let made = Body::Json(json!({"useCount": 1}));
+    let heard = send(h, "POST", &xrpc(&lxm, ""), &as_op(&lxm), made).await;
+    expect("createInviteCode", &heard, 200, json!({"code": "<string>"}));
+    let code = heard.json()["code"].as_str().unwrap().to_string();
+    let lxm = int("listInviteCodes");
+    let q = form(&[("limit", "10")]);
+    let heard = send(h, "GET", &xrpc(&lxm, &q), &as_op(&lxm), Body::Empty).await;
+    let codes = json!({"codes": {"<every>": {"code": "<string>", "useCount": "<number>",
+        "disabled": "<bool>", "createdAt": "<string>", "uses": "<array>"}}});
+    expect("listInviteCodes", &heard, 200, codes);
+    let lxm = int("redeemInviteCode");
+    let heard = send(
+        h,
+        "POST",
+        &xrpc(&lxm, ""),
+        &[bearer(h, &bob, &lxm)],
+        Body::Json(json!({"code": code})),
+    )
+    .await;
+    expect("redeemInviteCode", &heard, 200, json!("<object>"));
+    let lxm = int("disableInviteCode");
+    let body = Body::Json(json!({"code": code}));
+    let heard = send(h, "POST", &xrpc(&lxm, ""), &as_op(&lxm), body).await;
+    expect("disableInviteCode", &heard, 200, json!("<object>"));
+    for name in ["addFounder", "removeFounder", "addFounder"] {
+        let lxm = int(name);
+        let body = Body::Json(json!({"did": carol.did}));
+        let heard = send(h, "POST", &xrpc(&lxm, ""), &as_op(&lxm), body).await;
+        expect(name, &heard, 200, json!("<object>"));
+    }
+    let lxm = int("listFounders");
+    let q = form(&[("limit", "10")]);
+    let heard = send(h, "GET", &xrpc(&lxm, &q), &as_op(&lxm), Body::Empty).await;
+    let founders = json!({"founders": [
+        {"did": carol.did, "admittedAt": "<string>", "admittedBy": alice.did},
+        {"did": bob.did, "admittedAt": "<string>", "inviteCode": code},
+    ]});
+    expect("listFounders", &heard, 200, founders);
 }
 
 // MCP clients (an assistant connecting to `/mcp`, as the e2e's

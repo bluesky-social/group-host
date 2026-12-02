@@ -134,11 +134,14 @@ look *args:
     node harness/look/look.mjs "$@"
 
 # A world for `just look` to draw over, kept up until ctrl-c: each look
-# then takes seconds, not the half minute starting one does.
-look-up:
+# then takes seconds, not the half minute starting one does. `just look-up
+# --invites` keeps one whose host asks for an invite code, for looks given
+# --invites.
+[positional-arguments]
+look-up *args:
     {{cargo}} build -p group-host -p atgrp
     cd web && npm run lex
-    node harness/look/look.mjs --up
+    node harness/look/look.mjs --up "$@"
 
 # The atgrp command.
 atgrp *args:

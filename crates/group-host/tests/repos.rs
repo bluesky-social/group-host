@@ -573,8 +573,9 @@ async fn describes_itself_as_a_pds_that_names_groups_under_its_domain() {
         described["availableUserDomains"],
         serde_json::json!([".groups.test"])
     );
-    // Nobody signs up here: a group is made for someone.
-    assert_eq!(described["inviteCodeRequired"], true);
+    // Nobody signs up here: a group is made for someone, by invite only
+    // as the host says (`founders`).
+    assert_eq!(described["inviteCodeRequired"], false);
     assert_eq!(
         described["blobUploadLimit"],
         h.host.config.blob_upload_limit

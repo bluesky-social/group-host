@@ -26,7 +26,7 @@ pub async fn get_viewer(State(host): State<Arc<Host>>, headers: HeaderMap) -> An
     let Some(me) = caller(&host, &headers, &format!("{INTERNAL}.getViewer")).await? else {
         return Ok(Json(json!({ "signUpAt": signup })));
     };
-    let mut actor = json!({"did": me, "canCreateGroup": host.may_found(&me)});
+    let mut actor = json!({"did": me, "canCreateGroup": host.may_found(&me)?});
     let doc = host.identity.document_now(&me).await.ok();
     if let Some(handle) = doc.as_deref().and_then(did::handle) {
         actor["handle"] = json!(handle);
@@ -120,7 +120,7 @@ pub async fn get_actor(
     }
     let mut view = host.actor_view(actor).await;
     if actor == me {
-        view["canCreateGroup"] = json!(host.may_found(&me));
+        view["canCreateGroup"] = json!(host.may_found(&me)?);
     }
     Ok(Json(view))
 }

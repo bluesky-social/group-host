@@ -596,7 +596,7 @@ async fn refuses_the_account_signed_in_a_did_web_and_one_whose_did_names_no_key(
 
 #[tokio::test]
 async fn moves_accounts_only_for_whom_the_host_starts_groups() {
-    let w = world_with("harbor.old.test", &[("GROUP_FOUNDERS", "did:plc:someone")]).await;
+    let w = world_with("harbor.old.test", &[("INVITE_REQUIRED", "true")]).await;
     assert_eq!(
         error(&w.start(&w.people[0], json!({})).await),
         (403, "NotAllowed")

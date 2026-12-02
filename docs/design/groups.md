@@ -49,14 +49,45 @@ requests, invites, tokens, recovery keys and moderation state.
 `createGroup` starts a group with the caller as founder and first
 admin. The caller signs in with service auth from their own PDS
 ([service auth](https://atproto.com/specs/xrpc)) or with the console's
-session cookie. `GROUP_FOUNDERS` lists who the host starts groups for
-(anyone when empty), and anyone else gets `NotAllowed`. An app named in
-`PROVISIONING_CLIENTS` may also start one for a person signed in to it,
-with `provisionGroup`, and gets an OAuth session on the new group
-narrowed to the founder's roles
+session cookie. An app named in `PROVISIONING_CLIENTS` may also start
+one for a person signed in to it, with `provisionGroup`, and gets an
+OAuth session on the new group narrowed to the founder's roles
 ([signing in](signing-in.md#apps-that-start-groups)). An account brought here
 from elsewhere becomes a group too
 ([moving](moving.md#bringing-an-account-here-as-a-group)).
+
+A host starts groups only for its founders, unless its operator sets
+`INVITE_REQUIRED=false`. Anyone else gets `NotAllowed`, whether they
+start a group, have an app start one, move a group here or bring an
+account. The same check answers `canCreateGroup` in `getViewer` and
+`getActor`, so the console knows to ask for a code first.
+
+There are three ways to be a founder:
+
+- Be an operator. The accounts `HOST_ADMINS` names are always founders,
+  so a fresh closed host has someone who can start its first group.
+- Redeem an invite code (`redeemInviteCode`). An operator makes one with
+  a number of uses, from 1 to 10,000, and hands it out. A code looks like
+  `groups-example-com-k3j9x-a8q2m`: the host's domain, then two runs of
+  five characters. Redeeming spends one use and makes the caller a
+  founder in one step. Someone who's already a founder spends nothing.
+- Be added by an operator (`addFounder`).
+
+A code that doesn't exist, is disabled, has no uses left, or was already
+used by the same person is refused with `InvalidInviteCode`. That last
+rule matters for a code with many uses. Without it, a founder an
+operator removed could just redeem the same code again.
+
+Removing a founder only stops them starting new groups. Groups they
+already started stay, and so does their place in them. Disabling a code
+stops new redemptions, and the founders it already admitted stay
+founders.
+
+The host lets in a person and not a group. A founder may start as many
+groups as they like, each held to the `createGroup` limit
+([limits](limits.md)). Counting groups per code would mean a code per
+group, and someone moving three groups here would need three. An
+operator who trusts a person once can just trust them.
 
 ## What each person sees, and finding a group
 

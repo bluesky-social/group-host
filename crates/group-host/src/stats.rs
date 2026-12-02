@@ -399,6 +399,7 @@ mod tests {
         let migrations = crate::store::MIGRATIONS;
         let before = migrations.len() - 1;
         let conn = Connection::open(&path).unwrap();
+        crate::store::migration_functions(&conn).unwrap();
         for m in &migrations[..before] {
             conn.execute_batch(m).unwrap();
         }

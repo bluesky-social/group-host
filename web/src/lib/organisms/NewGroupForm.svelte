@@ -52,7 +52,7 @@
   });
 </script>
 
-<form class="stack" method="post">
+<form class="stack" method="post" action="?/create">
   {#if failed}<p class="danger">{failed}</p>{/if}
   <label class="field">
     {m.new_group_form_name()}

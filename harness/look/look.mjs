@@ -25,8 +25,8 @@
 //                           last the one in use, the others to switch to
 //   --seed <name|file>      runs a seed first: one of harness/look/seeds
 //                           by name (full, long, waiting, apps, reports,
-//                           moving, and the guides' own), or a file of
-//                           your own. On a kept world each runs once
+//                           invite-code, moving, and the guides' own), or
+//                           a file of your own. On a kept world each runs once
 //   --click <selector>      click it first (a button that opens a dialog
 //                           or a menu), in turn; then only the screen is
 //                           shot, not the whole page
@@ -42,6 +42,13 @@
 //   --text                  beside each size's pictures, what they show
 //                           as text: the accessibility tree of the page,
 //                           or of --element, as <name>-<size>.txt
+//   --invites               a world whose host starts groups by invite
+//                           (INVITE_REQUIRED), dan its operator and alice
+//                           no founder, to see the invite code /new and
+//                           /move ask for; `--seed invite-code` makes one.
+//                           With --up, kept so. A look uses a kept world
+//                           only if it was started the same way, with
+//                           --invites or without; else it starts its own
 //
 // A seed is a module whose default export is given `tools` below and
 // writes what a page should show: `atgrp(name, ...args)` runs the
@@ -103,6 +110,7 @@ let up = false;
 let out = join(root, 'target/look');
 let name;
 let text = false;
+let invites = false;
 const argv = process.argv.slice(2);
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
@@ -123,6 +131,7 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === '--out') out = resolve(next());
   else if (a === '--name') name = next();
   else if (a === '--text') text = true;
+  else if (a === '--invites') invites = true;
   else if (a === '--all') for (const s of ['desktop', 'phone', 'light', 'dark']) sides.add(s);
   else if (/^--(desktop|phone|light|dark)$/.test(a)) sides.add(a.slice(2));
   else if (a.startsWith('--')) fail(`${a}: no such option`);
@@ -164,7 +173,7 @@ async function keptWorld() {
 /// A world of its own: started, and how to stop it.
 async function newWorld() {
   say('starting a world: the PDS, the host, the console (`just look-up` keeps one)');
-  const w = await start({ accounts: ACCOUNTS, front: tlsFront, live: true });
+  const w = await start({ accounts: ACCOUNTS, front: tlsFront, live: true, invites });
   const { net } = w;
   return {
     world: {
@@ -176,6 +185,7 @@ async function newWorld() {
       accounts: net.accounts,
       riders: w.riders,
       apps: w.apps,
+      invites,
       seeded: [],
       signedIn: {}
     },
@@ -205,7 +215,10 @@ if (up) {
   await new Promise(() => {});
 }
 
-const own = (await keptWorld()) ? null : await newWorld();
+// A kept world of the kind asked for, with invites or without; else one
+// of its own.
+const fits = (w) => w && !!w.invites === invites;
+const own = fits(await keptWorld()) ? null : await newWorld();
 const world = own?.world ?? (await keptWorld());
 const save = () => {
   if (!own) writeFileSync(kept, JSON.stringify(world, null, 2));

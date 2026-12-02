@@ -53,6 +53,8 @@ pub const BY_ADDRESS: Limit = limit!("address", 3000, 5 * MINUTE);
 pub const SYNC_REPO: Limit = limit!("sync-repo", 6000, 5 * MINUTE);
 /// Groups made from one address, each an identity in the directory.
 pub const NEW_GROUPS: Limit = limit!("new-groups", 100, 5 * MINUTE);
+/// Invite codes tried from one address, so that none is found by trying.
+pub const REDEEM: Limit = limit!("redeem", 30, 5 * MINUTE);
 /// An app's pushed request, which may fetch its metadata, from one
 /// address.
 pub const PUSHED: Limit = limit!("pushed", 300, 5 * MINUTE);
@@ -246,6 +248,7 @@ fn by_path(path: &str) -> &'static [Limit] {
         "/xrpc/org.atgrp.internal.createGroup" | "/xrpc/org.atgrp.internal.provisionGroup" => {
             &[BY_ADDRESS, NEW_GROUPS]
         }
+        "/xrpc/org.atgrp.internal.redeemInviteCode" => &[BY_ADDRESS, REDEEM],
         "/oauth/par" => &[BY_ADDRESS, PUSHED],
         "/mcp/register" => &[BY_ADDRESS, REGISTER],
         "/console/login" | "/console/move/login" => &[BY_ADDRESS, SIGN_IN],

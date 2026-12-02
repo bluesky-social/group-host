@@ -2,6 +2,7 @@
   import { ParaglideMessage } from '@inlang/paraglide-js-svelte';
   import { m } from '#lib/paraglide/messages.js';
   import Title from '#lib/atoms/Title.svelte';
+  import InviteCodeForm from '#lib/organisms/InviteCodeForm.svelte';
   import NewGroupForm from '#lib/organisms/NewGroupForm.svelte';
   import SignIn from '#lib/molecules/SignIn.svelte';
   import Page from '#lib/templates/Page.svelte';
@@ -15,7 +16,7 @@
     <p>{m.route_new_sign_in_first()}</p>
     <p><SignIn /></p>
   {:else if !data.actor.canCreateGroup}
-    <p>{m.route_new_not_allowed()}</p>
+    <InviteCodeForm failed={form?.failed} />
   {:else}
     <NewGroupForm failed={form?.failed} domain={data.domain} />
     <p>

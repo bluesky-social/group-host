@@ -60,7 +60,7 @@
       "errors": [
         {
           "name": "NotAllowed",
-          "description": "This host doesn't start groups for the caller."
+          "description": "This host starts groups by invite, and the caller is none of its founders: they redeem an invite code (redeemInviteCode) first."
         },
         {
           "name": "AlreadyHere",

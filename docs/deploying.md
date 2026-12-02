@@ -75,13 +75,13 @@ Compose reads these and passes each to the host under the name the host knows:
 | `GROUP_HOST_DOMAIN` | host `PUBLIC_URL` as `https://<domain>`, console `ORIGIN` the same | required |
 | `GROUP_HOST_HANDLE_DOMAIN` | `HANDLE_DOMAIN`, with its leading dot | required |
 | `GROUP_HOST_PLC_URL` | `PLC_URL` | `https://plc.directory` |
-| `GROUP_HOST_FOUNDERS` | `GROUP_FOUNDERS` | anyone may start a group |
+| `GROUP_HOST_INVITE_REQUIRED` | `INVITE_REQUIRED`, `false` to let anyone start a group ([letting people start groups](#letting-people-start-groups)) | `true` |
 | `GROUP_HOST_PROVISIONING_CLIENTS` | `PROVISIONING_CLIENTS` | none |
 | `GROUP_HOST_CRAWLERS` | `PDS_CRAWLERS` | none |
 | `GROUP_HOST_SIGNUP_PDS` | `SIGNUP_PDS` | `https://bsky.social` |
 | `GROUP_HOST_BLOB_UPLOAD_LIMIT` | host `BLOB_UPLOAD_LIMIT` and console `BODY_SIZE_LIMIT` | `52428800` |
 | `GROUP_HOST_LOG` | `RUST_LOG` | `info` |
-| `GROUP_HOST_ADMINS` | `HOST_ADMINS`, the operators who read its logs and stats | none |
+| `GROUP_HOST_ADMINS` | `HOST_ADMINS`, the operators who read its logs and stats and may always start groups | none |
 | `GROUP_HOST_LOGS_KEEP` | `LOGS_KEEP` | `500000` |
 | `GROUP_HOST_RATE_LIMITS` | `RATE_LIMITS`, `on` or `off` ([limits](design/limits.md)) | `on` |
 | `GROUP_HOST_SERVICE_NAME`, `GROUP_HOST_LOGO_URL`, `GROUP_HOST_HOME_URL`, `GROUP_HOST_PRIVACY_POLICY_URL`, `GROUP_HOST_TERMS_OF_SERVICE_URL`, `GROUP_HOST_SUPPORT_URL`, `GROUP_HOST_CONTACT_EMAIL`, `GROUP_HOST_BACKGROUND_LIGHT_URL`, `GROUP_HOST_BACKGROUND_DARK_URL`, `GROUP_HOST_PRIMARY_COLOR`, `GROUP_HOST_PRIMARY_COLOR_DARK`, `GROUP_HOST_PALETTE` | the same without `GROUP_HOST_`, how the host shows itself ([config](reference/config.md#how-it-shows-itself)) | the console's own name and colours, no logo, links or backgrounds |
@@ -190,6 +190,26 @@ https:// {
 ```
 
 Before it serves a group at its domain, the host checks that the domain reaches it by asking `https://<domain>/xrpc/com.atproto.server.describeServer` for its own DID. If your host can't reach its own public addresses from inside, it asks `DOMAIN_CHECK_AT` instead, with the domain as the `Host`.
+
+## Letting people start groups
+
+A new host starts groups only for its founders. Its operators (`GROUP_HOST_ADMINS`) are always founders, so you can start one as soon as it's up. Anyone else needs an invite code, or you add them yourself.
+
+To hand out a code that five people may use, run `atgrp` signed in as an operator:
+
+```sh
+atgrp admin invite-code create --uses 5
+```
+
+It prints the code, like `group-example-com-k3j9x-a8q2m`. Someone redeems it in the console's Start a group or Move pages, or with `--invite-code` on `atgrp group create`, `group move` or `account import`. That makes them a founder for good, so they won't need a code again. `atgrp admin invite-code list` shows each code and who used it.
+
+To make someone a founder without a code:
+
+```sh
+atgrp admin founder add alice.example.com
+```
+
+For an open host, where anyone signed in may start a group, set `GROUP_HOST_INVITE_REQUIRED=false`. The [command reference](reference/cli.md) has the rest of `atgrp admin`.
 
 ## Checking it is up
 
