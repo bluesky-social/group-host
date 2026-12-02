@@ -8,12 +8,24 @@
    * the host said of the last try, if it refused it.
    */
   type Moving = { did: string; handle?: string; pds?: string };
-  type Plan = { handle: string; label: string; keeps: boolean; refused?: unknown };
+  type Plan = {
+    handle: string;
+    address: string;
+    label: string;
+    keeps: boolean;
+    refused?: unknown;
+  };
   let { moving, plan, failed }: { moving: Moving; plan: Plan | null; failed?: string } = $props();
   const name = $derived(moving.handle ?? moving.did);
+  /** The domain its address is under, after the label typed. */
+  const domain = $derived(plan ? plan.address.slice(plan.label.length) : '');
 </script>
 
 {#snippet account()}<span class="mono">@{name}</span>{/snippet}
+
+{#snippet cancel()}<button class="quiet" type="submit" formaction="?/cancel" formnovalidate
+    >{m.account_move_cancel()}</button
+  >{/snippet}
 
 <div class="stack">
   {#if failed}<p class="danger">{failed}</p>{/if}
@@ -34,14 +46,22 @@
     <form class="stack" method="get">
       <label class="field">
         {m.account_move_address()}
-        <input name="address" value={plan.label} maxlength="63" pattern="[A-Za-z0-9\-]+" />
+        <span class="address">
+          <input name="address" value={plan.label} maxlength="63" pattern="[A-Za-z0-9\-]+" />
+          <span class="mute mono">{domain}</span>
+        </span>
       </label>
-      <button class="quiet" type="submit">{m.account_move_check()}</button>
+      <div class="actions start">
+        <button class="quiet" type="submit">{m.account_move_check()}</button>
+      </div>
     </form>
     <form class="stack" method="post" action="?/start">
       <input type="hidden" name="address" value={plan.label} />
       <p>{m.account_move_copy_body()}</p>
-      <button type="submit" disabled={!!plan.refused}>{m.account_move_copy()}</button>
+      <div class="actions start">
+        {@render cancel()}
+        <button type="submit" disabled={!!plan.refused}>{m.account_move_copy()}</button>
+      </div>
     </form>
   {:else}
     <p><ParaglideMessage message={m.account_move_copied} {account} /></p>
@@ -50,10 +70,10 @@
         >{m.account_move_code()}
         <input name="code" required autocomplete="one-time-code" maxlength="64" /></label
       >
-      <button type="submit">{m.account_move_finish()}</button>
+      <div class="actions start">
+        {@render cancel()}
+        <button type="submit">{m.account_move_finish()}</button>
+      </div>
     </form>
   {/if}
-  <form method="post" action="?/cancel">
-    <button class="quiet" type="submit">{m.account_move_cancel()}</button>
-  </form>
 </div>

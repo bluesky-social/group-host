@@ -54,6 +54,8 @@ the rest, once per kept world:
 - `reports`, after `full`: Lantern Hikers' moderation queue, with dan
   reported twice (once citing a rule), a post of frank's reported, erin
   tagged `escalated` with a note, and bob resolved with a note.
+- `moving`: alice signed in at `/move` to harbor, to move it here,
+  the move not yet started: `just look /move --as alice --seed moving`.
 
 A state none of them makes is a seed of your own: a module that writes
 it, `--seed path/to/it.mjs` (the top of `harness/look/look.mjs` says
