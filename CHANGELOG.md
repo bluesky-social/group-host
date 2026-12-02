@@ -4,6 +4,46 @@ What changed in each version of the group host, its console and the
 `opensocial` command for those who run and use them, from the change
 files in `.changeset/` (see `knope.toml`).
 
+## 0.9.0 (2026-12-02)
+
+### Features
+
+#### XRPC refusals answered as atproto's reference server answers them, and lexicons resolved over DNS
+
+The host answers its XRPC refusals through the shared `atproto-server` crate. A call to an `org.atgrp.*` method is checked against its lexicon as the reference server checks one: asked with the wrong HTTP method, it is refused `InvalidRequest` (it was a 405); a JSON input over 2 MiB is `PayloadTooLargeError` (it was `PayloadTooLarge`); and a value the lexicon refuses is said the reference's way (`Input/roles/2/role must not be longer than 64 bytes`). A method that takes no input, `cancelAccountMove`, refuses a body (`A request body was provided when none was expected`), as the reference does; the console sends it none. A failure of the host's own is `InternalServerError` saying only `Internal Server Error`, its cause in the host's log alone, and a method the host has no answer for is `MethodNotImplemented` saying `Method Not Implemented`.
+
+Another app's permission set is resolved as atproto publishes lexicons: its `_lexicon` TXT record is asked of the DNS servers `DNS_SERVERS` names (`1.1.1.1:53,8.8.8.8:53` unless set), and its record read from its publisher's repo as `com.atproto.sync.getRecord` proves it. `DNS_OVER_HTTPS` is gone: a host that set it sets `DNS_SERVERS` instead.
+
+#### `com.atproto.sync.getRepoStatus` answered for the groups the host holds
+
+The host answers `com.atproto.sync.getRepoStatus` as a PDS does: an active group with `active: true` and its `rev`, a switched-off one with `active: false` and `status: deactivated`, and a deleted one, gone from the host, with `RepoNotFound`. An app can now tell when a group's account is deleted.
+
+### Fixes
+
+#### `atgrp invite send --undo` with no invite waiting, and `rule set --rule` with no rule's key, say so
+
+`atgrp invite send --undo` with no invite to the person waiting says there is no invite to undo, rather than asking the host to delete one with no key and reporting its `InviteNotFound`. `atgrp rule set --rule <key>` (and the `rule_set` and `rule_delete` tools) take an existing rule's key, a TID, as the usage now says, and refuse anything else before asking the host.
+
+#### Built on atproto 0.7.0, atproto-client 0.12.0 and atproto-server 0.4.0; a moved account's unreadable space entries are left behind
+
+The host and `atgrp` build on the new release. Moving an account here, in the console or with `atgrp account import`, reads its spaces and files through atproto-client's `space::Account`: each file is checked against its CID, and a space or file its server lists that cannot be read is left behind, logged by the host and printed by `atgrp` as a `left` line, rather than asked for. In the console, a space whose meta its server will not export fails the move with the server's own refusal rather than "exported nothing". A procedure an MCP tool asks of the host is read without a stated length, as one sent over HTTP/2 is.
+
+#### Every route answers any origin
+
+A browser app signed in as a group can read its repo through the host, as from any PDS. `describeServer`, `describeRepo`, `getRecord`, `listRecords`, `resolveHandle`, the `sync` methods and the `org.atgrp.*` methods now answer any origin and their preflights, where before only the OAuth routes, the methods an app calls with a token, and a space's reads did. A refusal before a method's handler, such as a parameter its lexicon doesn't take, is readable from a page too. A preflight allows whichever headers it asks to send.
+
+#### Moving an account brings its large files, however slowly its server sends them
+
+Moving an account here, or a group from another host, copied each file and repo with the 10 seconds the host gives any call to another server, so a video of tens of MB from a server sending a few MB a second was cut off and left behind. Files and repos copied, and a group's files read from its writers' servers, are now waited on for up to 10 minutes while they keep coming, and given up on only once their server is silent for 10 seconds.
+
+#### Spaces, repos and syncers reached through atproto-client
+
+The host reads its groups' spaces at their writers' PDSes, copies an account's or a group's repo and files when it moves here, and tells syncers, PDSes and relays what changed, through the shared `atproto-client` crate's space, sync and XRPC clients. A repo is asked for as STAR-lite, zstd'd, where its host serves one, and a CAR otherwise. A syncer confirming its registration must answer with a success, and a failure to read another server now names the method and the error it answered (`getRepo: RepoNotFound (404): …`).
+
+#### Groups' handles can get certificates on demand
+
+`/tls/ask` answers 200 for the address of a group that's on, such as `hikers.groups.example.com`, as well as for a group's own domain. So a proxy in front can get each handle's certificate the first time someone asks for it, with no wildcard certificate and no DNS credentials. Any other name under the handle domain, and the address of a switched-off group, still gets 404. `docs/deploying.md` shows the Caddyfile for it, and how to run the proxy on the machine itself rather than in docker.
+
 ## 0.8.0 (2026-11-30)
 
 ### Features
