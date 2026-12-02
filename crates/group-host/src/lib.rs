@@ -97,6 +97,10 @@ pub struct Host {
     /// domain. Held to https at public addresses, but for a host on http
     /// itself (`PUBLIC_URL`), as on a network of test servers.
     pub(crate) guarded: Guarded,
+    /// The same, for reads that run long by nature, a file or a repo:
+    /// waiting on them as long as their answer keeps coming
+    /// ([`reading_client_builder`]).
+    pub(crate) reading: Guarded,
     /// The console's OAuth client, signing people in and signing in to
     /// accounts being moved here (`console_login::client`).
     pub(crate) console: atproto_client::oauth::Client,
@@ -137,6 +141,8 @@ impl Host {
         let guarded = Guarded::new(guard, client_builder()).expect("a client builds");
         // Each call to a host others' data names traced and logged.
         let guarded = guarded.sending(Arc::new(observe::Calls));
+        let reading = Guarded::new(guard, reading_client_builder()).expect("a client builds");
+        let reading = reading.sending(Arc::new(observe::Calls));
         let identity = resolver(&config, guarded.clone());
         let console = console_login::client(&config, &secrets, &store, &guarded, &identity);
         let dns = Dns::new(&config.dns_servers, identity::LOOKUP).resolver();
@@ -155,6 +161,7 @@ impl Host {
             events: tokio::sync::broadcast::channel(16).0,
             http: client(),
             guarded,
+            reading,
             console,
             indexing: Default::default(),
             index_wake: Default::default(),
@@ -185,6 +192,23 @@ pub const IDLE_AT_MOST: std::time::Duration = std::time::Duration::from_secs(4);
 pub fn client_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .timeout(OUTGOING_TIMEOUT)
+        .pool_idle_timeout(IDLE_AT_MOST)
+}
+
+/// How long the host waits on a read that runs long by nature, a file or
+/// a repo from another server, while its answer keeps coming: a video of
+/// tens of MB takes longer than [`OUTGOING_TIMEOUT`] from a server
+/// sending a few MB a second.
+const READING_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// What the host's client for reads that run long is built from: given up
+/// on after [`READING_TIMEOUT`] in all, or once its server is silent for
+/// [`OUTGOING_TIMEOUT`], before answering or partway through the answer.
+fn reading_client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .connect_timeout(OUTGOING_TIMEOUT)
+        .read_timeout(OUTGOING_TIMEOUT)
+        .timeout(READING_TIMEOUT)
         .pool_idle_timeout(IDLE_AT_MOST)
 }
 

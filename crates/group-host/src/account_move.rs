@@ -10,9 +10,11 @@
 //! by the account ([`Moves`]), and the host keeps which account each
 //! person is moving, one at a time, until the move is finished or
 //! forgotten, and then gives the session back. Its calls to the account's
-//! server go through that client, DPoP-bound, refreshing the session when
-//! it is about to lapse, and once more when the server takes it as lapsed,
-//! as it may while the server's code is in the mail.
+//! server are that session's, DPoP-bound, refreshing it when it is about
+//! to lapse, and once more when the server takes it as lapsed, as it may
+//! while the server's code is in the mail; they are sent as the host's
+//! long reads are, waited on while their answer keeps coming, as a file
+//! or a repo copied takes longer than other calls.
 //!
 //! - `getAccountMove`: the account signed in for the caller to move, if
 //!   any, and whether its move is started.
@@ -252,7 +254,8 @@ impl Host {
     ) -> Result<(Xrpc, Auth), Error> {
         let session = self.moving_session(did, renew).await?;
         let auth = self.console.auth(&session).map_err(upstream)?;
-        Ok((self.console.pds(&session).at_most(at_most), auth))
+        let pds = Xrpc::new(self.reading.clone(), &session.pds);
+        Ok((pds.at_most(at_most), auth))
     }
 
     /// `call` of the account's server, as the account `did`, made once

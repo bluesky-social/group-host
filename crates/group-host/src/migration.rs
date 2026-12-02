@@ -391,7 +391,7 @@ impl Host {
     ) -> Result<Bytes, Error> {
         let mut query = vec![("group", group), ("token", token)];
         query.extend_from_slice(extra);
-        let at = Xrpc::new(self.guarded.clone(), pds).at_most(at_most);
+        let at = Xrpc::new(self.reading.clone(), pds).at_most(at_most);
         let read = at.query_raw(EXPORT, &query, None).await;
         read.map(|reply| reply.body)
             .map_err(|e| source(format!("{EXPORT}: {e}")))
@@ -519,7 +519,7 @@ pub async fn migrate_receive(
     };
 
     // Its public repo, checked against the group's key.
-    let at = Xrpc::new(host.guarded.clone(), &pds).at_most(REPO_AT_MOST);
+    let at = Xrpc::new(host.reading.clone(), &pds).at_most(REPO_AT_MOST);
     let writes = match repo_writes(&at, group, &key).await {
         Ok(writes) => writes,
         Err(sync::Error::Invalid(why)) => {

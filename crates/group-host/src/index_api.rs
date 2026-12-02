@@ -237,7 +237,7 @@ impl Host {
         }
         let doc = self.identity.document_now(repo).await.ok()?;
         let pds = identity::pds(repo, &doc, self.guarded.guard()).ok()?;
-        let at = Xrpc::new(self.guarded.clone(), &pds).at_most(FILE_AT_MOST);
+        let at = Xrpc::new(self.reading.clone(), &pds).at_most(FILE_AT_MOST);
         let credential = self.own_credential(group, space).ok()?;
         // What the writer sent must be the file asked for.
         let blob = space::get_blob(&at, &credential, repo, cid).await.ok()?;

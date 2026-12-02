@@ -20,6 +20,7 @@ use axum::routing::get as route;
 use common::groups::*;
 use common::spaces::*;
 use common::{Running, serve, start_reachable};
+use futures::StreamExt;
 use group_host::group::rkey_did;
 use group_host::group::{members_space, meta_space};
 use group_host::import::label_of;
@@ -45,6 +46,10 @@ struct Old {
     names: Mutex<HashMap<String, String>>,
     /// describeServer fails, as a server down does.
     undescribed: Mutex<bool>,
+    /// getBlob sends its file a byte at a time, the whole of it taking
+    /// longer than any other call is waited on, as a video from a slow
+    /// server does.
+    trickled: Mutex<bool>,
 }
 
 async fn old_repo(State(o): State<Arc<Old>>) -> Response {
@@ -63,10 +68,19 @@ async fn old_blobs(Query(q): Query<HashMap<String, String>>) -> axum::Json<Json>
 }
 
 async fn old_blob(State(o): State<Arc<Old>>) -> Response {
-    match o.blob.lock().unwrap().clone() {
-        Some(bytes) => ([("content-type", "image/png")], bytes).into_response(),
-        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    let Some(bytes) = o.blob.lock().unwrap().clone() else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    if !*o.trickled.lock().unwrap() {
+        return ([("content-type", "image/png")], bytes).into_response();
     }
+    let gap = group_host::OUTGOING_TIMEOUT / 3;
+    let bytes = futures::stream::iter(bytes).then(move |b| async move {
+        tokio::time::sleep(gap).await;
+        Ok::<_, std::io::Error>(axum::body::Bytes::from(vec![b]))
+    });
+    let body = axum::body::Body::from_stream(bytes);
+    ([("content-type", "image/png")], body).into_response()
 }
 
 async fn describe(State(o): State<Arc<Old>>) -> Response {
@@ -671,6 +685,20 @@ async fn goes_on_without_a_file_that_does_not_come() {
     let (status, out) = w.start(&w.people[0], json!({})).await;
     assert_eq!(status, 200, "{out}");
     assert_eq!(out["blobs"], 0);
+}
+
+#[tokio::test]
+async fn copies_a_file_that_comes_slower_than_a_call_is_waited_on() {
+    let w = world().await;
+    *w.old.trickled.lock().unwrap() = true;
+    let started = std::time::Instant::now();
+    let (status, out) = w.start(&w.people[0], json!({})).await;
+    assert_eq!(status, 200, "{out}");
+    assert!(started.elapsed() > group_host::OUTGOING_TIMEOUT);
+    assert_eq!(out["blobs"], 1);
+    let avatar = Cid::of_raw(AVATAR);
+    let copied = w.h.host.read_blob(&w.did, &avatar).unwrap().unwrap().1;
+    assert_eq!(copied, AVATAR);
 }
 
 #[tokio::test]

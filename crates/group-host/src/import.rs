@@ -285,7 +285,7 @@ impl Host {
     /// files, and its profile. A record this host would not keep (one not
     /// of its collection's type) is left out.
     async fn copy(&self, did: &str, plan: &Plan) -> Result<(usize, usize, Value), Error> {
-        let at = Xrpc::new(self.guarded.clone(), &plan.pds).at_most(ANSWER_AT_MOST);
+        let at = Xrpc::new(self.reading.clone(), &plan.pds).at_most(ANSWER_AT_MOST);
         // Its files first: its records hold them.
         let blobs = self.copy_blobs(did, &at).await?;
         let at = at.at_most(REPO_AT_MOST);

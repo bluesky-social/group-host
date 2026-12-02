@@ -168,7 +168,7 @@ impl Host {
         Ok(Remote {
             space: space.into(),
             did: did.into(),
-            at: Xrpc::new(self.guarded.clone(), &pds).at_most(REPO_AT_MOST),
+            at: Xrpc::new(self.reading.clone(), &pds).at_most(REPO_AT_MOST),
             kem,
             credential: self.own_credential(authority, space)?,
         })
