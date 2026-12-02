@@ -662,6 +662,12 @@ p.danger {
   border-radius: var(--radius-md);
   padding: var(--space-3) var(--space-4);
 }
+/* What to know before acting, said above the act. */
+p.attention {
+  background: var(--attention-soft);
+  border-radius: var(--radius-md);
+  padding: var(--space-3) var(--space-4);
+}
 .made {
   background: var(--primary-soft);
   border-radius: var(--radius-md);

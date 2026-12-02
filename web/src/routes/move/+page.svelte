@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { ParaglideMessage } from '@inlang/paraglide-js-svelte';
   import { m } from '#lib/paraglide/messages.js';
   import Title from '#lib/atoms/Title.svelte';
   import MoveSignIn from '#lib/molecules/MoveSignIn.svelte';
@@ -7,6 +8,18 @@
   import Page from '#lib/templates/Page.svelte';
   let { data, form } = $props();
 </script>
+
+{#snippet backUp()}
+  <p class="attention">
+    <ParaglideMessage message={m.route_move_back_up}>
+      {#snippet link({ children })}<a
+          href="https://tangled.org/pds.dad/pds-moover"
+          target="_blank"
+          rel="noopener noreferrer">{@render children?.()}</a
+        >{/snippet}
+    </ParaglideMessage>
+  </p>
+{/snippet}
 
 <Title text={m.route_move_title()} />
 
@@ -18,8 +31,10 @@
     <p>{m.route_move_not_allowed()}</p>
   {:else if !data.moving}
     <p>{m.route_move_intro()}</p>
+    {@render backUp()}
     <MoveSignIn back="/move" />
   {:else}
+    {#if data.plan}{@render backUp()}{/if}
     <AccountMove moving={data.moving} plan={data.plan} failed={form?.failed} />
   {/if}
 </Page>

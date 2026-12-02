@@ -503,6 +503,7 @@
   "route_move_sign_in_first": "Sign in first. You'll run the group it becomes.",
   "route_move_not_allowed": "This host starts groups only for the people it names.",
   "route_move_intro": "An account you already have, on any server, can move here to become a group you run. It keeps its DID, so whoever follows it still does, and its spaces come with it.",
+  "route_move_back_up": "Back up the account before you move it. A move that stops partway can leave it hard to get back. {#link}PDS MOOver{/link} can back up its records and files, though not its spaces, and says more about moving an account safely.",
   "route_new_title": "Start a group",
   "route_new_sign_in_first": "Sign in first. You'll be the group's founder.",
   "route_new_not_allowed": "This host starts groups only for the people it names.",

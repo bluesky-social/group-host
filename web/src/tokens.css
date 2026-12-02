@@ -126,6 +126,7 @@
   --danger-soft: light-dark(#f9e2df, #3d1d19);
   --on-danger: light-dark(#fff, #23120a);
   --attention: var(--yellow);
+  --attention-soft: light-dark(#f7ebcf, #362812);
   --done: var(--purple);
   --neutral: var(--gray);
 }
