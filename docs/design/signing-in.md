@@ -43,8 +43,13 @@ them) or holds the console's cookie, and the grant is theirs.
 The console offers the group the app names in `login_hint`, if it's
 here and switched on, or else every switched-on group where the member
 holds a role. For each, the member sees what the app would get and what
-the host would withhold. The app's logo comes through the host, so a
-reader's browser never asks the app's server for anything.
+the host would withhold, in the words of a PDS's consent page. Spaces
+come a line for each type and owner, tagged with what the app may do
+there (read, write, manage). Each type goes by the `title` its lexicon
+declares, the host's own or another app's as it publishes it, and a
+scope naming no collection lists those the lexicon says the type holds.
+The app's logo comes through the host, so a reader's browser never asks
+the app's server for anything.
 
 The approval page stands alone, one card without the console's header
 and footer, so nothing on it leads away from answering. The card's top

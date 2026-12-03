@@ -142,7 +142,9 @@ function icon(size, bg, fg) {
 /// The apps a world has, by the path their metadata is under. Darkroom is
 /// two clients, as Grain is: one that signs in as the group and, signed
 /// in, writes its profile for the group; and one, with no icon, that only
-/// reads the group's spaces, as an admin connects it.
+/// reads the group's spaces, as an admin connects it. Gatherings makes the
+/// group's calendar space and posts events in it, in one request, as an
+/// events app does.
 export const APPS = {
   darkroom: {
     name: 'Darkroom',
@@ -163,6 +165,16 @@ export const APPS = {
       'space:org.atgrp.meta?action=read',
       'space:org.atgrp.members?action=read',
       'rpc:org.atgrp.listJoinRequests?aud=*'
+    ].join(' ')
+  },
+  gatherings: {
+    name: 'Gatherings',
+    logo: icon(96, [32, 72, 64], [240, 228, 200]),
+    scope: [
+      'atproto',
+      'space:org.atgrp.meta?action=read',
+      'space:community.lexicon.calendar.space?action=read&manage=create',
+      'space:community.lexicon.calendar.space?collection=community.lexicon.calendar.event&action=create&action=update&action=delete'
     ].join(' ')
   }
 };

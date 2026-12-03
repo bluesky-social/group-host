@@ -856,14 +856,13 @@ test('approving an app that reads her group, and revoking it', async () => {
   ].join(' ');
   const app = await new App(asked).listen();
   await page.goto(await app.push());
-  // Said plainly: what it reads, that it writes nothing, and the
-  // host's methods it calls.
+  // A line for each space it reads, by the title its lexicon gives it,
+  // tagged with what it may do there; and the host's methods it calls.
   const riders = page.locator('form', { hasText: '@riders.groups.test' });
-  await expect(
-    riders.getByText(
-      "Read the group's profile and its members, roles, rules and labels, and write nothing"
-    )
-  ).toBeVisible();
+  for (const space of ['Group info', 'Group members']) {
+    const line = riders.locator('.space-line', { hasText: `${space} spaces the group owns` });
+    await expect(line.locator('.tag')).toHaveText(['Read']);
+  }
   await expect(
     riders.getByText(
       "Use the group's own methods here, as your roles let you: see requests to join"

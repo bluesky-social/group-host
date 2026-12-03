@@ -173,6 +173,13 @@ fn schemas() -> BTreeMap<String, Vec<u8>> {
             lexicon("test.grain.photo", photo.clone()),
         ),
         ("test.grain.gallery", gallery),
+        (
+            "test.grain.space",
+            lexicon(
+                "test.grain.space",
+                json!({"type": "space", "key": "any", "title": "Grain album", "collections": ["test.grain.photo", "test.grain.like"]}),
+            ),
+        ),
         // Published under another's name.
         ("test.grain.comment", lexicon("test.grain.photo", photo)),
     ];
@@ -605,6 +612,53 @@ async fn reads_another_apps_permission_set_as_it_publishes_it() {
     );
     let (status, _) = approve(&h, &alice, &request_uri, &did).await;
     assert_eq!(status, 200);
+}
+
+#[tokio::test]
+async fn names_each_type_of_space_asked_for_as_its_lexicon_declares_it() {
+    let (h, _) = network(true).await;
+    let (_, [alice, ..]) = group(&h).await;
+    let scope = [
+        "atproto",
+        "space:test.grain.space?action=read",
+        "space:test.grain.space?action=create&collection=test.grain.photo",
+        "space:test.grain.notASet?action=read",
+        "space:test.grain.missing?action=read",
+        // In the group's place, one scope for each space its roles read.
+        "space:*?action=read",
+    ];
+    let app = App::loopback(&scope.join(" "));
+    let request_uri = app.push(&h, &[]).await;
+    let lxm = format!("{INTERNAL}.getAuthorization");
+    let (status, view) = get(
+        &h,
+        &lxm,
+        &format!("requestUri={request_uri}"),
+        &[auth(&h, &alice, &lxm)],
+    )
+    .await;
+    assert_eq!(status, 200, "{view}");
+    let spaces = view["spaces"].as_array().unwrap();
+    let named: Vec<(&str, &str)> = spaces
+        .iter()
+        .map(|s| (s["nsid"].as_str().unwrap(), s["title"].as_str().unwrap()))
+        .collect();
+    // This host's own, as its lexicons have them, and another app's as it
+    // publishes it; none for a lexicon that isn't a space's, or isn't
+    // published.
+    assert_eq!(
+        named,
+        [
+            ("org.atgrp.members", "Group members"),
+            ("org.atgrp.meta", "Group info"),
+            ("test.grain.space", "Grain album"),
+        ],
+        "{view}"
+    );
+    assert_eq!(
+        spaces[2]["collections"],
+        json!([{"collection": "test.grain.photo"}, {"collection": "test.grain.like"}])
+    );
 }
 
 #[tokio::test]

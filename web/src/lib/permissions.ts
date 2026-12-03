@@ -4,7 +4,8 @@ import {
   RepoPermission,
   RpcPermission,
   ScopePermissionsTransition,
-  SpacePermission
+  SpacePermission,
+  type SpaceCollectionParam
 } from '@atproto/oauth-scopes';
 import { spaceThing } from '#lib/activity.ts';
 import { intl } from '#lib/locale.ts';
@@ -34,23 +35,37 @@ export type Kind =
 export type Ticks = { create: boolean; update: boolean; delete: boolean };
 /** A collection, or any (`*`), and the writes to it. */
 export type Data = { collection: string; ticks: Ticks };
+/**
+ * How far a row of space scopes reaches, least to most, as the PDS rates
+ * it: one owner's spaces, the group's own or a type's anywhere, or every
+ * space on the network.
+ */
+export type Reach = 'owner' | 'broad' | 'universal';
 /** The spaces one row of space scopes reaches, and what it may do in them. */
 export type Spaces = {
   /** Its type, or any (`*`). */
   type: string;
-  /** Whose spaces: a handle (`@riders.groups.test`), a DID, or any (`*`). */
+  /** What its type's lexicon calls it. */
+  title?: string;
+  /** Whose spaces: the group's (`self`), anyone's (`*`), or another's DID. */
   owner: string;
+  reach: Reach;
   read: boolean;
   readSelf: boolean;
-  manage: boolean;
+  /** What it may do to the spaces themselves. */
+  manage: Ticks;
   data: Data[];
 };
+/** A type of space, as its lexicon declares it, as the host gives it. */
+export type Declared = { nsid: string; title?: string; collections: { collection: string }[] };
 
 export type Permission = {
   kind: Kind;
   title: string;
-  /** A line on what it lets the app do. */
-  says: string;
+  /** A line on what it lets the app do; for spaces, a line for each space instead. */
+  says?: string;
+  /** The one owner whose spaces it reaches, by DID, when it is not the group. */
+  owner?: string;
   /** What the details say first, above their tables. */
   about?: string;
   data?: Data[];
@@ -64,11 +79,15 @@ export type Permission = {
 /** A permission set's title and what it says it is for, as the host gives them. */
 export type Label = { scope: string; title?: string; text: string };
 
-/** The PDS's rows for `scopes`, asked for as the group with `handle` and `did`. */
+/**
+ * The PDS's rows for `scopes`, asked for as the group `did`, each type of
+ * space named as `declared` has it.
+ */
 export function permissions(
   scopes: string[],
   labels: Label[],
-  group: { did: string; handle: string }
+  group: { did: string },
+  declared: Declared[] = []
 ): Permission[] {
   const p = new ScopePermissionsTransition(scopes);
   const out: Permission[] = [];
@@ -189,14 +208,29 @@ export function permissions(
           calls: c
         });
     }
-    const spaces = spaceRows(scopes, group);
-    if (spaces.length)
+    // A card for each owner of spaces but the group, then one for the
+    // rest, the most far-reaching first, as the PDS has them.
+    const rows = spaceRows(scopes, group, declared);
+    const owners = new Map<string, Spaces[]>();
+    for (const s of rows.filter((s) => s.reach === 'owner'))
+      owners.set(s.owner, [...(owners.get(s.owner) ?? []), s]);
+    for (const [owner, spaces] of owners)
       out.push({
         kind: 'spaces',
         title: m.permissions_spaces_title(),
-        says: readsOnly(spaces, group) ?? m.permissions_spaces_says(),
+        owner,
         about: m.permissions_spaces_about(),
         spaces
+      });
+    const broad = rows
+      .filter((s) => s.reach !== 'owner')
+      .sort((a, b) => REACH.indexOf(b.reach) - REACH.indexOf(a.reach));
+    if (broad.length)
+      out.push({
+        kind: 'spaces',
+        title: m.permissions_spaces_title(),
+        about: m.permissions_spaces_about(),
+        spaces: broad
       });
   }
   return out;
@@ -221,27 +255,6 @@ function hostsOwn(calls: { method: string }[]): string | undefined {
   const said = calls.map((c) => HOST_METHODS[c.method]?.());
   if (said.some((s) => s === undefined)) return undefined;
   return m.permissions_authenticate_host({ what: listed(said as string[]) });
-}
-
-/** The spaces said plainly, when the app only reads, and only the group's. */
-function readsOnly(spaces: Spaces[], group: { handle: string }): string | undefined {
-  const own = `@${group.handle}`;
-  if (!spaces.every((s) => s.owner === own && s.read && !s.manage && !s.data.length))
-    return undefined;
-  // The group's own spaces first, as a person thinks of the group.
-  const rank = (s: Spaces) => ['org.atgrp.meta', 'org.atgrp.members'].indexOf(s.type) >>> 0;
-  const named = [...spaces]
-    .sort((a, b) => rank(a) - rank(b))
-    .map((s) =>
-      s.type === 'org.atgrp.meta'
-        ? m.permissions_reads_meta()
-        : s.type === 'org.atgrp.members'
-          ? m.permissions_reads_members()
-          : s.type === '*'
-            ? m.permissions_reads_every()
-            : m.permissions_reads_space({ type: s.type })
-    );
-  return m.permissions_spaces_read({ spaces: listed(named) });
 }
 
 /**
@@ -406,32 +419,51 @@ function service(aud: string) {
   return aud;
 }
 
-/** The space scopes, one row for each type, owner and key, their reads and writes merged. */
-function spaceRows(scopes: string[], group: { did: string; handle: string }): Spaces[] {
+const REACH: Reach[] = ['owner', 'broad', 'universal'];
+const WRITES = ['create', 'update', 'delete'] as const;
+
+/** How far spaces of `type` that `owner` has reach, as the PDS rates it. */
+function reaching(type: string, owner: string): Reach {
+  if (owner === '*') return type === '*' ? 'universal' : 'broad';
+  return owner === 'self' ? 'broad' : 'owner';
+}
+
+/**
+ * The space scopes, one row for each type, owner and key, their reads and
+ * writes merged, as the PDS has them: a scope naming no collection writes
+ * those its type's lexicon declares, and the group's own spaces are its
+ * `self`.
+ */
+function spaceRows(scopes: string[], group: { did: string }, declared: Declared[]): Spaces[] {
   const rows = new Map<string, Spaces & { writes: Map<string, Ticks> }>();
   for (const s of scopes) {
-    const sp = SpacePermission.fromString(s);
-    if (!sp) continue;
-    const owner =
-      sp.authority === group.did || sp.authority === 'self' ? `@${group.handle}` : sp.authority;
+    const raw = SpacePermission.fromString(s);
+    if (!raw) continue;
+    const kind = declared.find((d) => d.nsid === raw.spaceType);
+    const holds = (kind?.collections ?? []).map((c) => c.collection) as SpaceCollectionParam[];
+    const sp = raw.withDefaultCollections(holds);
+    const owner = sp.authority === group.did ? 'self' : sp.authority;
     const key = `${sp.spaceType}|${owner}|${sp.skey}`;
     const row = rows.get(key) ?? {
       type: sp.spaceType,
+      ...(kind?.title && { title: kind.title }),
       owner,
+      reach: reaching(sp.spaceType, owner),
       read: false,
       readSelf: false,
-      manage: false,
+      manage: none(),
       data: [],
       writes: new Map()
     };
     rows.set(key, row);
     if (sp.action.includes('read')) row.read = true;
     if (sp.action.includes('read_self')) row.readSelf = true;
-    if (sp.manage) row.manage = true;
-    for (const c of sp.collection ?? []) {
+    for (const op of sp.manage ?? []) row.manage[op] = true;
+    // A collection matters only to the actions that write to it.
+    const writes = WRITES.filter((a) => sp.action.includes(a));
+    for (const c of writes.length ? (sp.collection ?? []) : []) {
       const t = row.writes.get(c) ?? none();
-      for (const a of sp.action)
-        if (a === 'create' || a === 'update' || a === 'delete') t[a] = true;
+      for (const a of writes) t[a] = true;
       row.writes.set(c, t);
     }
   }

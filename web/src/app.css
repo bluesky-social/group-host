@@ -1726,6 +1726,37 @@ pre.raw {
   flex-direction: column;
   gap: var(--space-2);
 }
+/* The spaces an app would reach, a line for each, its access tagged
+   under it, closer to it than to the next. */
+.space-lines {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.space-line {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  overflow-wrap: anywhere;
+}
+.space-line .tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+/* A tag's tone: to look twice at, to stop at, or for what isn't there. */
+.tag.attention {
+  background: var(--attention-soft);
+}
+.tag.danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.tag.quiet {
+  background: none;
+  border: 1px solid var(--line-strong);
+}
 pre.scopes {
   margin: 0;
   font: var(--text-sm)/var(--leading) var(--font-mono);

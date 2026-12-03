@@ -2,14 +2,16 @@
   import { ParaglideMessage } from '@inlang/paraglide-js-svelte';
   import { m } from '#lib/paraglide/messages.js';
   import Icon from '#lib/atoms/Icon.svelte';
+  import Tag from '#lib/atoms/Tag.svelte';
   import Dialog from '#lib/molecules/Dialog.svelte';
   import type { ComponentProps } from 'svelte';
-  import type { Data, Kind, Permission } from '#lib/permissions.ts';
+  import type { Data, Kind, Permission, Reach, Spaces } from '#lib/permissions.ts';
   /**
    * What an app would be let do, a row for each kind of thing, as an
-   * account's PDS lists it: its icon, its title, a line on it, and its
-   * details in a dialog. `id` keeps the dialogs of two lists apart;
-   * `withheld` draws the rows of what it would not get, quieter.
+   * account's PDS lists it: its icon, its title, a line on it (for spaces,
+   * a line for each, with what it may do there), and its details in a
+   * dialog. `id` keeps the dialogs of two lists apart; `withheld` draws
+   * the rows of what it would not get, quieter.
    */
   let {
     id,
@@ -28,13 +30,64 @@
     spaces: 'users'
   };
   const detailed = (p: Permission) => !!(p.data?.length || p.calls?.length || p.spaces?.length);
-  const anywhere = (owner: string) => (owner === '*' ? m.permissions_the_network() : owner);
+  // As the PDS sums them up: past three, two, then how many more.
+  const SHOWN = 3;
+  const shown = (spaces: Spaces[]) => (spaces.length > SHOWN ? spaces.slice(0, SHOWN - 1) : spaces);
+  // How far a space's access reaches, as its tags' tone.
+  const tones: Record<Reach, ComponentProps<typeof Tag>['tone']> = {
+    owner: undefined,
+    broad: 'attention',
+    universal: 'danger'
+  };
+  const writes = (s: Spaces) => s.data.length > 0;
+  const manages = (s: Spaces) => s.manage.create || s.manage.update || s.manage.delete;
 </script>
 
 {#snippet nsid(name: string)}
   <code
     >{#each name.split('.') as part, i (i)}{#if i}.<wbr />{/if}{part}{/each}</code
   >
+{/snippet}
+
+{#snippet kind(s: Spaces)}
+  <strong
+    >{#if s.title}{s.title}{:else}{#each s.type.split('.') as part, i (i)}{#if i}.<wbr
+          />{/if}{part}{/each}{/if}</strong
+  >
+{/snippet}
+
+{#snippet label(s: Spaces, ownerShown: boolean)}
+  {#snippet type()}{@render kind(s)}{/snippet}
+  {#if ownerShown}
+    {#if s.type === '*'}{m.permissions_spaces_all()}{:else}<ParaglideMessage
+        message={m.permissions_spaces_type}
+        {type}
+      />{/if}
+  {:else if s.owner === 'self'}
+    {#if s.type === '*'}{m.permissions_spaces_all_own()}{:else}<ParaglideMessage
+        message={m.permissions_spaces_type_own}
+        {type}
+      />{/if}
+  {:else if s.type === '*'}{m.permissions_spaces_all_network()}{:else}<ParaglideMessage
+      message={m.permissions_spaces_type_any}
+      {type}
+    />{/if}
+{/snippet}
+
+{#snippet access(s: Spaces)}
+  {@const tone = tones[s.reach]}
+  <span class="tags">
+    {#if s.read}<Tag text={m.permissions_access_read()} {tone} />{:else if s.readSelf}<Tag
+        text={m.permissions_access_read_self()}
+        {tone}
+      />{/if}
+    {#if writes(s)}<Tag text={m.permissions_access_write()} {tone} />{/if}
+    {#if manages(s)}<Tag text={m.permissions_access_manage()} {tone} />{/if}
+    {#if !s.read && !s.readSelf && !writes(s) && !manages(s)}<Tag
+        text={m.permissions_access_none()}
+        tone="quiet"
+      />{/if}
+  </span>
 {/snippet}
 
 {#snippet ticks(data: Data[])}
@@ -68,8 +121,28 @@
     <li>
       <Icon name={icons[p.kind]} lg />
       <div class="row-main">
-        <span class="who">{p.title}</span>
-        <span class="what">{p.says}</span>
+        <span class="who"
+          >{#if p.owner}<ParaglideMessage message={m.permissions_spaces_on_owner}
+              >{#snippet owner()}<code>{p.owner}</code>{/snippet}</ParaglideMessage
+            >{:else}{p.title}{/if}</span
+        >
+        {#if p.spaces?.length}
+          <span class="what space-lines">
+            {#each shown(p.spaces) as s (s.type + s.owner)}
+              <span class="space-line">
+                <span>{@render label(s, !!p.owner)}</span>
+                {@render access(s)}
+              </span>
+            {/each}
+            {#if p.spaces.length > SHOWN}<span
+                >{m.permissions_spaces_more({
+                  count: p.spaces.length - shown(p.spaces).length
+                })}</span
+              >{/if}
+          </span>
+        {:else}
+          <span class="what">{p.says}</span>
+        {/if}
       </div>
       {#if detailed(p)}
         <div class="row-actions">
@@ -80,6 +153,11 @@
         <Dialog id="{id}-{i}" title={p.title}>
           {#if withheld}<p>{m.permissions_withheld()}</p>{/if}
           {#if p.about}<p class="mute">{p.about}</p>{/if}
+          {#if p.owner}<p class="mute small did">
+              <ParaglideMessage message={m.permissions_space_did}
+                >{#snippet did()}<code>{p.owner}</code>{/snippet}</ParaglideMessage
+              >
+            </p>{/if}
           {#if p.data?.length}{@render ticks(p.data)}{/if}
           {#if p.files}<p>{m.permissions_files()}</p>{/if}
           {#if p.calls?.length}
@@ -98,26 +176,26 @@
             </table>
           {/if}
           {#each p.spaces ?? [] as s (s.type + s.owner)}
+            {#snippet bold({ children }: { children?: import('svelte').Snippet })}<strong
+                >{@render children?.()}</strong
+              >{/snippet}
             <div class="space-access">
-              {#snippet owner()}<strong>{anywhere(s.owner)}</strong>{/snippet}
-              <p>
-                {#if s.type === '*'}
-                  <ParaglideMessage message={m.permissions_all_spaces_on} {owner} />
-                {:else}
-                  <ParaglideMessage message={m.permissions_spaces_on} {owner}>
-                    {#snippet type()}{@render nsid(s.type)}{/snippet}
-                  </ParaglideMessage>
-                {/if}
-              </p>
-              {#if s.manage}<p class="mute small">
-                  {m.permissions_manage()}
+              <p>{@render label(s, !!p.owner)}</p>
+              {#if s.manage.create}<p class="mute small">
+                  <ParaglideMessage message={m.permissions_manage_create} b={bold} />
+                </p>{/if}
+              {#if s.manage.update}<p class="mute small">
+                  <ParaglideMessage message={m.permissions_manage_update} b={bold} />
+                </p>{/if}
+              {#if s.manage.delete}<p class="mute small">
+                  <ParaglideMessage message={m.permissions_manage_delete} b={bold} />
                 </p>{/if}
               {#if !s.read && s.readSelf}<p class="mute small">{m.permissions_read_self()}</p>{/if}
-              {#if s.data.length}{@render ticks(s.data)}{:else if s.read && !s.manage}<p
+              {#if writes(s)}{@render ticks(s.data)}{:else if s.read && !manages(s)}<p
                   class="mute small"
                 >
                   {m.permissions_read_only()}
-                </p>{:else if !s.read && !s.readSelf && !s.manage}<p class="mute small">
+                </p>{:else if !s.read && !s.readSelf && !manages(s)}<p class="mute small">
                   {m.permissions_no_access()}
                 </p>{/if}
             </div>

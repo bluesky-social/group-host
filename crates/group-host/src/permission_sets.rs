@@ -1,8 +1,9 @@
 //! Other apps' lexicons: their permission sets, as an app signing in as a
 //! group asks for one
 //! (`include:social.grain.authFull?aud=did:web:grain.social%23grain_appview`),
-//! and what a kind of record an app wrote as the group is, as its lexicon
-//! describes it. Each is resolved as atproto publishes lexicons
+//! what a kind of record an app wrote as the group is, as its lexicon
+//! describes it, and what a type of space an app asks for is called. Each
+//! is resolved as atproto publishes lexicons
 //! (`atproto_client::lexicon`): the TXT record `_lexicon.<authority>`,
 //! asked of the DNS servers `DNS_SERVERS` names, names a DID, and that
 //! DID's repo, at its PDS, holds the lexicon as the record
@@ -18,10 +19,11 @@
 //! set's `space` permissions give a group's session nothing.
 
 use crate::Host;
+use crate::lexicons::lexicons;
 use crate::rbac::NS;
 use atproto::scope::{Include, Repo, Rpc, Scope};
 use atproto_client::lexicon;
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -107,6 +109,36 @@ impl Host {
         let main = lexicon["defs"]["main"]["description"].as_str();
         let said = main.or(lexicon["description"].as_str())?;
         Some(said.into())
+    }
+
+    /// The space type `nsid` as its lexicon declares it, this host's own
+    /// or another app's: what it is called, and the collections a scope
+    /// for it that names none writes
+    /// (`org.atgrp.internal.getAuthorization#space`). None unless its
+    /// lexicon is a space's.
+    pub async fn space_declaration(&self, nsid: &str) -> Option<Value> {
+        let theirs;
+        let main = match lexicons().def(nsid) {
+            Some(own) => own,
+            None => {
+                theirs = self.lexicon(nsid).await?;
+                &theirs["defs"]["main"]
+            }
+        };
+        let space = Some(main).filter(|m| m["type"] == "space")?;
+        let collections = space["collections"].as_array().into_iter().flatten();
+        let collections: Vec<Value> = collections
+            .filter_map(Value::as_str)
+            .map(|c| json!({"collection": c}))
+            .collect();
+        let title = space["title"].as_str();
+        let mut out: Map<String, Value> = title
+            .map(|t| ("title".into(), t.into()))
+            .into_iter()
+            .collect();
+        out.insert("nsid".into(), nsid.into());
+        out.insert("collections".into(), collections.into());
+        Some(out.into())
     }
 
     /// The lexicon `nsid`, kept or resolved now.

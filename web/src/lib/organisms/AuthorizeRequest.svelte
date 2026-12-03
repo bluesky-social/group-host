@@ -3,7 +3,7 @@
   import Empty from '#lib/molecules/Empty.svelte';
   import GroupRow from '#lib/molecules/GroupRow.svelte';
   import Permissions from '#lib/molecules/Permissions.svelte';
-  import { permissions, warnings, type Label } from '#lib/permissions.ts';
+  import { permissions, warnings, type Declared, type Label } from '#lib/permissions.ts';
   import { appLogo } from '#lib/images.ts';
   import { intl } from '#lib/locale.ts';
   import { m } from '#lib/paraglide/messages.js';
@@ -21,7 +21,8 @@
    * the person may sign it in as, what it would get and what it would not,
    * said as an account's PDS says it; approved for one, or declined. With
    * one group to approve, declining sits beside approving; with more, or
-   * none, it comes once, after them all. An AI app's, an MCP client's
+   * none, it comes once, after them all. Each type of space is named as
+   * its lexicon declares it (`spaces`). An AI app's, an MCP client's
    * (`mcp`), asks to act as the person in a group instead, with what their
    * roles there allow.
    */
@@ -29,12 +30,14 @@
     client,
     groups,
     labels,
+    spaces = [],
     requestUri,
     mcp = false
   }: {
     client: { clientId: string; name?: string; uri?: string; logo?: string };
     groups: Group[];
     labels: Label[];
+    spaces?: Declared[];
     requestUri: string;
     mcp?: boolean;
   } = $props();
@@ -98,7 +101,10 @@
           {#if bare(g.granted)}
             <p>{m.authorize_request_bare({ group: g.displayName ?? g.handle })}</p>
           {:else}
-            <Permissions id="granted-{n}" list={permissions(scopes(g.granted), labels, g)} />
+            <Permissions
+              id="granted-{n}"
+              list={permissions(scopes(g.granted), labels, g, spaces)}
+            />
           {/if}
           {#each warnings(scopes(g.granted)) as w (w)}<p class="danger">{w}</p>{/each}
           {#if g.withheld.length}
@@ -106,7 +112,7 @@
               <h3>{m.authorize_request_withheld()}</h3>
               <Permissions
                 id="withheld-{n}"
-                list={permissions(scopes(g.withheld), labels, g)}
+                list={permissions(scopes(g.withheld), labels, g, spaces)}
                 withheld
               />
             </div>

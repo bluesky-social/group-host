@@ -45,6 +45,7 @@
       client={data.request.client}
       groups={data.request.groups}
       labels={data.request.labels ?? []}
+      spaces={data.request.spaces ?? []}
       requestUri={data.requestUri}
       mcp={data.request.mcp ?? false}
     />

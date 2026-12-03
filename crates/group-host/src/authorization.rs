@@ -9,7 +9,7 @@ use crate::api::{Params, param};
 use crate::group::{did_rkey, meta_space};
 use crate::group_api::{group_of, signed_in};
 use crate::mcp;
-use crate::oauth_scope::{concrete, set_of};
+use crate::oauth_scope::{SpaceScope, concrete, set_of};
 use crate::oauth_store::Request;
 use crate::permission_sets::Sets;
 use crate::rbac::{INTERNAL, NS};
@@ -20,6 +20,7 @@ use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 type Answer = Result<Json<Value>, Error>;
@@ -149,6 +150,22 @@ fn labels(scopes: &[&str], sets: &Sets) -> Value {
     out.into()
 }
 
+/// Each type of space `scopes` names, as its lexicon declares it, once
+/// each.
+async fn spaces(host: &Host, scopes: &[&str]) -> Value {
+    let kinds: BTreeSet<String> = scopes
+        .iter()
+        .filter_map(|s| SpaceScope::parse(s))
+        .map(|s| s.kind)
+        .filter(|k| k != "*")
+        .collect();
+    let mut out = Vec::new();
+    for kind in &kinds {
+        out.extend(host.space_declaration(kind).await);
+    }
+    out.into()
+}
+
 /// An app's pending request to sign in as a group, as the caller would
 /// approve it: the app, and the groups they may sign it in as, each with
 /// what their roles there would let it do.
@@ -190,6 +207,7 @@ pub async fn get_authorization(
         "client": client,
         "requested": objects("scope", &requested),
         "labels": labels(&named, &sets),
+        "spaces": spaces(&host, &named).await,
         "groups": offered,
     });
     if let Some(hint) = request.parameters.get("login_hint") {
