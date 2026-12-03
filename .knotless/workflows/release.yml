@@ -107,6 +107,7 @@ steps:
       version=$(cat ~/.version)
       owner=${REPO#knotless://}
       export KNOTLESS_IDENTIFIER=${owner%%/*} KNOTLESS_PASSWORD="$RELEASE_PASSWORD"
+      trap 'knotless logout "$KNOTLESS_IDENTIFIER" > /dev/null 2>&1 || true' EXIT
       # The version's section of the changelog, less its heading.
       awk -v v="$version" '/^## / { on = ($2 == v); next } on' CHANGELOG.md > ~/.notes
       knotless release publish "$REPO" group-host "$version" --oci target/image --commit "$KNOTLESS_RUN_SHA" --notes - < ~/.notes

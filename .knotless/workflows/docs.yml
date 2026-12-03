@@ -35,4 +35,5 @@ steps:
       curl -fsSL "$KNOTLESS_APPVIEW/install.sh" | KNOTLESS_INSTALL_DIR=/usr/local/bin sh
       owner=${REPO#knotless://}
       export KNOTLESS_IDENTIFIER=${owner%%/*} KNOTLESS_PASSWORD="$RELEASE_PASSWORD"
+      trap 'knotless logout "$KNOTLESS_IDENTIFIER" > /dev/null 2>&1 || true' EXIT
       knotless repo site "$REPO" docs-site/dist --not-found 404.html

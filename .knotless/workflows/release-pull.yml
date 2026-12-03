@@ -42,4 +42,5 @@ steps:
       git config --global user.email chadtmiller15@gmail.com
       owner=${REPO#knotless://}
       export KNOTLESS_IDENTIFIER=${owner%%/*} KNOTLESS_PASSWORD="$RELEASE_PASSWORD"
+      trap 'knotless logout "$KNOTLESS_IDENTIFIER" > /dev/null 2>&1 || true' EXIT
       PATH=/opt/knope:$PATH deploy/release.sh
