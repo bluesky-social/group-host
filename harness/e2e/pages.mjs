@@ -11,17 +11,19 @@ export const world = JSON.parse(process.env.E2E_WORLD);
 export const who = Object.fromEntries(world.accounts.map((a) => [a.handle.split('.')[0], a]));
 export const url = (path) => world.base + path;
 
-/// Has `page.goto` to a console page wait until the page answers in the
-/// browser (`data-hydrated`, which its root layout sets), so that what a
-/// flow types or picks then is not put back as the page hydrates.
+/// Has `page.goto` and `page.reload` on a console page wait until the page
+/// answers in the browser (`data-hydrated`, which its root layout sets), so
+/// that what a flow types or picks then is not put back as the page
+/// hydrates.
 export const hydrating = (page) => {
-  const go = page.goto.bind(page);
-  page.goto = async (to, options) => {
-    const res = await go(to, options);
+  const hydrated = async (res) => {
     if (new URL(page.url()).origin === new URL(world.base).origin)
       await page.locator('html[data-hydrated]').waitFor({ state: 'attached' });
     return res;
   };
+  const [go, again] = [page.goto.bind(page), page.reload.bind(page)];
+  page.goto = async (to, options) => hydrated(await go(to, options));
+  page.reload = async (options) => hydrated(await again(options));
 };
 
 /// Signs in as `name` on the PDS's own page `page` has come to, and
