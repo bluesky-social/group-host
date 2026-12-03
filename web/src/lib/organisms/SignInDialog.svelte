@@ -62,8 +62,9 @@
   </p>
   <form class="stack" method="get" action="/console/login">
     <input type="hidden" name="back" value={back} />
+    <!-- An id with "sign-in" in it reads to iCloud Passwords as a login's username field, autocomplete="off" or not, and its menu covers the list. -->
     <HandleInput
-      id="sign-in-handle"
+      id="atmo-handle"
       label={m.sign_in_dialog_handle()}
       placeholder={example}
       onpick={(f) => f.form?.requestSubmit()}
