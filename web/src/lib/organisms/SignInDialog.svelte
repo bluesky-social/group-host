@@ -65,7 +65,6 @@
     <HandleInput
       id="sign-in-handle"
       label={m.sign_in_dialog_handle()}
-      autocomplete="username"
       placeholder={example}
       onpick={(f) => f.form?.requestSubmit()}
     />

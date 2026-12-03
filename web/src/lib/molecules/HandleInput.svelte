@@ -6,16 +6,15 @@
    * A field for someone's handle, labelled `label`, with whoever on the
    * Atmosphere matches what is typed so far dropping down over what is
    * under it. Picking one fills it in, then calls `onpick` with the field
-   * if one is given, to go on as the form's button would. One's own handle,
-   * to sign in with, is `autocomplete` username; anyone else's is off, so
-   * the browser offers no saved sign-in for it.
+   * if one is given, to go on as the form's button would. Password
+   * managers are told to leave it alone, even to sign in with: a handle
+   * isn't a username they keep, and their menu would cover the list.
    */
   let {
     id,
     label,
     name = 'handle',
     placeholder,
-    autocomplete = 'off',
     value = $bindable(''),
     onpick
   }: {
@@ -23,7 +22,6 @@
     label: string;
     name?: string;
     placeholder?: string;
-    autocomplete?: 'username' | 'off';
     value?: string;
     onpick?: (field: HTMLInputElement) => void;
   } = $props();
@@ -98,7 +96,7 @@
     {id}
     {name}
     {placeholder}
-    {autocomplete}
+    autocomplete="off"
     autocapitalize="none"
     spellcheck="false"
     required
@@ -106,6 +104,9 @@
     aria-expanded={showing}
     aria-controls={list}
     aria-autocomplete="list"
+    data-1p-ignore
+    data-lpignore="true"
+    data-bwignore
     aria-activedescendant={showing && at >= 0 ? `${list}-${at}` : undefined}
     bind:value
     oninput={typed}
