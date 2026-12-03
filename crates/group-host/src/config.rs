@@ -76,6 +76,10 @@ pub struct Config {
     /// accounts that may read its logs and stats and admit founders, and
     /// are founders themselves. None unless set.
     pub host_admins: Vec<String>,
+    /// The apps whose word makes someone a founder, `FOUNDER_ISSUERS`,
+    /// comma-separated DIDs: an admission one signs for a person
+    /// (`redeemAdmission`) admits them. None unless set.
+    pub founder_issuers: Vec<String>,
     /// How many of the lines it logs at info and below it keeps to read
     /// back, `LOGS_KEEP`; any line is kept 30 days at most.
     pub logs_keep: u64,
@@ -304,6 +308,7 @@ impl Config {
             bail!("SIGNUP_PDS is no URL: {signup_pds}");
         }
         let host_admins = list("HOST_ADMINS");
+        let founder_issuers = list("FOUNDER_ISSUERS");
         let logs_keep = match var("LOGS_KEEP") {
             Some(n) => n
                 .parse()
@@ -341,6 +346,7 @@ impl Config {
             actor_search,
             signup_pds,
             host_admins,
+            founder_issuers,
             logs_keep,
             domain_check_at,
             rate_limits,

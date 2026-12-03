@@ -35,6 +35,7 @@ just look / --as bob,alice --click '.user-menu summary'   # signed in to both, a
 just look /new --as alice --type '[name=displayName]=A name long enough to wrap twice over on a phone'  # typed into, then shot
 just look /g/lanterns.groups.test --as alice --out target/look/before --name group  # pictures to keep apart
 just look /new --as alice --invites           # a host that starts groups by invite: alice is asked for a code
+just look /new --as alice --invites --admit alice   # sent by an app with an admission for alice
 ```
 
 Each world starts with alice, bob, carol, dan, erin, frank, harbor and
@@ -62,6 +63,14 @@ the rest, once per kept world:
   `/new` or `/move` (`--type '[name=code]=<it>' --press Enter`). A world
   started with `--invites` (`just look-up --invites`) is kept so, and a
   look uses it only when given `--invites` too.
+
+An app the world's host takes the word of (`FOUNDER_ISSUERS`) signs
+admissions, as Grain does: `--admit alice` gives each page one for
+alice (`?admit=`), fresh, and `--admit alice:expired` one whose minutes
+are over. Taken, it makes alice a founder for the rest of the world, so
+look at a refusal first (`--as bob --admit alice`, `--admit
+alice:expired`), and at the one taken in one size only. Where a page
+leaves the address it was given, the look says the address it ends at.
 
 A state none of them makes is a seed of your own: a module that writes
 it, `--seed path/to/it.mjs` (the top of `harness/look/look.mjs` says

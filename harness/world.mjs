@@ -6,6 +6,7 @@
 // behind the https front here (`tlsFront`); `just dev` runs one for a
 // person to look at (dev.mjs), behind portless.
 
+import { serveIssuer } from './issuer.mjs';
 import { serveApps } from './oauth-app.mjs';
 import { spawn } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
@@ -86,7 +87,9 @@ export const serviceAuth = async (pds, account, aud, lxm) => {
 /// its groups' handles and addresses are under. Its host starts groups for
 /// anyone, unless `invites`: then only for its founders, as a host does by
 /// default. dan is its operator (HOST_ADMINS), so a founder; alice is not
-/// one, though Riders is hers all the same. Its parts, and `stop`.
+/// one, though Riders is hers all the same. An app it takes the word of
+/// (FOUNDER_ISSUERS, ./issuer.mjs) signs admissions: `issuer`, to sign
+/// them with. Its parts, and `stop`.
 export async function start({
   accounts,
   front,
@@ -119,6 +122,8 @@ export async function start({
     // host's DNS-over-HTTPS, which resolves no other app's lexicon here.
     const apps = await serveApps(host);
     children.push({ kill: apps.close });
+    const issuer = await serveIssuer();
+    children.push({ kill: issuer.close });
 
     const server = spawn(join(root, 'target/debug/group-host'), [], {
       stdio: ['ignore', 'pipe', 'inherit'],
@@ -140,6 +145,8 @@ export async function start({
         // Anyone starts groups, as every flow and guide has them do, but
         // in a world made to show the invite code it asks for.
         INVITE_REQUIRED: String(invites),
+        FOUNDER_ISSUERS: issuer.did,
+        DID_WEB_HOSTS: `${issuer.did.slice('did:web:'.length)}=${issuer.at}`,
         ...(operator && { HOST_ADMINS: operator.did })
       }
     });
@@ -192,7 +199,16 @@ export async function start({
     });
     if (operator) await call(operator, 'org.atgrp.internal.removeFounder', { did: alice.did });
 
-    return { base, host, did, net, riders: riders.did, apps: apps.origin, stop };
+    return {
+      base,
+      host,
+      did,
+      net,
+      riders: riders.did,
+      apps: apps.origin,
+      issuer: { did: issuer.did, key: issuer.key },
+      stop
+    };
   } catch (e) {
     stop();
     throw e;

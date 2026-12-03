@@ -1,19 +1,22 @@
 //! Who this host starts groups for, while `INVITE_REQUIRED` is on: its
 //! founders, each admitted by an invite code an operator made
-//! (`org.atgrp.internal.redeemInviteCode`) or by an operator
-//! (`addFounder`), and its operators, always. A code admits as many people
-//! as its uses, each once; removing a founder leaves their groups as they
-//! are, and disabling a code the founders it admitted.
+//! (`org.atgrp.internal.redeemInviteCode`), by an operator
+//! (`addFounder`), or by an app the host trusts vouching for them
+//! (`redeemAdmission`), and its operators, always. A code admits as many
+//! people as its uses, each once; removing a founder leaves their groups
+//! as they are, and disabling a code the founders it admitted.
 
 use crate::Host;
 use crate::admin::operator;
 use crate::api::{Params, invalid, page, paged};
-use crate::group_api::signed_in;
+use crate::group_api::{for_host, signed_in};
 use crate::rbac::INTERNAL;
 use crate::store::Store;
 use crate::time::{iso, now_millis};
 use crate::xrpc::internal;
 use anyhow::Result;
+use atproto::{jose, service_auth};
+use atproto_client::service_auth::verify_with;
 use atproto_server::Error;
 use axum::Json;
 use axum::extract::{Query, State};
@@ -81,8 +84,8 @@ impl Store {
         Ok(found.optional()?.is_some())
     }
 
-    /// Makes `did` a founder, added by the operator `by`; one already
-    /// stays as they were admitted.
+    /// Makes `did` a founder, added by the operator or vouched for by the
+    /// app `by`; one already stays as they were admitted.
     pub fn add_founder(&self, did: &str, by: &str, now: i64) -> Result<()> {
         let sql = "INSERT INTO founder (did, admitted_at, admitted_by) VALUES (?1, ?2, ?3)
                    ON CONFLICT (did) DO NOTHING";
@@ -250,6 +253,63 @@ pub async fn redeem_invite_code(
     }
     tracing::info!(did = me, "founder admitted by an invite code");
     Ok(Json(json!({})))
+}
+
+/// The method an admission is for, as its `lxm` names it.
+const ADMISSION: &str = "org.atgrp.internal.redeemAdmission";
+
+fn invalid_admission(why: impl std::fmt::Display) -> Error {
+    let message = format!("not an admission this host takes: {why}");
+    Error::new(StatusCode::BAD_REQUEST, "InvalidAdmission", message)
+}
+
+/// Who vouched in `token`, an admission, and whom for: once it is from an
+/// app in `FOUNDER_ISSUERS`, signed with that app's key, for this host
+/// and [`ADMISSION`], unlapsed, and naming someone (`sub`). The issuer is
+/// judged before its key is read, so a token from anyone else costs no
+/// lookup.
+async fn admission(host: &Host, token: &str) -> Result<(String, String), Error> {
+    let (_, claims) = service_auth::parts(token).map_err(invalid_admission)?;
+    let issuer = claims.account();
+    if !host.config.founder_issuers.iter().any(|i| i == issuer) {
+        return Err(invalid_admission(format!("{issuer} admits no one here")));
+    }
+    let now = (now_millis() / 1000) as u64;
+    let ours = |aud: &str| for_host(host, aud);
+    let checked = verify_with(&host.identity, token, ours, ADMISSION, now).await;
+    checked.map_err(invalid_admission)?;
+    // Service auth's claims are all but `sub`, read from the payload,
+    // which `parts` has read already.
+    let payload = token.split('.').nth(1).and_then(jose::json_of);
+    let sub = payload.and_then(|p| p["sub"].as_str().map(String::from));
+    let sub = sub.ok_or_else(|| invalid_admission("it names no one"))?;
+    Ok((issuer.to_string(), sub))
+}
+
+/// Makes the caller a founder on an app's word: an admission it signed
+/// for them. Nothing changes for a caller the host starts groups for
+/// already; either way, it answers who vouched.
+pub async fn redeem_admission(
+    State(host): State<Arc<Host>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Answer {
+    let me = signed_in(&host, &headers, ADMISSION).await?;
+    let token = body["token"].as_str().expect("its lexicon requires it");
+    let (issuer, sub) = admission(&host, token).await?;
+    if sub != me {
+        return Err(Error::new(
+            StatusCode::BAD_REQUEST,
+            "AdmissionForAnother",
+            format!("this admission is for {sub}, not {me}"),
+        ));
+    }
+    if !host.may_found(&me)? {
+        let added = host.store.add_founder(&me, &issuer, now_millis());
+        added.map_err(internal)?;
+        tracing::info!(did = me, issuer, "founder admitted by an app");
+    }
+    Ok(Json(json!({ "issuer": issuer })))
 }
 
 /// Makes an invite code admitting `useCount` people.

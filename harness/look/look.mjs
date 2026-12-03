@@ -49,6 +49,13 @@
 //                           With --up, kept so. A look uses a kept world
 //                           only if it was started the same way, with
 //                           --invites or without; else it starts its own
+//   --admit <name>[:expired]  each page with an admission for that account
+//                           (?admit=), as an app sends someone to /new or
+//                           /move: signed now by the app the world's host
+//                           takes the word of (../issuer.mjs), or, with
+//                           :expired, one whose minutes are over. Where the
+//                           page leaves the address it was given, the
+//                           address it ends at is said
 //
 // A seed is a module whose default export is given `tools` below and
 // writes what a page should show: `atgrp(name, ...args)` runs the
@@ -68,6 +75,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { isAbsolute, join, resolve } from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
 import { resolving, root, serviceAuth, start, tlsFront } from '../world.mjs';
+import { admission } from '../issuer.mjs';
 
 const say = (line) => console.log(`==> ${line}`);
 const fail = (why) => {
@@ -111,6 +119,7 @@ let out = join(root, 'target/look');
 let name;
 let text = false;
 let invites = false;
+let admit;
 const argv = process.argv.slice(2);
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
@@ -132,7 +141,11 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === '--name') name = next();
   else if (a === '--text') text = true;
   else if (a === '--invites') invites = true;
-  else if (a === '--all') for (const s of ['desktop', 'phone', 'light', 'dark']) sides.add(s);
+  else if (a === '--admit') {
+    const [who, how] = next().replace(/^@/, '').split(':');
+    if (how && how !== 'expired') fail(`--admit ${who}:${how}: only :expired`);
+    admit = { name: who.split('.')[0], expired: how === 'expired' };
+  } else if (a === '--all') for (const s of ['desktop', 'phone', 'light', 'dark']) sides.add(s);
   else if (/^--(desktop|phone|light|dark)$/.test(a)) sides.add(a.slice(2));
   else if (a.startsWith('--')) fail(`${a}: no such option`);
   else targets.push(a);
@@ -143,6 +156,8 @@ for (const t of targets)
     fail(`${t}: a page is its path, starting with / (or apps:/, at the world's apps)`);
 for (const n of as)
   if (!ACCOUNTS.includes(n)) fail(`--as ${n}: no such account; one of ${ACCOUNTS.join(', ')}`);
+if (admit && !ACCOUNTS.includes(admit.name))
+  fail(`--admit ${admit.name}: no such account; one of ${ACCOUNTS.join(', ')}`);
 
 /// The projects asked for: each of the sizes and schemes given, or
 /// desktop light and phone dark.
@@ -185,6 +200,7 @@ async function newWorld() {
       accounts: net.accounts,
       riders: w.riders,
       apps: w.apps,
+      issuer: w.issuer,
       invites,
       seeded: [],
       signedIn: {}
@@ -365,6 +381,11 @@ function quiet(page) {
 }
 
 const storageState = as.length ? await signedIn(as) : undefined;
+if (admit && !world.issuer) fail('--admit: this kept world has no issuer; start it again');
+/// The admission each page is given, if any: one, for every size.
+const admitted =
+  admit &&
+  admission(world.issuer, { aud: world.did, sub: who[admit.name].did, expired: admit.expired });
 const named = (t) => name ?? (t.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '') || 'home');
 
 mkdirSync(out, { recursive: true });
@@ -386,7 +407,8 @@ try {
     for (const target of targets) {
       const page = await context.newPage();
       const settled = quiet(page);
-      const to = target.startsWith('apps:') ? world.apps + target.slice(5) : world.base + target;
+      const at = target.startsWith('apps:') ? world.apps + target.slice(5) : world.base + target;
+      const to = admitted ? `${at}${at.includes('?') ? '&' : '?'}admit=${admitted}` : at;
       await page.goto(to, { waitUntil: 'networkidle' });
       // Each in the middle of the screen, so what it opens is in the picture.
       for (const s of steps) {
@@ -400,6 +422,10 @@ try {
           } else await it.click();
         }
         await settled();
+      }
+      if (page.url() !== to) {
+        const now = new URL(page.url());
+        say(`${named(target)}-${size}: the address is now ${now.pathname}${now.search}`);
       }
       // A page wider than the screen scrolls sideways, which a picture of
       // the whole page hides: said, with the innermost elements whose box or

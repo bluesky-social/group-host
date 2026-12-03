@@ -15,7 +15,7 @@ mod common;
 
 use atproto::space_auth::sign_request;
 use atproto::{Curve, Keypair, dpop, jose};
-use common::groups::{INTERNAL, NS, auth_for, people, start_group};
+use common::groups::{INTERNAL, Issuer, NS, auth_for, people, start_group};
 use common::members::{keep, membership};
 use common::oauth::{App, REDIRECT, param};
 use common::spaces::{Authority, endpoint, now};
@@ -908,9 +908,10 @@ async fn the_console() {
     // On a host that starts groups by invite, a code redeemed from the
     // form on /new or /move (`redeem`), trimmed by the console; read as
     // far as `ok`, a refusal by its name.
-    let (op, closed) = operated().await;
+    let grain = Issuer::serve().await;
+    let (op, closed) = operated(&grain.vars()).await;
     let closed = &closed;
-    let [dana, erin, _] = people(closed).await;
+    let [dana, erin, fay] = people(closed).await;
     let code = "host-test-aaaaa-bbbbb";
     let now = group_host::time::now_millis();
     let made = closed.host.store.create_invite_code(code, 1, &op.did, now);
@@ -930,6 +931,23 @@ async fn the_console() {
     let heard = redeem(&erin).await;
     refused("redeemInviteCode", &heard, 400, "InvalidInviteCode");
 
+    // An app's admission in the address of /new or /move (`?admit=`),
+    // spent by the page's load (`admitting`): read for `issuer`, a refusal
+    // by its name.
+    let admit = |who: &Authority, token: String| {
+        let target = xrpc(&int("redeemAdmission"), "");
+        let headers = console(closed, who);
+        let body = Body::Json(json!({"token": token}));
+        async move { send(closed, "POST", &target, &headers, body).await }
+    };
+    let heard = admit(&erin, grain.admits(closed, &erin.did)).await;
+    let taken = json!({"issuer": common::groups::GRAIN});
+    expect("redeemAdmission", &heard, 200, taken);
+    let heard = admit(&fay, grain.admits(closed, &dana.did)).await;
+    refused("redeemAdmission", &heard, 400, "AdmissionForAnother");
+    let heard = admit(&fay, "not a token".into()).await;
+    refused("redeemAdmission", &heard, 400, "InvalidAdmission");
+
     // Signing out, a form from the browser, which sends its `Origin`.
     let mut headers = vec![cookie(h, alice), ("origin", "https://host.test".into())];
     headers.push(("content-type", "application/x-www-form-urlencoded".into()));
@@ -942,17 +960,19 @@ async fn the_console() {
 // the group through a DPoP session of its own.
 
 /// A host whose operator is Alice, signed in at a directory it reads,
-/// starting groups by invite: Alice, and the host.
-async fn operated() -> (Authority, Running) {
+/// starting groups by invite, and set with `vars` too: Alice, and the
+/// host.
+async fn operated(vars: &[(&str, &str)]) -> (Authority, Running) {
     let directory = start(&[], false).await;
     let [alice, ..] = people(&directory).await;
     let plc = directory.host.config.plc_url.clone();
-    let vars = [
+    let mut all = vec![
         ("PLC_URL", plc.as_str()),
         ("HOST_ADMINS", alice.did.as_str()),
         ("INVITE_REQUIRED", "true"),
     ];
-    let h = start(&vars, false).await;
+    all.extend_from_slice(vars);
+    let h = start(&all, false).await;
     (alice, h)
 }
 
@@ -1281,7 +1301,7 @@ async fn the_atgrp_command() {
     expect("deleteGroup", &heard, 200, json!({"tombstoned": "<bool>"}));
 
     // `admin logs` and `admin stats`, for the host's operators.
-    let (alice, h) = operated().await;
+    let (alice, h) = operated(&[]).await;
     let h = &h;
     let lxm = int("getLogs");
     let q = form(&[("level", "info"), ("limit", "10")]);

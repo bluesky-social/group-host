@@ -5,6 +5,7 @@ import { fail, redirect } from '@sveltejs/kit';
 import { act, xrpc } from '#lib/data.ts';
 import { finished } from '#lib/handles.ts';
 import { refused } from '#lib/errors.ts';
+import { admitting } from '#lib/admission.ts';
 
 type Event = Parameters<PageServerLoad>[0];
 
@@ -18,10 +19,15 @@ async function domainOf(event: Pick<Event, 'fetch'>) {
   return described.availableUserDomains[0];
 }
 
-/** Who is starting a group, whether this host lets them, and the domain its address is under. */
+/**
+ * Who is starting a group, whether this host lets them, having spent the
+ * admission an app sent them with if they needed it, and the domain its
+ * address is under.
+ */
 export const load: PageServerLoad = async (event) => {
-  const { actor } = await xrpc<typeof getViewer.main>(event, 'org.atgrp.internal.getViewer', {});
-  return { actor: actor ?? null, domain: await domainOf(event) };
+  const viewer = await xrpc<typeof getViewer.main>(event, 'org.atgrp.internal.getViewer', {});
+  const { actor, admission } = await admitting(event, viewer);
+  return { actor, admission, domain: await domainOf(event) };
 };
 
 /**

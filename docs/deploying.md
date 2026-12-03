@@ -76,6 +76,7 @@ Compose reads these and passes each to the host under the name the host knows:
 | `GROUP_HOST_HANDLE_DOMAIN` | `HANDLE_DOMAIN`, with its leading dot | required |
 | `GROUP_HOST_PLC_URL` | `PLC_URL` | `https://plc.directory` |
 | `GROUP_HOST_INVITE_REQUIRED` | `INVITE_REQUIRED`, `false` to let anyone start a group ([letting people start groups](#letting-people-start-groups)) | `true` |
+| `GROUP_HOST_FOUNDER_ISSUERS` | `FOUNDER_ISSUERS`, the apps whose word makes someone a founder ([letting people start groups](#letting-people-start-groups)) | none |
 | `GROUP_HOST_PROVISIONING_CLIENTS` | `PROVISIONING_CLIENTS` | none |
 | `GROUP_HOST_CRAWLERS` | `PDS_CRAWLERS` | none |
 | `GROUP_HOST_SIGNUP_PDS` | `SIGNUP_PDS` | `https://bsky.social` |
@@ -208,6 +209,8 @@ To make someone a founder without a code:
 ```sh
 atgrp admin founder add alice.example.com
 ```
+
+You can also let an app you trust decide who starts groups here. Name its DID in `GROUP_HOST_FOUNDER_ISSUERS` (`did:web:grain.social`, say). The app then signs a short-lived admission for a person and sends them to your console's Start a group page with it, and they become a founder. Its DID document has to name the key it signs with ([groups](design/groups.md#an-app-vouching-for-someone)).
 
 For an open host, where anyone signed in may start a group, set `GROUP_HOST_INVITE_REQUIRED=false`. The [command reference](reference/cli.md) has the rest of `atgrp admin`.
 

@@ -668,6 +668,12 @@ p.attention {
   border-radius: var(--radius-md);
   padding: var(--space-3) var(--space-4);
 }
+/* What went right, said above what it opens. */
+p.success {
+  background: var(--success-soft);
+  border-radius: var(--radius-md);
+  padding: var(--space-3) var(--space-4);
+}
 .made {
   background: var(--primary-soft);
   border-radius: var(--radius-md);

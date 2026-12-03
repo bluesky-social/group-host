@@ -6,22 +6,25 @@ import { fail, redirect } from '@sveltejs/kit';
 import { act, xrpc } from '#lib/data.ts';
 import { refused } from '#lib/errors.ts';
 import { m } from '#lib/paraglide/messages.js';
+import { admitting } from '#lib/admission.ts';
 
 type Did = `did:${string}:${string}`;
 
 /**
- * Who is moving an account here, the account they signed in to move if
- * any, and, until its move starts, what moving it would make of it.
+ * Who is moving an account here, having spent the admission an app sent
+ * them with if they needed it, the account they signed in to move if any,
+ * and, until its move starts, what moving it would make of it.
  */
 export const load: PageServerLoad = async (event) => {
-  const { actor } = await xrpc<typeof getViewer.main>(event, 'org.atgrp.internal.getViewer', {});
-  if (!actor?.canCreateGroup) return { actor: actor ?? null, moving: null, plan: null };
+  const viewer = await xrpc<typeof getViewer.main>(event, 'org.atgrp.internal.getViewer', {});
+  const { actor, admission } = await admitting(event, viewer);
+  if (!actor?.canCreateGroup) return { actor, admission, moving: null, plan: null };
   const moving = await xrpc<typeof getAccountMove.main>(
     event,
     'org.atgrp.internal.getAccountMove',
     {}
   );
-  if (!moving.did) return { actor, moving: null, plan: null };
+  if (!moving.did) return { actor, admission, moving: null, plan: null };
   const did = moving.did as Did;
   const address = event.url.searchParams.get('address')?.trim() || undefined;
   const plan = moving.started
@@ -30,7 +33,7 @@ export const load: PageServerLoad = async (event) => {
         did,
         address
       });
-  return { actor, moving: { did, handle: moving.handle, pds: moving.pds }, plan };
+  return { actor, admission, moving: { did, handle: moving.handle, pds: moving.pds }, plan };
 };
 
 const text = (form: FormData, key: string) => String(form.get(key) ?? '').trim();

@@ -62,7 +62,7 @@ start a group, have an app start one, move a group here or bring an
 account. The same check answers `canCreateGroup` in `getViewer` and
 `getActor`, so the console knows to ask for a code first.
 
-There are three ways to be a founder:
+There are four ways to be a founder:
 
 - Be an operator. The accounts `HOST_ADMINS` names are always founders,
   so a fresh closed host has someone who can start its first group.
@@ -72,6 +72,8 @@ There are three ways to be a founder:
   five characters. Redeeming spends one use and makes the caller a
   founder in one step. Someone who's already a founder spends nothing.
 - Be added by an operator (`addFounder`).
+- Be vouched for by an app the host trusts (`redeemAdmission`). The
+  operator names those apps by DID in `FOUNDER_ISSUERS`.
 
 A code that doesn't exist, is disabled, has no uses left, or was already
 used by the same person is refused with `InvalidInviteCode`. That last
@@ -88,6 +90,30 @@ groups as they like, each held to the `createGroup` limit
 ([limits](limits.md)). Counting groups per code would mean a code per
 group, and someone moving three groups here would need three. An
 operator who trusts a person once can just trust them.
+
+### An app vouching for someone
+
+Say an app like Grain wants its own people to start groups here, by
+rules of its own (a person who has shared a gallery, say). It never
+calls the host. Instead it signs a short-lived admission for the person
+and sends them to the console's Start a group page with it
+(`/new?admit=<token>`). The console redeems it, and the person is a
+founder.
+
+An admission is a JWT shaped like service auth. It's from the app
+(`iss`) to this host (`aud`) for `org.atgrp.internal.redeemAdmission`
+(`lxm`), and it names the person it admits (`sub`). The app signs it
+with the `#atproto` key its DID document names. The host checks the
+signature against that document, as it checks any service auth, and
+the app makes it last 10 minutes.
+
+The admission names the person so it only works for them. Someone who
+copies the link can't redeem it as themselves, and gets
+`AdmissionForAnother`. Anything else wrong with it (another app,
+another key, another host or method, expired, or naming no one) gets
+`InvalidAdmission`. The host takes admissions only from the DIDs
+`FOUNDER_ISSUERS` names, and from none unless it's set. `listFounders`
+shows the app's DID as who admitted the person (`admittedBy`).
 
 ## What each person sees, and finding a group
 

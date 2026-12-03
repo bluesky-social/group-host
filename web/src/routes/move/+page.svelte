@@ -2,6 +2,7 @@
   import { ParaglideMessage } from '@inlang/paraglide-js-svelte';
   import { m } from '#lib/paraglide/messages.js';
   import Title from '#lib/atoms/Title.svelte';
+  import Admission from '#lib/molecules/Admission.svelte';
   import MoveSignIn from '#lib/molecules/MoveSignIn.svelte';
   import AccountMove from '#lib/organisms/AccountMove.svelte';
   import InviteCodeForm from '#lib/organisms/InviteCodeForm.svelte';
@@ -25,6 +26,11 @@
 <Title text={m.route_move_title()} />
 
 <Page title={m.route_move_title()}>
+  <Admission
+    admission={data.admission}
+    spent={!!data.actor?.canCreateGroup}
+    failed={!!form?.failed}
+  />
   {#if !data.actor}
     <p>{m.route_move_sign_in_first()}</p>
     <p><SignIn /></p>

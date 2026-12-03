@@ -66,11 +66,11 @@
         "admittedBy": {
           "type": "string",
           "format": "did",
-          "description": "The operator who added them; missing when a code admitted them."
+          "description": "The operator who added them, or the app whose admission (redeemAdmission) admitted them; missing when a code admitted them."
         },
         "inviteCode": {
           "type": "string",
-          "description": "The code that admitted them; missing when an operator added them."
+          "description": "The code that admitted them; missing when an operator or an app admitted them."
         }
       }
     }

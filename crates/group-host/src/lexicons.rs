@@ -107,6 +107,7 @@ pub const FILES: &[&str] = &[
     lexicon!("org/atgrp/internal/migratePrepare"),
     lexicon!("org/atgrp/internal/migrateReceive"),
     lexicon!("org/atgrp/internal/provisionGroup"),
+    lexicon!("org/atgrp/internal/redeemAdmission"),
     lexicon!("org/atgrp/internal/redeemInviteCode"),
     lexicon!("org/atgrp/internal/removeFounder"),
     lexicon!("org/atgrp/internal/putGroupDomain"),

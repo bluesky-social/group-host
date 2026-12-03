@@ -1,10 +1,12 @@
-//! Who a host starts groups for: its founders, admitted by an invite code
-//! or an operator, and its operators, always; or anyone, with invites off.
+//! Who a host starts groups for: its founders, admitted by an invite code,
+//! an operator or an app the host trusts, and its operators, always; or
+//! anyone, with invites off.
 
 mod common;
 
+use atproto::{Curve, Keypair};
 use common::groups::*;
-use common::spaces::Authority;
+use common::spaces::{Authority, now};
 use common::{Running, start};
 use group_host::limits;
 use serde_json::{Value as Json, json};
@@ -261,5 +263,115 @@ async fn codes_tried_from_one_address_are_limited() {
         .spend(&limits::REDEEM, "127.0.0.1", all, now)
         .unwrap();
     let said = redeem(&h, &bob, "host-test-aaaaa-aaaaa").await;
+    assert_eq!(error(&said), (429, "RateLimitExceeded"));
+}
+
+/// A host taking admissions from [`GRAIN`]: the app's key, the people,
+/// and the host, run by the first of them.
+async fn admitting() -> (Keypair, [Authority; 3], Running) {
+    let grain = Issuer::serve().await;
+    let (people, h) = by_invite(&grain.vars()).await;
+    (grain.key, people, h)
+}
+
+async fn admit(h: &Running, who: &Authority, token: &str) -> (u16, Json) {
+    call(h, who, ADMIT, json!({ "token": token })).await
+}
+
+#[tokio::test]
+async fn an_app_it_trusts_admits_whom_it_vouches_for() {
+    let (grain, [op, bob, carol], h) = admitting().await;
+    assert!(!may_start(&h, &bob).await);
+    let token = sign_jwt(&grain, &admission(&h, GRAIN, &bob.did));
+    assert_eq!(
+        admit(&h, &bob, &token).await,
+        (200, json!({ "issuer": GRAIN }))
+    );
+    assert!(may_start(&h, &bob).await);
+    assert_eq!(found(&h, &bob, "riders").await.0, 200);
+    // Again, it changes nothing.
+    assert_eq!(admit(&h, &bob, &token).await.0, 200);
+    // A founder by a code, or an operator, is told who vouched, and
+    // stays as they were.
+    let one = code(&h, &op, 1).await;
+    assert_eq!(redeem(&h, &carol, &one).await.0, 200);
+    let token = sign_jwt(&grain, &admission(&h, GRAIN, &carol.did));
+    assert_eq!(
+        admit(&h, &carol, &token).await,
+        (200, json!({ "issuer": GRAIN }))
+    );
+    let token = sign_jwt(&grain, &admission(&h, GRAIN, &op.did));
+    assert_eq!(
+        admit(&h, &op, &token).await,
+        (200, json!({ "issuer": GRAIN }))
+    );
+
+    let (status, listed) = ask(&h, &op, LIST_FOUNDERS, "").await;
+    assert_eq!(status, 200, "{listed}");
+    let founders = listed["founders"].as_array().unwrap();
+    assert_eq!(founders.len(), 2, "{listed}");
+    assert_eq!(founders[0]["did"], carol.did.as_str());
+    assert_eq!(founders[0]["inviteCode"], one.as_str());
+    assert_eq!(founders[0].get("admittedBy"), None);
+    assert_eq!(founders[1]["did"], bob.did.as_str());
+    assert_eq!(founders[1]["admittedBy"], GRAIN);
+    assert_eq!(founders[1].get("inviteCode"), None);
+}
+
+#[tokio::test]
+async fn admissions_it_cannot_take_admit_no_one() {
+    let (grain, [_, bob, carol], h) = admitting().await;
+    let refused = async |token: &str| {
+        let said = admit(&h, &bob, token).await;
+        assert_eq!(error(&said), (400, "InvalidAdmission"), "{}", said.1);
+        said.1["message"].as_str().unwrap().to_string()
+    };
+    // Not a token at all.
+    refused("not a token").await;
+    // From an app the host doesn't take admissions from.
+    let said = refused(&sign_jwt(&carol.key, &admission(&h, &carol.did, &bob.did))).await;
+    assert!(said.contains(&carol.did), "{said}");
+    // Not signed with the app's key.
+    let other = Keypair::generate(Curve::K256);
+    refused(&sign_jwt(&other, &admission(&h, GRAIN, &bob.did))).await;
+    // For another host, or another method.
+    let mut claims = admission(&h, GRAIN, &bob.did);
+    claims["aud"] = json!("did:web:elsewhere.test");
+    refused(&sign_jwt(&grain, &claims)).await;
+    let mut claims = admission(&h, GRAIN, &bob.did);
+    claims["lxm"] = json!(REDEEM);
+    refused(&sign_jwt(&grain, &claims)).await;
+    // Lapsed.
+    let mut claims = admission(&h, GRAIN, &bob.did);
+    claims["iat"] = json!(now() - 700);
+    claims["exp"] = json!(now() - 100);
+    let said = refused(&sign_jwt(&grain, &claims)).await;
+    assert!(said.contains("expired"), "{said}");
+    // Naming no one.
+    let mut claims = admission(&h, GRAIN, &bob.did);
+    claims.as_object_mut().unwrap().remove("sub");
+    refused(&sign_jwt(&grain, &claims)).await;
+    // For someone else: refused, and told so.
+    let token = sign_jwt(&grain, &admission(&h, GRAIN, &carol.did));
+    let said = admit(&h, &bob, &token).await;
+    assert_eq!(error(&said), (400, "AdmissionForAnother"), "{}", said.1);
+    assert!(!may_start(&h, &bob).await);
+    assert!(!may_start(&h, &carol).await);
+    // Redeeming needs someone signed in.
+    let said = post(&h, ADMIT, &json!({ "token": token }), &[]).await;
+    assert_eq!(error(&said), (401, "AuthMissing"));
+}
+
+#[tokio::test]
+async fn admissions_tried_from_one_address_are_limited() {
+    let (grain, [_, bob, _], h) = admitting().await;
+    let now = group_host::time::now_millis();
+    let all = limits::REDEEM.points;
+    h.host
+        .limits
+        .spend(&limits::REDEEM, "127.0.0.1", all, now)
+        .unwrap();
+    let token = sign_jwt(&grain, &admission(&h, GRAIN, &bob.did));
+    let said = admit(&h, &bob, &token).await;
     assert_eq!(error(&said), (429, "RateLimitExceeded"));
 }

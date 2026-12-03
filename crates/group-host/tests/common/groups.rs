@@ -3,10 +3,11 @@
 
 #![allow(dead_code)]
 
-use super::Running;
 use super::spaces::{Authority, authority, now, read};
+use super::{Running, serve};
 use atproto::service_auth::{self, Claims};
-use serde_json::Value as Json;
+use atproto::{Curve, Keypair, jose};
+use serde_json::{Value as Json, json};
 
 pub const NS: &str = "org.atgrp";
 /// The host's own methods and views, beside the proposal's.
@@ -90,4 +91,76 @@ pub async fn drop_about(h: &Running, group: &str) {
     };
     let meta = group_host::group::meta_space(group);
     h.host.space_write(group, &meta, &[write]).await.unwrap();
+}
+
+/// The method an admission is for.
+pub const ADMIT: &str = "org.atgrp.internal.redeemAdmission";
+/// An app a host may take admissions from, as Grain is.
+pub const GRAIN: &str = "did:web:grain.test";
+
+/// [`GRAIN`], its document served here naming `key` as its signing key.
+pub struct Issuer {
+    pub key: Keypair,
+    /// Where a host reads its document, as `DID_WEB_HOSTS` names it.
+    pub hosts: String,
+}
+
+impl Issuer {
+    pub async fn serve() -> Issuer {
+        let key = Keypair::generate(Curve::K256);
+        let document = json!({
+            "id": GRAIN,
+            "verificationMethod": [{
+                "id": format!("{GRAIN}#atproto"),
+                "type": "Multikey",
+                "controller": GRAIN,
+                "publicKeyMultibase": key.public().to_multibase(),
+            }],
+        });
+        let served = move || {
+            let document = document.clone();
+            async move { axum::Json(document) }
+        };
+        let route = axum::routing::get(served);
+        let router = axum::Router::new().route("/.well-known/did.json", route);
+        let url = serve(router).await;
+        let hosts = format!("grain.test={}", url.strip_prefix("http://").unwrap());
+        Issuer { key, hosts }
+    }
+
+    /// What a host is set with to read its document and take its
+    /// admissions.
+    pub fn vars(&self) -> [(&'static str, &str); 3] {
+        [
+            ("DID_WEB_SCHEME", "http"),
+            ("DID_WEB_HOSTS", self.hosts.as_str()),
+            ("FOUNDER_ISSUERS", GRAIN),
+        ]
+    }
+
+    /// Its admission of `sub` to `h`, as it signs one.
+    pub fn admits(&self, h: &Running, sub: &str) -> String {
+        sign_jwt(&self.key, &admission(h, GRAIN, sub))
+    }
+}
+
+/// What an admission from `iss` for `sub` to this host says, as an app
+/// writes one: service auth's claims for [`ADMIT`], lasting ten minutes,
+/// and who it admits.
+pub fn admission(h: &Running, iss: &str, sub: &str) -> Json {
+    let now = now();
+    json!({
+        "iss": iss,
+        "aud": h.host.config.service_did,
+        "sub": sub,
+        "lxm": ADMIT,
+        "iat": now,
+        "exp": now + 600,
+        "jti": jose::random(16),
+    })
+}
+
+/// `claims` signed with `key`, as a compact JWT.
+pub fn sign_jwt(key: &Keypair, claims: &Json) -> String {
+    jose::sign(key, &json!({ "typ": "JWT" }), claims)
 }

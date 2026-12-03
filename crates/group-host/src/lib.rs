@@ -555,6 +555,10 @@ pub(crate) fn routes(host: Arc<Host>) -> Router {
             post(founders::redeem_invite_code),
         )
         .route(
+            "/xrpc/org.atgrp.internal.redeemAdmission",
+            post(founders::redeem_admission),
+        )
+        .route(
             "/xrpc/org.atgrp.internal.createInviteCode",
             post(founders::create_invite_code),
         )

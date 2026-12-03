@@ -35,6 +35,7 @@ services:
       # Empty, each takes the host's default (docs/reference/config.md).
       PLC_URL: ${GROUP_HOST_PLC_URL:-https://plc.directory}
       INVITE_REQUIRED: ${GROUP_HOST_INVITE_REQUIRED:-true}
+      FOUNDER_ISSUERS: ${GROUP_HOST_FOUNDER_ISSUERS:-}
       PROVISIONING_CLIENTS: ${GROUP_HOST_PROVISIONING_CLIENTS:-}
       PDS_CRAWLERS: ${GROUP_HOST_CRAWLERS:-}
       SIGNUP_PDS: ${GROUP_HOST_SIGNUP_PDS:-https://bsky.social}

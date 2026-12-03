@@ -122,6 +122,7 @@
 
   /* What a colour is for, over the hues above: the pages take these, never a hue. */
   --success: var(--green);
+  --success-soft: light-dark(#e0f0e4, #17301f);
   --danger: var(--red);
   --danger-soft: light-dark(#f9e2df, #3d1d19);
   --on-danger: light-dark(#fff, #23120a);
