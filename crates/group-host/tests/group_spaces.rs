@@ -184,10 +184,10 @@ async fn an_admin_makes_a_space() {
 
     let at = |skey: &str| calendar(&did, skey);
     for (space, body, refused) in [
-        // Not a policy of this host's kind.
+        // A policy of no kind the host keeps.
         (
             at("laps"),
-            json!({"spaceType": CALENDAR, "skey": "laps", "policy": {"$type": "com.atproto.memberspace.policy", "publicRead": true}}),
+            json!({"spaceType": CALENDAR, "skey": "laps", "policy": {"$type": "com.example.policy", "publicRead": true}}),
             (400, "UnsupportedPolicy"),
         ),
         (
@@ -312,7 +312,7 @@ async fn a_space_changes_under_its_policy() {
     for (space, body, refused) in [
         (
             rides.clone(),
-            json!({"space": rides, "policy": {"$type": "com.atproto.personalspace.policy"}}),
+            json!({"space": rides, "policy": {"$type": "com.example.policy"}}),
             (400, "UnsupportedPolicy"),
         ),
         (

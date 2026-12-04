@@ -10,14 +10,12 @@
 //!   (`com.atproto.space.getRepo`), checked against its commit's set hash.
 //! - `blob`: one of its files in a space, before the repos that hold it.
 //!
-//! A space's policy becomes this host's over it, `org.atgrp.policy`,
-//! left out of the group's index: a memberspace's public reading its
-//! `publicRead`, and its members, each kept as an account's grant beside
-//! the policy (reading, writing). Anything this host would not do as the
-//! policy says (anyone writing, only some apps, a managing app) refuses
-//! the space rather than quietly widening or narrowing who uses it. A
-//! space already under `org.atgrp.policy`, as a group moving between
-//! hosts brings its spaces, keeps its policy as it is.
+//! A space's policy is kept as it came: this host's own, as a group
+//! moving between hosts brings it, with any account's grant beside it;
+//! or one of atproto's (`space_policy`), a memberspace's members kept
+//! beside it as each account's grant (reading, writing). Any other
+//! refuses the space rather than quietly widening or narrowing who uses
+//! it.
 //!
 //! Its repos tell their spaces' authorities nothing while the account is
 //! switched off: an authority elsewhere would check the account's word
@@ -32,6 +30,7 @@ use crate::lexicons::lexicons;
 use crate::migration::create;
 use crate::rbac::{INTERNAL, POLICY};
 use crate::repo::{Asked, Write, record_cid};
+use crate::space_policy;
 use crate::store::{SpaceHead, Store};
 use crate::xrpc::internal;
 use crate::xrpc::read_body;
@@ -54,11 +53,6 @@ use std::sync::Arc;
 /// `BLOB_UPLOAD_LIMIT`.
 pub const ARCHIVE_AT_MOST: u64 = 100 * 1024 * 1024;
 
-const PERSONAL: &str = "com.atproto.personalspace.policy";
-const MEMBERS: &str = "com.atproto.memberspace.policy";
-/// An account's grant in a space beside its policy, as a space meta
-/// archive's policy state keeps it.
-pub(crate) const MEMBER: &str = "com.atproto.memberspace.member";
 const MEMBER_PREFIX: &str = "com.atproto.memberspace.member/";
 const SPACE_REPOS: &str = "SELECT space, rev, state FROM space_repo WHERE did = ?1 ORDER BY space";
 
@@ -72,34 +66,13 @@ fn refused(error: &'static str, message: impl Into<String>) -> Error {
     Error::new(StatusCode::BAD_REQUEST, error, message)
 }
 
-fn unsupported(why: &str) -> Error {
-    refused(
-        "UnsupportedPolicy",
-        format!("{why}: this host would not keep the space as its policy says"),
-    )
-}
-
-/// What this host keeps of the space `meta` holds: its policy, as ours,
-/// and each account's grant beside it (reading, writing).
+/// What this host keeps of the space `meta` holds: its policy, and each
+/// account's grant beside it (reading, writing), which only this host's
+/// own policy and a memberspace's have.
 pub(crate) fn kept(meta: &SpaceMeta) -> Result<(serde_json::Value, Vec<Grant>), Error> {
-    let flag = |key: &str| meta.policy.get(key) == Some(&Value::Bool(true));
-    let kind = meta.policy.get("$type");
-    let (ours, members) = match kind {
-        Some(Value::String(t)) if t == POLICY => (true, true),
-        Some(Value::String(t)) if t == MEMBERS => (false, true),
-        Some(Value::String(t)) if t == PERSONAL => (false, false),
-        _ => {
-            return Err(unsupported(
-                "a policy other than personalspace, memberspace or this host's own",
-            ));
-        }
-    };
-    if flag("publicWrite") {
-        return Err(unsupported("anyone writing in it"));
-    }
-    if meta.policy.contains_key("allowedApps") {
-        return Err(unsupported("only some apps using it"));
-    }
+    let policy = Value::Map(meta.policy.clone()).to_json();
+    let ours = policy["$type"] == POLICY;
+    let members = ours || policy["$type"] == space_policy::MEMBER;
     let grants = meta.policy_state.iter().map(|(key, value)| {
         let did = key.strip_prefix(MEMBER_PREFIX).map(rkey_did);
         let did = did.filter(|d| members && syntax::is_did(d));
@@ -114,16 +87,11 @@ pub(crate) fn kept(meta: &SpaceMeta) -> Result<(serde_json::Value, Vec<Grant>), 
         Ok((did, *read, *write))
     });
     let grants = grants.collect::<Result<_, _>>()?;
-    let policy = Value::Map(meta.policy.clone()).to_json();
-    if ours {
-        let checked = lexicons().validate(POLICY, &policy);
-        checked.map_err(|e| refused("InvalidArchive", e.to_string()))?;
-        return Ok((policy, grants));
+    if !ours {
+        return Ok((space_policy::normalized(&policy)?, grants));
     }
-    let mut policy = json!({"$type": POLICY, "unlisted": true, "grants": []});
-    if members && flag("publicRead") {
-        policy["publicRead"] = json!(true);
-    }
+    let checked = lexicons().validate(POLICY, &policy);
+    checked.map_err(|e| refused("InvalidArchive", e.to_string()))?;
     Ok((policy, grants))
 }
 

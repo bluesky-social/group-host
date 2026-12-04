@@ -103,11 +103,10 @@ The account keeps its handle only on a domain of its own that still
 resolves to it, and always gets an address under `HANDLE_DOMAIN`. The
 [API reference](../reference/api.md#moving) lists the handle rules.
 Its spaces come along when its server reports `spacesAlpha`, and so
-does the account's repo in another account's space. Personal and member
-spaces both become an unlisted `org.atgrp.policy`. A member space keeps
-its `publicRead` and its members as grants, and a space already under
-`org.atgrp.policy` keeps its policy as it is. A policy this host can't
-express is `UnsupportedPolicy`. `checkImport` shows the plan before
+does the account's repo in another account's space. Each space keeps
+its policy as it came, atproto's or `org.atgrp.policy`, and a member
+space its members ([spaces](spaces.md#atprotos-own-policies)). Any other
+policy is `UnsupportedPolicy`. `checkImport` shows the plan before
 anything moves.
 
 `completeImport` takes the operation the account's server signed, which

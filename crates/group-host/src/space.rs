@@ -60,7 +60,9 @@ impl Host {
     pub(crate) async fn tell_authority(&self, space: &SpaceRef, commit: &Commit) -> Result<()> {
         let uri = space.to_string();
         if let Some(hosted) = self.store.space(&uri)? {
-            if !self.may(&uri, &hosted, Some(&commit.repo), Access::Write)? {
+            // A managing app that does not decide leaves the write untracked.
+            let may = self.decide(&uri, &hosted, Some(&commit.repo), Access::Write, None);
+            if !may.await.unwrap_or_default() {
                 bail!("{} may not write in {uri}", commit.repo);
             }
             let data = commit.data;

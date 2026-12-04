@@ -37,8 +37,7 @@
 
 use crate::Host;
 use crate::api::{Params, invalid, invalid_cursor, page, paged, param};
-use crate::authority::Access;
-use crate::group::{members_space, meta_space};
+use crate::group::{did_rkey, members_space, meta_space};
 use crate::group_config::put_in;
 use crate::group_invites::is_inbox;
 use crate::lexicons::lexicons;
@@ -46,9 +45,10 @@ use crate::member_writes::{can_assign, held};
 use crate::oauth_resource::{Acting, Refusal};
 use crate::oauth_scope::SpaceScope;
 use crate::rbac::{Grant, NS, POLICY, Policy, PolicyGrant, assigns};
-use crate::repo::Write;
+use crate::repo::{Asked, Write};
 use crate::scopes::covers;
 use crate::space_api::now;
+use crate::space_policy::{self, MEMBER_RECORD, publishes_members};
 use crate::time::{iso, now_millis};
 use crate::token_writes::{missing, text};
 use crate::xrpc::internal;
@@ -90,20 +90,18 @@ fn reserved(kind: &str) -> bool {
 }
 
 /// Refuses `input` to `nsid` unless its lexicon describes it.
-fn described(nsid: &str, input: &Value) -> Result<(), Error> {
+pub(crate) fn described(nsid: &str, input: &Value) -> Result<(), Error> {
     let checked = lexicons().validate_input(nsid, input);
     checked.map_err(|e| invalid(e.to_string()))
 }
 
-/// The policy `policy` asks for, as kept: of this host's kind, as its
-/// lexicon describes it, one grant a role, each of a role the group has,
-/// and each permission a space scope.
+/// The policy `policy` asks for, as kept: one of atproto's, as
+/// `space_policy` keeps it; or this host's own, as its lexicon describes
+/// it, one grant a role, each of a role the group has, and each
+/// permission a space scope.
 fn checked_policy(host: &Host, group: &str, policy: &Value) -> Result<Value, Error> {
     if policy["$type"] != POLICY {
-        return Err(refused(
-            "UnsupportedPolicy",
-            format!("a group's spaces are kept under {POLICY}"),
-        ));
+        return space_policy::normalized(policy);
     }
     let checked = lexicons().validate(POLICY, policy);
     checked.map_err(|e| invalid(e.to_string()))?;
@@ -180,9 +178,10 @@ impl Host {
 
     /// Publishes `policy`, the policy of `group`'s space at `uri`, as the
     /// group's `com.atproto.space.policy/self` there, unless it is so
-    /// already, and lists the space in the group's index, or takes it out,
-    /// as the policy says: but for the meta and members spaces, which are
-    /// never listed.
+    /// already, or takes it back if the policy is not to be published; and
+    /// lists the space in the group's index, or takes it out, as the policy
+    /// says: but for the meta and members spaces, which are never listed,
+    /// and those under atproto's policies, which are in no index.
     pub(crate) async fn publish_policy(
         &self,
         group: &str,
@@ -191,16 +190,58 @@ impl Host {
     ) -> Result<(), Error> {
         let record = json!({"$type": PUBLISHED, "policy": policy});
         let there = self.group_record(group, uri, PUBLISHED, "self");
-        if there.map_err(internal)?.as_ref() != Some(&record) {
+        let there = there.map_err(internal)?;
+        let published = space_policy::publishes_policy(policy);
+        if published && there.as_ref() != Some(&record) {
             let _published = put_in(self, group, uri, PUBLISHED, "self", record).await?;
+        }
+        if !published && there.is_some() {
+            let gone = Write::Delete {
+                collection: PUBLISHED.into(),
+                rkey: "self".into(),
+            };
+            self.space_write(group, uri, &[gone]).await?;
         }
         if uri == meta_space(group) || uri == members_space(group) {
             return Ok(());
         }
-        match policy["unlisted"] == true {
+        match policy["unlisted"] == true || policy["$type"] != POLICY {
             true => self.unindex_space(group, uri).await,
             false => self.index_space(group, uri).await,
         }
+    }
+
+    /// Publishes each of `members` (DID, reading, writing) of `group`'s
+    /// memberspace at `uri` as the group's `com.atproto.memberspace.member`
+    /// there, or, `publish` false, takes back each published, as one
+    /// commit of puts; nothing to change makes none.
+    pub(crate) async fn publish_members(
+        &self,
+        group: &str,
+        uri: &str,
+        members: &[(String, bool, bool)],
+        publish: bool,
+    ) -> Result<(), Error> {
+        let writes: Vec<Write> = members
+            .iter()
+            .map(|(did, read, write)| {
+                let (collection, rkey) = (MEMBER_RECORD.to_string(), did_rkey(did));
+                match publish {
+                    true => Write::Update {
+                        collection,
+                        rkey,
+                        value: json!({"$type": MEMBER_RECORD, "read": read, "write": write}),
+                    },
+                    false => Write::Delete { collection, rkey },
+                }
+            })
+            .collect();
+        let puts = Asked {
+            put: true,
+            ..Asked::default()
+        };
+        self.space_write_asked(group, uri, &writes, &puts).await?;
+        Ok(())
     }
 
     /// Makes the space `body` asks for (`com.atproto.space.createSpace`)
@@ -252,7 +293,7 @@ impl Host {
     }
 
     /// The space `uri` names, `group`'s, as kept: or `SpaceNotFound`.
-    fn own(&self, group: &str, uri: &str) -> Result<(SpaceRef, Policy), Error> {
+    pub(crate) fn own(&self, group: &str, uri: &str) -> Result<(SpaceRef, Policy), Error> {
         let space = SpaceRef::parse(uri).map_err(|e| invalid(e.to_string()))?;
         let policy = self.policy(uri).map_err(internal)?;
         let policy = policy.filter(|_| space.authority == group);
@@ -262,7 +303,7 @@ impl Host {
     /// Whether `member`, holding `roles` under `grants`, may `op` (`update`,
     /// `delete`) the space under `policy`: by a role granting it across
     /// the group (`action`), or a grant in its policy.
-    fn may_manage(
+    pub(crate) fn may_manage(
         &self,
         group: &str,
         member: &str,
@@ -274,7 +315,7 @@ impl Host {
 
     /// Whether `member`, holding `roles`, sees the space under `policy`:
     /// they read it, or may change it.
-    fn sees(
+    pub(crate) fn sees(
         &self,
         group: &str,
         member: &str,
@@ -303,7 +344,14 @@ impl Host {
             return Err(not_authorized("no role of yours may change this space"));
         }
         let policy = checked_policy(self, group, &body["policy"])?;
-        let next = Policy::of(&policy, &space);
+        // The group's own two spaces hold the group itself, under the
+        // host's own policy alone.
+        if reserved(&space.kind) && policy["$type"] != POLICY {
+            return Err(invalid(format!(
+                "the meta and members spaces are kept under {POLICY}"
+            )));
+        }
+        let next = self.policy_view(&policy, &space).map_err(internal)?;
         // Every member holds `member`, which reads the members space and
         // writes there in its own name: how members know the group and
         // each other, and take up their place. Nobody else reads it.
@@ -316,7 +364,20 @@ impl Host {
             ));
         }
         escalates(group, &roles, &grants, &now, &next)?;
+        let before = self.hosted_space(uri)?.policy;
         self.store.set_policy(uri, &policy).map_err(internal)?;
+        // Another type of policy leaves its members behind; one that
+        // publishes them or no longer does, publishes them or takes them
+        // back.
+        let changed = before["$type"] != policy["$type"];
+        let publish = publishes_members(&policy) && !changed;
+        if publishes_members(&before) != publish {
+            let members = self.store.members(uri, "", u32::MAX).map_err(internal)?;
+            self.publish_members(group, uri, &members, publish).await?;
+        }
+        if changed {
+            self.store.ungrant_all(uri).map_err(internal)?;
+        }
         self.publish_policy(group, uri, &policy).await?;
         // The group is declared while anyone may read its face.
         if uri == meta_space(group) {
@@ -561,7 +622,7 @@ pub async fn get_delegation_token(
         return Err(missing(format!("space:{}?action=read", space.kind)).into());
     }
     let hosted = host.hosted_space(uri)?;
-    let reads = host.may(uri, &hosted, Some(member), Access::Read);
+    let reads = host.member_reads(uri, &hosted, member);
     if !reads.map_err(internal)? {
         return Err(not_authorized("you do not read this space").into());
     }

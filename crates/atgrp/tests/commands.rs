@@ -826,13 +826,10 @@ async fn moves_an_account_and_its_spaces_here_to_become_a_group() {
         store.granted(&forum, &alice.did).unwrap(),
         Some((true, false))
     );
-    // Its records in each space; in the forum, which is now a group's, its
-    // policy too, published. Alice's calendar has hers.
+    // Its records in each space; the forum keeps its own policy, which
+    // asks to be published nowhere. Alice's calendar has hers.
     let paths = store.space_paths(did, &forum).unwrap();
-    assert_eq!(
-        paths.keys().collect::<Vec<_>>(),
-        ["com.atproto.space.policy/self", "com.example.note/ride"]
-    );
+    assert_eq!(paths.keys().collect::<Vec<_>>(), ["com.example.note/ride"]);
     let held = store.space_paths(did, &calendar).unwrap();
     assert_eq!(
         held.keys().collect::<Vec<_>>(),

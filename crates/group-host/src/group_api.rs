@@ -10,7 +10,7 @@ use crate::group::{Made, NewGroup, members_space, meta_space, rkey_did};
 use crate::member_writes::{expanded, held};
 use crate::oauth_resource::Refusal;
 use crate::rbac::{
-    ACTIONS, Grant, INTERNAL, NS, actions_for, actions_of, label_writes_in, listed,
+    ACTIONS, Grant, INTERNAL, NS, POLICY, actions_for, actions_of, label_writes_in, listed,
     repo_collections_for, roles_of, scope_of,
 };
 use crate::scopes::covers;
@@ -380,12 +380,15 @@ pub async fn get_group(
     for uri in uris {
         let kept = host.hosted_space(&uri)?;
         let readable = reads(&uri)?;
-        if kept.policy["unlisted"] == true && !readable && !own.contains(&uri) {
+        // One under atproto's policies is in no index: shown to its readers.
+        let unlisted = kept.policy["unlisted"] == true || kept.policy["$type"] != POLICY;
+        if unlisted && !readable && !own.contains(&uri) {
             continue;
         }
         let kind = SpaceRef::parse(&uri).expect("a space the host keeps").kind;
         let mut space = json!({"uri": uri, "spaceType": kind});
-        if readable {
+        // Its policy, if it is the host's own, which the view describes.
+        if readable && kept.policy["$type"] == POLICY {
             space["policy"] = kept.policy;
         }
         spaces.push(space);

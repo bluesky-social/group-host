@@ -31,9 +31,9 @@ use crate::Host;
 use crate::api::{ANSWER_AT_MOST, Params, REPO_AT_MOST, invalid, param};
 use crate::group::did_rkey;
 use crate::group_api::signed_in;
-use crate::import_space::MEMBER;
 use crate::rbac::INTERNAL;
 use crate::repo::{Asked, Write};
+use crate::space_policy::MEMBER_RECORD;
 use crate::store::{Account, Space, Store};
 use crate::time::now_millis;
 use crate::xrpc::internal;
@@ -290,11 +290,11 @@ fn space_meta(host: &Host, uri: &str, hosted: &Space) -> Result<Vec<u8>, Error> 
     let mut state = BTreeMap::new();
     for (did, read, write) in host.store.grants(uri).map_err(internal)? {
         let member = map(vec![
-            ("$type", D::String(MEMBER.into())),
+            ("$type", D::String(MEMBER_RECORD.into())),
             ("read", D::Bool(read)),
             ("write", D::Bool(write)),
         ]);
-        state.insert(format!("{MEMBER}/{}", did_rkey(&did)), member);
+        state.insert(format!("{MEMBER_RECORD}/{}", did_rkey(&did)), member);
     }
     let writers = host.store.writers(uri, None, u32::MAX);
     let mut written = BTreeMap::new();

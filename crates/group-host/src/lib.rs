@@ -40,6 +40,7 @@ pub mod limits;
 pub mod logs;
 pub mod mcp;
 pub mod member_writes;
+pub mod memberspace;
 pub mod migration;
 pub mod moderation;
 pub mod move_host;
@@ -62,6 +63,7 @@ pub mod scopes;
 pub mod secrets;
 pub mod space;
 pub mod space_api;
+pub mod space_policy;
 pub mod stats;
 pub mod store;
 pub mod takedown;
@@ -784,6 +786,18 @@ fn token_routes() -> Router<Arc<Host>> {
         .route(
             &x("com.atproto.space.getDelegationToken"),
             get(group_spaces::get_delegation_token),
+        )
+        .route(
+            &x("com.atproto.memberspace.putMembers"),
+            post(memberspace::put_members),
+        )
+        .route(
+            &x("com.atproto.memberspace.removeMembers"),
+            post(memberspace::remove_members),
+        )
+        .route(
+            &x("com.atproto.memberspace.listMembers"),
+            get(memberspace::list_members),
         )
         .route(
             &x("com.atproto.server.getSession"),

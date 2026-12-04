@@ -316,4 +316,59 @@ impl Host {
         }
         Ok(json!({"method": "private_key_jwt", "jkt": jkt}))
     }
+
+    /// The client a space client attestation proves the reader is, for a
+    /// space of `authority`'s: a `private_key_jwt` assertion of the
+    /// client's, `atproto-client-attestation+jwt`, for the authority's
+    /// space host, lapsing within the hour, signed by a key its metadata
+    /// lists, and taken once. Else `InvalidClientAttestation`.
+    pub(crate) async fn attested(
+        &self,
+        attestation: &str,
+        authority: &str,
+    ) -> Result<String, atproto_server::Error> {
+        let refused = |why: &str| {
+            let status = axum::http::StatusCode::BAD_REQUEST;
+            atproto_server::Error::new(status, "InvalidClientAttestation", why.to_string())
+        };
+        let now = crate::time::now_millis();
+        let secs = now / 1000;
+        let (header, claims) = jose::parts(attestation).map_err(|_| refused("no JWT"))?;
+        let id = claims["iss"].as_str().unwrap_or_default();
+        let exp = claims["exp"].as_i64().unwrap_or_default();
+        let jti = claims["jti"].as_str().unwrap_or_default();
+        let aud = format!("{authority}#atproto_pds");
+        let typed = header["typ"] == "atproto-client-attestation+jwt";
+        let claimed = !id.is_empty()
+            && claims["sub"] == id
+            && claims["aud"] == aud.as_str()
+            && !jti.is_empty();
+        if !typed || !claimed || exp <= secs || exp > secs + 3600 {
+            return Err(refused(
+                "not an attestation of a client's, lasting, for this space's host",
+            ));
+        }
+        let client = self
+            .client(id, now)
+            .await
+            .map_err(|_| refused("the client's metadata"))?;
+        let kid = header["kid"].as_str().unwrap_or_default();
+        let keys = match client.metadata.get("jwks") {
+            Some(jwks) => jwks.clone(),
+            None => {
+                let uri = client.metadata["jwks_uri"].as_str().unwrap_or_default();
+                let keys = self.client_keys(uri, now, false).await;
+                keys.map_err(|_| refused("the client's keys"))?.0
+            }
+        };
+        signed_by(&keys, kid, attestation)
+            .ok_or_else(|| refused("no key of the client signed it"))?;
+        let fresh = self
+            .store
+            .spend(&format!("attestation:{id}"), jti, exp * 1000, now);
+        if !fresh.map_err(crate::xrpc::internal)? {
+            return Err(refused("an attestation used before"));
+        }
+        Ok(id.to_string())
+    }
 }

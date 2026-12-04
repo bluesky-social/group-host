@@ -232,7 +232,7 @@ async fn authorizes_a_user_the_space_lets_read() {
         .unwrap();
     let key = Keypair::generate(Curve::P256);
     let token = delegation(&x.alice, &x.space, &x.group);
-    let body = json!({"space": x.space, "credentialKey": key.public().did_key(), "delegationToken": token, "clientAttestation": "not.checked.here"});
+    let body = json!({"space": x.space, "credentialKey": key.public().did_key(), "delegationToken": token});
     let (status, issued) = authorize(&x.h, body.clone()).await;
     assert_eq!(status, 200, "{issued}");
     let credential = issued["credential"].as_str().unwrap();

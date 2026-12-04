@@ -33,6 +33,7 @@ use crate::oauth_resource::{Acting, Refusal};
 use crate::oauth_scope::may_write;
 use crate::rbac::{self, LABEL, NS, label_writes, meta_writes, repo_collections_for};
 use crate::repo::{Asked, Write, record_cid};
+use crate::space_policy::MEMBER_RECORD;
 use crate::xrpc::internal;
 use atproto::space::SpaceRef;
 use atproto_server::Error;
@@ -47,9 +48,6 @@ type Answer = Result<Json<Value>, Refusal>;
 
 /// The most writes one `applyWrites` makes.
 const WRITES_AT_MOST: usize = 200;
-
-/// The collection a memberspace's member list is published as.
-const MEMBER: &str = "com.atproto.memberspace.member";
 
 fn forbidden(message: impl Into<String>) -> Error {
     Error::new(StatusCode::FORBIDDEN, "Forbidden", message)
@@ -114,7 +112,7 @@ impl Host {
             let ours = allowed
                 .as_ref()
                 .is_none_or(|a| a.iter().any(|x| x == collection));
-            let kept = [PUBLISHED.to_string(), c("space")].contains(&collection.to_string());
+            let kept = [PUBLISHED, MEMBER_RECORD, &c("space")].contains(&collection);
             if !ours || kept {
                 return Err(forbidden(format!(
                     "{collection} changes through the host's methods, not as a record"
@@ -648,7 +646,7 @@ impl Host {
             .store
             .space_list(group, uri, None, None, u32::MAX, true);
         let records = records.map_err(internal)?;
-        let kept = [PUBLISHED, &format!("{NS}.space"), MEMBER];
+        let kept = [PUBLISHED, &format!("{NS}.space"), MEMBER_RECORD];
         let own = space.authority == group;
         Ok(records
             .into_iter()

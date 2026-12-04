@@ -681,6 +681,11 @@ const SET_POLICY: &str = "UPDATE space SET policy = ?2, public_read = ?3 WHERE u
 const PUT_GRANT: &str = "INSERT INTO space_grant (space, did, read, write) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (space, did) DO UPDATE SET read = ?3, write = ?4";
 const GRANT: &str = "SELECT read, write FROM space_grant WHERE space = ?1 AND did = ?2";
 const UNGRANT: &str = "DELETE FROM space_grant WHERE space = ?1 AND did = ?2";
+const UNGRANT_ALL: &str = "DELETE FROM space_grant WHERE space = ?1";
+const MEMBERS: &str =
+    "SELECT did, read, write FROM space_grant WHERE space = ?1 AND did > ?2 ORDER BY did LIMIT ?3";
+const WRITING: &str =
+    "SELECT 1 FROM space_writer WHERE space = ?1 AND did = ?2 AND removed_at IS NULL";
 const WRITER_REV: &str = "SELECT repo_rev FROM space_writer WHERE space = ?1 AND did = ?2";
 const LAST_SPACE_REV: &str = "SELECT MAX(space_rev) FROM space_writer WHERE space = ?1";
 const PUT_WRITER: &str = "INSERT INTO space_writer (space, did, repo_rev, data, space_rev, prev_space_rev, removed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL) ON CONFLICT (space, did) DO UPDATE SET repo_rev = ?3, data = ?4, space_rev = ?5, prev_space_rev = ?6, removed_at = NULL";
@@ -2127,6 +2132,36 @@ impl Store {
         let conn = self.conn();
         conn.execute(UNGRANT, [space, did])?;
         Ok(())
+    }
+
+    /// Takes back whatever anyone was let do in `space`.
+    pub fn ungrant_all(&self, space: &str) -> Result<()> {
+        self.conn().execute(UNGRANT_ALL, [space])?;
+        Ok(())
+    }
+
+    /// Those let into `space`, each with whether they read and write, by
+    /// DID after `after`, at most `limit`.
+    pub fn members(
+        &self,
+        space: &str,
+        after: &str,
+        limit: u32,
+    ) -> Result<Vec<(String, bool, bool)>> {
+        let conn = self.conn();
+        let mut q = conn.prepare(MEMBERS)?;
+        let rows = q.query_map(params![space, after, limit], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        });
+        let rows = rows?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Whether `did` is in `space`'s writer set.
+    pub fn writing(&self, space: &str, did: &str) -> Result<bool> {
+        let conn = self.conn();
+        let found = conn.query_row(WRITING, [space, did], |_| Ok(()));
+        Ok(found.optional()?.is_some())
     }
 
     /// Keeps `did`'s repo in `space` as at `repo_rev` with digest `data`, at

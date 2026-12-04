@@ -3,9 +3,11 @@
 //! set `listWriters` answers, with the repos taken out of it), and telling
 //! the services that sync a space of each change to it.
 //!
-//! Who may do what is the host's own to decide, from its grants: the
-//! group itself always; others as granted, or anyone reading a space open
-//! to all. Groups and their roles fill the grants in.
+//! Who may do what is the space's policy's to decide: the group itself
+//! always; under this host's own, the group's roles, as its grants say,
+//! and accounts granted beside it; under atproto's, as each says
+//! (`space_policy`): nobody else, a memberspace's members, or its
+//! managing app, asked.
 //!
 //! A syncer registers an endpoint as it authorizes, for as long as the
 //! credential it gets lasts. Each change to the writer set is sent there
@@ -19,10 +21,13 @@
 
 use crate::Host;
 use crate::api::ANSWER_AT_MOST;
-use crate::rbac::Policy;
+use crate::member_writes::held;
+use crate::rbac::{Policy, PolicyGrant};
 use crate::repo::invalid;
+use crate::scopes::Permissions;
 use crate::space::NOTIFY_REPO_UPDATE;
 use crate::space_api::NOTIFY_REVOKED;
+use crate::space_policy::Rule;
 use crate::store::{Notice, Registration, Space, Store, SyncerNotice, SyncerUpdate};
 use crate::time::now_millis;
 use crate::xrpc::internal;
@@ -346,13 +351,41 @@ impl Host {
         Ok(uri)
     }
 
-    /// The policy of the space at `uri`, if it is one here.
+    /// The policy of the space at `uri`, if it is one here, as the group's
+    /// roles hold it ([`Host::policy_view`]).
     pub fn policy(&self, uri: &str) -> Result<Option<Policy>> {
         let Some(space) = self.store.space(uri)? else {
             return Ok(None);
         };
         let at = SpaceRef::parse(uri)?;
-        Ok(Some(Policy::of(&space.policy, &at)))
+        Ok(Some(self.policy_view(&space.policy, &at)?))
+    }
+
+    /// `policy`, of `space`, as the group's roles hold it: this host's own
+    /// as it grants them; one of atproto's, which grants roles nothing of
+    /// its own and is in no index, as each role's group-wide space
+    /// permissions reach there, reading it if they reach that far.
+    pub fn policy_view(&self, policy: &Json, space: &SpaceRef) -> Result<Policy> {
+        if Rule::of(policy) == Rule::Group {
+            return Ok(Policy::of(policy, space));
+        }
+        let grants = self.role_grants(&space.authority)?;
+        let shown = json!({"publicRead": policy["publicRead"], "unlisted": true});
+        let mut view = Policy::of(&shown, space);
+        view.grants = grants
+            .iter()
+            .map(|g| {
+                let permissions = held(&grants, std::slice::from_ref(&g.role));
+                let reach = Permissions::new(&permissions.join(" "), &space.authority);
+                PolicyGrant {
+                    role: g.role.clone(),
+                    read: reach.space(space, None, "read"),
+                    write: false,
+                    permissions,
+                }
+            })
+            .collect();
+        Ok(view)
     }
 
     /// The space at `uri`, if its authority is a group here.
@@ -379,7 +412,9 @@ impl Host {
     }
 
     /// Whether `user` may do `access` in `space` (at `uri`): with no user,
-    /// whether anyone may read it.
+    /// whether anyone may read it. A managing app is not asked here
+    /// ([`Host::decide`] asks it): one it let write is in the writer set,
+    /// and nobody reads.
     pub fn may(
         &self,
         uri: &str,
@@ -398,16 +433,71 @@ impl Host {
         if user == space.authority {
             return Ok(true);
         }
-        // Its policy decides, against the user's roles in the group; then
-        // what the host keeps of each account beyond it, from a space
-        // brought here with its members.
-        let policy = Policy::of(&space.policy, &SpaceRef::parse(uri)?);
-        let roles = self.roles(&space.authority, user)?;
         let granted = self.store.granted(uri, user)?;
-        Ok(match access_kind {
-            Access::Read => policy.can_read(&roles) || granted.is_some_and(|(read, _)| read),
-            Access::Write => policy.writes_own(&roles) || granted.is_some_and(|(_, write)| write),
+        Ok(match Rule::of(&space.policy) {
+            // Its policy decides, against the user's roles in the group;
+            // then what the host keeps of each account beyond it, from a
+            // space brought here with its members.
+            Rule::Group => {
+                let policy = Policy::of(&space.policy, &SpaceRef::parse(uri)?);
+                let roles = self.roles(&space.authority, user)?;
+                match access_kind {
+                    Access::Read => policy.can_read(&roles) || granted.is_some_and(|(r, _)| r),
+                    Access::Write => policy.writes_own(&roles) || granted.is_some_and(|(_, w)| w),
+                }
+            }
+            Rule::Personal => false,
+            Rule::Member {
+                public_read,
+                public_write,
+                ..
+            } => match access_kind {
+                Access::Read => public_read || granted.is_some_and(|(r, _)| r),
+                Access::Write => granted.map_or(public_write, |(_, w)| w),
+            },
+            Rule::Managed(_) => access_kind == Access::Write && self.store.writing(uri, user)?,
         })
+    }
+
+    /// Whether `user` may do `access` in `space` (at `uri`), as [`Host::may`]
+    /// says, but that a managing app is asked, as `client`, the app the
+    /// reader proved it is, if any: `UpstreamFailure` if it does not
+    /// decide.
+    pub async fn decide(
+        &self,
+        uri: &str,
+        space: &Space,
+        user: Option<&str>,
+        access: Access,
+        client: Option<&str>,
+    ) -> Result<bool, Error> {
+        let off = self
+            .store
+            .deactivation(&space.authority)
+            .map_err(internal)?;
+        let asked = match Rule::of(&space.policy) {
+            Rule::Managed(app) => {
+                let other = user != Some(space.authority.as_str());
+                (off.is_none() && other).then_some(app)
+            }
+            _ => None,
+        };
+        let Some(app) = asked else {
+            return self.may(uri, space, user, access).map_err(internal);
+        };
+        let asked = (uri, space.authority.as_str(), app.as_str());
+        self.check_access(asked, user, client, access).await
+    }
+
+    /// Whether `member` of the group whose space is `space` (at `uri`)
+    /// reads it themselves: as the space lets them, under this host's own
+    /// policy; under atproto's, as their roles reach there.
+    pub fn member_reads(&self, uri: &str, space: &Space, member: &str) -> Result<bool> {
+        if Rule::of(&space.policy) == Rule::Group {
+            return self.may(uri, space, Some(member), Access::Read);
+        }
+        let view = self.policy_view(&space.policy, &SpaceRef::parse(uri)?)?;
+        Ok(view.can_read(&self.roles(&space.authority, member)?))
     }
 
     fn syncers(&self) -> Syncers {
@@ -467,8 +557,12 @@ impl Host {
 
     /// Takes out of the writer set of `space` (at `uri`) each repo that
     /// may write there no more, as its policy and the roles it reads have
-    /// it now; with `only`, that repo alone.
+    /// it now; with `only`, that repo alone. Under atproto's policies the
+    /// writer set changes only as they say, never with the group's roles.
     pub fn prune_writers(&self, uri: &str, space: &Space, only: Option<&str>) -> Result<()> {
+        if Rule::of(&space.policy) != Rule::Group {
+            return Ok(());
+        }
         for writer in self.store.writers(uri, None, u32::MAX)? {
             let other = only.is_some_and(|o| o != writer.did);
             if other || self.may(uri, space, Some(&writer.did), Access::Write)? {
@@ -549,7 +643,7 @@ impl Host {
         let Some(grant) = self.store.grant_by_id(id)? else {
             return Ok(false);
         };
-        self.may(uri, space, Some(&grant.member), Access::Read)
+        self.member_reads(uri, space, &grant.member)
     }
 
     /// Ends what the grants of apps signed in as `authority` bought of a

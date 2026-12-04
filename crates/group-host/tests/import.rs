@@ -1034,6 +1034,9 @@ async fn brings_its_spaces_and_tells_them_once_it_is_switched_on() {
     let kept = host.store.space(&forum).unwrap().unwrap();
     assert!(kept.public_read);
     assert_eq!(kept.authority, w.did);
+    // Kept under its own policy, as it came.
+    let stored = json!({"$type": "com.atproto.memberspace.policy", "publicRead": true, "publicWrite": false, "publishPolicy": false, "publishMembers": false});
+    assert_eq!(kept.policy, stored);
     let granted = |space: &str, who: &str| host.store.granted(space, who).unwrap();
     assert_eq!(granted(&forum, &alice.did), Some((true, true)));
     assert_eq!(granted(&forum, local), Some((true, false)));
@@ -1238,28 +1241,20 @@ async fn brings_only_what_this_host_would_keep_as_its_policy_says() {
                 &[],
                 &[],
             ),
-            "UnsupportedPolicy",
+            "InvalidRequest",
+        ),
+        // A policy its own lexicon refuses.
+        (
+            meta_archive(
+                &forum,
+                json!({"$type": "com.atproto.memberspace.policy", "publicRead": "yes"}),
+                &[],
+                &[],
+            ),
+            "InvalidRequest",
         ),
         (
             meta_archive(&forum, json!({"publicRead": true}), &[], &[]),
-            "UnsupportedPolicy",
-        ),
-        (
-            meta_archive(
-                &forum,
-                json!({"$type": "com.atproto.memberspace.policy", "publicWrite": true}),
-                &[],
-                &[],
-            ),
-            "UnsupportedPolicy",
-        ),
-        (
-            meta_archive(
-                &forum,
-                json!({"$type": "com.atproto.memberspace.policy", "allowedApps": []}),
-                &[],
-                &[],
-            ),
             "UnsupportedPolicy",
         ),
         // Members are a memberspace's alone, each a DID, reading and writing said.

@@ -57,6 +57,42 @@ here keeps its per-account grants
 While a group is switched off, the host lets no one in, the group
 included.
 
+## atproto's own policies
+
+A group also keeps spaces as any account on a PDS does, under the
+space alpha's three policies, so an app built for those works with a
+group too:
+
+| Policy | Who reads | Whose writes it tracks |
+| --- | --- | --- |
+| `com.atproto.personalspace.policy` | the group alone | the group alone |
+| `com.atproto.memberspace.policy` | its members with `read`, or anyone with `publicRead` | its members with `write`, or anyone not listed with `publicWrite` |
+| `com.atproto.managedspace.policy` | as its managing app answers | as its managing app answers |
+
+The host keeps such a policy as given, with its defaults filled in and
+any field its lexicon lacks dropped. A memberspace's members are its
+list, changed with `putMembers` and `removeMembers` as the group, under
+the same scope and roles as `updateSpace`. Taking a member's `write`
+away, or taking them off the list, takes them out of the writer set.
+Switching a space to another type of policy drops the list for good.
+A memberspace with `allowedApps` gives credentials only to a reader
+whose `clientAttestation` proves it's one of those apps, the group's
+own app included.
+
+A managedspace's app, `<did>#<service>`, is asked with
+`com.atproto.managedspace.checkAccess` at each credential and each
+write, by service auth from the group, at the origin of the endpoint
+its document names. An app that doesn't answer `read` and `write` fails
+the request `UpstreamFailure`.
+
+These policies say nothing of roles. In such a space, each role holds,
+acting as the group, what its group-wide space permissions reach, so an
+admin writes and manages there and a plain member doesn't. The host
+publishes the policy only with `publishPolicy`, and each member only
+with `publishMembers`, and keeps such spaces out of the group's index.
+Only the group's own meta and members spaces must stay under
+`org.atgrp.policy`.
+
 ## Making, changing and ending a space
 
 The group calls atproto's `createSpace`, `updateSpace`, `deleteSpace`,
@@ -91,10 +127,14 @@ credential bound to its key, and shows it to each writer's PDS
 ([space sync](https://atproto.com/guides/space-sync)). Here it's a JWT
 the group signs for one space, lasting ten minutes. A person proves who
 they are with a delegation token their own key signs, and one token
-buys one credential. Without one, the host serves only `publicRead`
-spaces. A space the caller can't read answers `SpaceNotFound`, like a
-missing one, so its existence doesn't leak. The host ignores
-`clientAttestation`, since no space here admits by app.
+buys one credential. Without one, the host serves only spaces anyone
+reads. A space the caller can't read answers `SpaceNotFound`, like a
+missing one, so its existence doesn't leak. A `clientAttestation`
+names the app reading: a `private_key_jwt` assertion of its own,
+`atproto-client-attestation+jwt`, for `<group>#atproto_pds`, lasting
+at most an hour, signed by a key its client metadata lists, and taken
+once (`InvalidClientAttestation` otherwise). Only a memberspace's
+`allowedApps` and a managing app use it.
 
 The host records each credential it gives a person. Removing a member
 revokes every unexpired one they hold to the group's spaces, at once

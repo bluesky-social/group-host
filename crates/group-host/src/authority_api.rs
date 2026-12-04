@@ -8,6 +8,7 @@ use crate::api::{Params, invalid, page, param};
 use crate::authority::{Access, repo_removed, repo_write};
 use crate::space::NOTIFY_REPO_UPDATE;
 use crate::space_api::{credential, forbidden, now, refused, service_caller};
+use crate::space_policy::Rule;
 use crate::store::{Registration, Space};
 use crate::xrpc::internal;
 use atproto::space::SpaceRef;
@@ -74,8 +75,10 @@ fn notify_of(host: &Host, body: &Value) -> Result<Option<Registration>, Error> {
 /// A space credential for the body's `credentialKey`, a P-256 key of the
 /// caller's, and the space's revision: to the user a `delegationToken`
 /// names, if the space lets them read it, or to anyone, without one, for a
-/// space anyone may read. A user it does not let read is answered as if
-/// there were no such space, and the registration they ask for withdrawn.
+/// space anyone may read; and, under a memberspace naming the apps that
+/// may read it, to one of those, proved by its `clientAttestation`. A user
+/// it does not let read is answered as if there were no such space, an app
+/// `AppNotAuthorized`, and the registration they ask for withdrawn.
 /// With `notify`, the endpoint it names is told of the space's changes
 /// while the credential lasts, once it confirms it asked to be.
 pub async fn authorize_space_sync(
@@ -109,8 +112,10 @@ pub async fn authorize_space_sync(
         Some(token) => Some(delegated(&host, token, &space).await?),
         None => None,
     };
-    // `clientAttestation` is taken and neither checked nor used: no space
-    // here admits by the app asking.
+    let client = match body["clientAttestation"].as_str().filter(|a| !a.is_empty()) {
+        Some(attestation) => Some(host.attested(attestation, &space.authority).await?),
+        None => None,
+    };
     let user = delegation.as_ref().map(|d| d.iss.as_str());
     let hosted = host.store.space(uri).map_err(internal)?;
     let hosted = hosted.ok_or_else(not_found)?;
@@ -121,19 +126,29 @@ pub async fn authorize_space_sync(
         None => Ok(None),
     };
     let grant = grant.map_err(internal)?;
-    let may = host.may(uri, &hosted, user, Access::Read);
-    let mut may = may.map_err(internal)?;
+    let reads = host.decide(uri, &hosted, user, Access::Read, client.as_deref());
+    let mut may = reads.await?;
     if let Some(id) = grant.as_deref().filter(|_| may) {
         let reads = host.grant_reads(id, uri, &hosted);
         may = reads.map_err(internal)?;
     }
-    if !may {
+    let refusal = match Rule::of(&hosted.policy) {
+        _ if !may => Some(not_found()),
+        Rule::Member {
+            allowed_apps: Some(apps),
+            ..
+        } if !client.as_ref().is_some_and(|c| apps.contains(c)) => {
+            Some(bad("AppNotAuthorized", "the space lets other apps read it"))
+        }
+        _ => None,
+    };
+    if let Some(refused) = refusal {
         // A syncer that lost the space is told of it no more.
         if let Some(to) = &notify {
             let gone = host.store.unregister(uri, to);
             gone.map_err(internal)?;
         }
-        return Err(not_found());
+        return Err(refused);
     }
     // Spent once it buys a credential: one token, one credential.
     if let Some(d) = &delegation {
@@ -236,8 +251,8 @@ pub async fn notify_repo_update(
     if ahead > now() + FUTURE_REV {
         return Err(bad("FutureRev", "repoRev is in the future"));
     }
-    let may = host.may(uri, &hosted, Some(repo), Access::Write);
-    if !may.map_err(internal)? {
+    let may = host.decide(uri, &hosted, Some(repo), Access::Write, None);
+    if !may.await? {
         return Err(forbidden("the repo may not write in this space"));
     }
     let kept = host.record_writer(uri, repo, rev, &data);
