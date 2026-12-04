@@ -451,16 +451,18 @@ impl Host {
     }
 
     /// Takes `repo` out of `space`'s writer set, the index forgetting what
-    /// it read of it there, and tells the space's syncers.
-    pub fn remove_writer(&self, space: &str, repo: &str) -> Result<()> {
+    /// it read of it there, and tells the space's syncers: whether it was
+    /// in the set.
+    pub fn remove_writer(&self, space: &str, repo: &str) -> Result<bool> {
         self.store.unindex(space, repo)?;
         let space_rev = self.clock.next();
         let removed = self.store.remove_writer(space, repo, &space_rev, now())?;
-        if let Some(prev) = removed {
-            let update = repo_removed(repo, &space_rev, prev.as_deref());
-            self.forward(space, update, space_rev);
-        }
-        Ok(())
+        let Some(prev) = removed else {
+            return Ok(false);
+        };
+        let update = repo_removed(repo, &space_rev, prev.as_deref());
+        self.forward(space, update, space_rev);
+        Ok(true)
     }
 
     /// Takes out of the writer set of `space` (at `uri`) each repo that

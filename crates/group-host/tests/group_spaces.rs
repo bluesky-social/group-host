@@ -13,6 +13,7 @@ use common::spaces::*;
 use common::{Running, start};
 use group_host::authority::Access;
 use group_host::group::{members_space, meta_space};
+use group_host::group_invites::inbox_of;
 use group_host::repo::Write;
 use group_host::store::Registration;
 use serde_json::{Value as Json, json};
@@ -768,6 +769,207 @@ async fn its_log_says_what_each_change_did_to_a_space() {
             (format!("created space {rides}").as_str(), &space("create")),
         ]
     );
+}
+
+/// A second group, Hikers, Carol started.
+async fn hikers(h: &Running, carol: &Authority) -> String {
+    let body = json!({"handle": "hikers.groups.test", "displayName": "Hikers"});
+    start_group(h, carol, body).await
+}
+
+#[tokio::test]
+async fn an_admin_takes_a_writer_out_of_a_space() {
+    // On http, so that it calls syncers' endpoints here.
+    let h = start(&[("PUBLIC_URL", "http://host.test")], false).await;
+    let (did, [alice, bob, _]) = group(&h).await;
+    let writes = policy(json!([{"role": "member", "read": true, "write": true}]));
+    let rides = make_space(&h, &alice, &did, CALENDAR, "rides", writes).await;
+    wrote(&h, &rides, &bob.did);
+    assert_eq!(writers(&h, &rides), [bob.did.as_str()]);
+    let (url, syncer) = endpoint().await;
+    let to = Registration {
+        endpoint: url,
+        token: "tok".into(),
+    };
+    h.host
+        .store
+        .register(&rides, &to, now() as i64 + 60)
+        .unwrap();
+
+    // Out of the set, its syncers told; then, out already, nothing changes.
+    let out = json!({"space": rides, "repo": bob.did});
+    for _ in 0..2 {
+        let said = method(&h, &alice, &did, &rides, "removeWriter", out.clone()).await;
+        assert_eq!((said.status, said.body), (200, json!({})));
+        assert_eq!(writers(&h, &rides), Vec::<String>::new());
+    }
+    let told = syncer
+        .told_of("com.atproto.space.defs#repoRemoved", 1)
+        .await;
+    assert_eq!(told[0]["update"]["repo"], bob.did.as_str());
+    assert_eq!(syncer.told_by_now().await.len(), 1);
+    // The group's log says so once.
+    let lxm = format!("{INTERNAL}.listGroupTokens");
+    let query = format!("group={did}");
+    let (status, listed) = get(&h, &lxm, &query, &[auth(&h, &alice, &lxm)]).await;
+    assert_eq!(status, 200, "{listed}");
+    let removed = format!("removed writer {} from space {rides}", bob.did);
+    let said: Vec<&Json> = listed["activity"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["action"] == removed.as_str())
+        .collect();
+    assert_eq!(said.len(), 1, "{listed}");
+    // Tracked again by its next write.
+    wrote(&h, &rides, &bob.did);
+    assert_eq!(writers(&h, &rides), [bob.did.as_str()]);
+}
+
+#[tokio::test]
+async fn taking_a_writer_out_takes_its_scope_a_role_and_the_groups_space() {
+    let h = start(&[], false).await;
+    let (did, [alice, bob, carol]) = group(&h).await;
+    let writes = policy(json!([{"role": "member", "read": true, "write": true}]));
+    let rides = make_space(&h, &alice, &did, CALENDAR, "rides", writes).await;
+    wrote(&h, &rides, &bob.did);
+    let out = json!({"space": rides, "repo": bob.did});
+    let nsid = "com.atproto.space.removeWriter";
+
+    // An app whose scope changes no space.
+    let app = App::loopback(&format!("atproto space:{CALENDAR}?manage=create"));
+    let signed = app.sign_in(&h, &alice, &did).await;
+    let token = signed["access_token"].as_str().unwrap();
+    let said = app.call(&h, nsid, token, Some(&out)).await;
+    assert_eq!(said.error(), (403, "ScopeMissing"));
+    // A space not the group's.
+    let theirs = meta_space(&hikers(&h, &carol).await);
+    let body = json!({"space": theirs, "repo": bob.did});
+    let said = method(&h, &alice, &did, &rides, "removeWriter", body).await;
+    assert_eq!(said.error(), (400, "SpaceNotFound"));
+    // A member whose roles no longer change the space.
+    let app = App::new("console");
+    let token = app.token_for(&h, &alice, &did, &rides).await;
+    set_roles(&h, &did, &alice, &["member"]).await;
+    let said = app.call(&h, nsid, &token, Some(&out)).await;
+    assert_eq!(said.error(), (403, "NotAuthorized"));
+    assert_eq!(writers(&h, &rides), [bob.did.as_str()]);
+}
+
+#[tokio::test]
+async fn the_group_clears_its_records_in_a_space() {
+    let h = start(&[], false).await;
+    let (did, [alice, _, carol]) = group(&h).await;
+    let made = policy(json!([
+        {"role": "member", "read": true},
+        {"role": "admin", "read": true, "permissions": [format!("space:{CALENDAR}?collection=org.atgrp.event")]},
+    ]));
+    let rides = make_space(&h, &alice, &did, CALENDAR, "rides", made.clone()).await;
+    let nsid = "com.atproto.space.clearRecords";
+    let clear = json!({"repo": did, "space": rides});
+    let event = |name: &str| {
+        create(
+            "org.atgrp.event",
+            name,
+            json!({"$type": "org.atgrp.event", "name": name}),
+        )
+    };
+
+    // Nothing of its own there yet but the policy: nothing to clear, and
+    // no commit.
+    let head = h.host.store.space_head(&did, &rides).unwrap();
+    let said = method(&h, &alice, &did, &rides, "clearRecords", clear.clone()).await;
+    assert_eq!((said.status, said.body), (200, json!({})));
+    assert_eq!(h.host.store.space_head(&did, &rides).unwrap(), head);
+
+    h.host
+        .space_write(&did, &rides, &[event("first"), event("second")])
+        .await
+        .unwrap();
+    // A token whose scope deletes nothing, and one for another group's
+    // repo, clear nothing.
+    let app = App::loopback(&format!(
+        "atproto space:{CALENDAR}?collection=org.atgrp.event&action=create"
+    ));
+    let signed = app.sign_in(&h, &alice, &did).await;
+    let token = signed["access_token"].as_str().unwrap();
+    let said = app.call(&h, nsid, token, Some(&clear)).await;
+    assert_eq!(said.error(), (403, "ScopeMissing"));
+    let other = hikers(&h, &carol).await;
+    let body = json!({"repo": other, "space": rides});
+    let said = method(&h, &alice, &did, &rides, "clearRecords", body).await;
+    assert_eq!(said.error(), (403, "Forbidden"));
+    let events = h.host.group_records(&did, &rides, "org.atgrp.event");
+    assert_eq!(events.unwrap().len(), 2);
+
+    // Cleared in one commit, the published policy kept.
+    let said = method(&h, &alice, &did, &rides, "clearRecords", clear.clone()).await;
+    assert_eq!((said.status, said.body), (200, json!({})));
+    let events = h.host.group_records(&did, &rides, "org.atgrp.event");
+    assert_eq!(events.unwrap(), vec![]);
+    assert_eq!(
+        published(&h, &did, &rides),
+        Some(json!({"$type": PUBLISHED, "policy": made}))
+    );
+    assert!(entry(&h, &did, &rides).is_some());
+}
+
+#[tokio::test]
+async fn the_meta_and_members_spaces_are_not_cleared() {
+    let h = start(&[], false).await;
+    let (did, [alice, ..]) = group(&h).await;
+    // Each holds the group itself, which is never deleted: refused whole,
+    // as deleting its records one by one is.
+    let mut refused = vec![];
+    for space in [meta_space(&did), members_space(&did)] {
+        let records = h.host.store.space_list(&did, &space, None, None, 100, true);
+        let before = records.unwrap().len();
+        let clear = json!({"repo": did, "space": space});
+        let said = method(&h, &alice, &did, &space, "clearRecords", clear).await;
+        refused.push((said.status, said.body["error"].clone()));
+        let records = h.host.store.space_list(&did, &space, None, None, 100, true);
+        assert_eq!(records.unwrap().len(), before);
+    }
+    let kept = (400, json!("InvalidRequest"));
+    assert_eq!(refused, [kept.clone(), kept]);
+}
+
+#[tokio::test]
+async fn clearing_an_inbox_takes_back_the_groups_invite() {
+    // On http, as on a network of test servers: the PDS is on this machine.
+    let h = start(&[("PUBLIC_URL", "http://host.test")], false).await;
+    let [alice, bob, _] = people(&h).await;
+    let body = json!({"handle": RIDERS, "displayName": "Riders", "joinPolicy": "invite"});
+    let did = start_group(&h, &alice, body).await;
+    let inbox = inbox_of(&bob.did);
+    let invite = format!("{NS}.invite");
+    let body = json!({"collection": invite, "record": {"$type": invite, "createdAt": "2026-11-03T00:00:00Z"}});
+    let made = inbox_write(
+        &h,
+        &alice,
+        &did,
+        &inbox,
+        "com.atproto.space.createRecord",
+        body,
+    )
+    .await;
+    assert_eq!(made.status, 200, "{}", made.body);
+    let rkey = made.body["uri"]
+        .as_str()
+        .unwrap()
+        .rsplit('/')
+        .next()
+        .unwrap();
+
+    let nsid = "com.atproto.space.clearRecords";
+    let said = inbox_write(&h, &alice, &did, &inbox, nsid, json!({})).await;
+    assert_eq!((said.status, said.body), (200, json!({})));
+    let kept = h.host.group_record(&did, &inbox, &invite, rkey).unwrap();
+    assert_eq!(kept, None);
+    let lxm = format!("{INTERNAL}.listInvites");
+    let query = format!("group={did}");
+    let (status, listed) = get(&h, &lxm, &query, &[auth(&h, &alice, &lxm)]).await;
+    assert_eq!((status, listed["invites"].clone()), (200, json!([])));
 }
 
 /// What `listSpaces` answered to `app` with `token`, `query` its

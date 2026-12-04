@@ -50,7 +50,7 @@ use crate::repo::Write;
 use crate::scopes::covers;
 use crate::space_api::now;
 use crate::time::{iso, now_millis};
-use crate::token_writes::missing;
+use crate::token_writes::{missing, text};
 use crate::xrpc::internal;
 use atproto::space::{LtHash, SpaceRef};
 use atproto::space_auth::{self, Kind, Make, space_host_aud};
@@ -377,6 +377,36 @@ impl Host {
         );
         logged.map_err(internal)
     }
+
+    /// Takes the repo `body` names out of the writer set of the space it
+    /// names (`com.atproto.space.removeWriter`), as `acting`, for a member
+    /// who may change the space. One not in the set changes nothing; one
+    /// in it is tracked again by its next write the policy allows.
+    pub(crate) fn remove_writer_as(&self, acting: &Acting, body: &Value) -> Result<(), Error> {
+        let (group, member) = (&acting.grant.group, &acting.grant.member);
+        self.active(group)?;
+        let (uri, repo) = (text(body, "space")?, text(body, "repo")?);
+        let (space, now) = self.own(group, uri)?;
+        if !acting.permissions.manages(&space, "update") {
+            return Err(missing(format!("space:{}?manage=update", space.kind)));
+        }
+        let (roles, _) = self.standing(acting)?;
+        let asked = (&roles[..], "space.configure", "update");
+        if !self.may_manage(group, member, &now, asked)? {
+            return Err(not_authorized("no role of yours may change this space"));
+        }
+        let removed = self.remove_writer(uri, repo).map_err(internal)?;
+        if !removed {
+            return Ok(());
+        }
+        let logged = self.record(
+            group,
+            member,
+            Some(&acting.grant.client_id),
+            &format!("removed writer {repo} from space {uri}"),
+        );
+        logged.map_err(internal)
+    }
 }
 
 /// The grant `role` has in `policy`, or none at all.
@@ -474,6 +504,17 @@ pub async fn delete_space(
 ) -> Answer {
     let acting = host.acting(&headers, "POST", "/xrpc/com.atproto.space.deleteSpace")?;
     host.delete_space_as(&acting, &body).await?;
+    Ok(Json(json!({})))
+}
+
+/// `com.atproto.space.removeWriter`, as the group.
+pub async fn remove_writer(
+    State(host): State<Arc<Host>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Answer {
+    let acting = host.acting(&headers, "POST", "/xrpc/com.atproto.space.removeWriter")?;
+    host.remove_writer_as(&acting, &body)?;
     Ok(Json(json!({})))
 }
 

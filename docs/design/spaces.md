@@ -77,6 +77,13 @@ longer reads. A caller can't grant more than they hold. They change
 grants only of roles they can assign, add only permissions they hold,
 and give `read`, `write` or `publicRead` only if they have it there.
 
+`removeWriter`, under the same check as `updateSpace`, takes one DID out
+of a space's writer set until its next allowed write. `clearRecords`
+deletes the group's own records in a space as one commit of deletes,
+each checked as any delete is, and keeps the published policy and the
+index. It refuses the meta and members spaces, which hold the group
+itself.
+
 ## Giving out credentials
 
 A reader asks the authority with `authorizeSpaceSync` for a short-lived

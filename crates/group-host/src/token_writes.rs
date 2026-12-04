@@ -16,6 +16,11 @@
 //!
 //! In someone's inbox, a token writes the group's invite to them, as
 //! `group_invites` has it.
+//!
+//! Clearing the group's repo in a space (`clearRecords`) deletes each of
+//! its records as a delete through `applyWrites` would, and so refuses in
+//! the meta and members spaces, which hold the group itself; the records
+//! only the host writes stay.
 
 use crate::Host;
 use crate::api::invalid;
@@ -43,6 +48,9 @@ type Answer = Result<Json<Value>, Refusal>;
 /// The most writes one `applyWrites` makes.
 const WRITES_AT_MOST: usize = 200;
 
+/// The collection a memberspace's member list is published as.
+const MEMBER: &str = "com.atproto.memberspace.member";
+
 fn forbidden(message: impl Into<String>) -> Error {
     Error::new(StatusCode::FORBIDDEN, "Forbidden", message)
 }
@@ -61,7 +69,7 @@ pub(crate) fn no_longer(collection: &str) -> Error {
     ))
 }
 
-fn text<'a>(body: &'a Value, key: &str) -> Result<&'a str, Error> {
+pub(crate) fn text<'a>(body: &'a Value, key: &str) -> Result<&'a str, Error> {
     body[key]
         .as_str()
         .ok_or_else(|| invalid(format!("{key} is required")))
@@ -628,6 +636,54 @@ pub async fn space_delete_record(
     let make = |_: &Host| Ok(vec![one(&body, true)?]);
     let nsid = "com.atproto.space.deleteRecord";
     space_writes(&host, nsid, &headers, &body, make, true).await?;
+    Ok(Json(json!({})))
+}
+
+impl Host {
+    /// A delete of each record of `group`'s repo in `space`, at `uri`:
+    /// but, in the group's own spaces, those the host alone writes, its
+    /// published policy, its index, and a member list.
+    fn clearing(&self, group: &str, uri: &str, space: &SpaceRef) -> Result<Vec<Write>, Error> {
+        let records = self
+            .store
+            .space_list(group, uri, None, None, u32::MAX, true);
+        let records = records.map_err(internal)?;
+        let kept = [PUBLISHED, &format!("{NS}.space"), MEMBER];
+        let own = space.authority == group;
+        Ok(records
+            .into_iter()
+            .filter(|r| !own || !kept.contains(&r.collection.as_str()))
+            .map(|r| Write::Delete {
+                collection: r.collection,
+                rkey: r.rkey,
+            })
+            .collect())
+    }
+}
+
+/// Deletes every record of the group's repo in the space a body names, as
+/// one commit of deletes each checked as `applyWrites` checks one; in
+/// someone's inbox, each invite taken back. Nothing to delete, no commit.
+pub async fn space_clear_records(
+    State(host): State<Arc<Host>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Answer {
+    let acting = host.writer(&headers, "com.atproto.space.clearRecords", &body)?;
+    let (uri, space) = space_of(&body)?;
+    let group = &acting.grant.group;
+    let writes = host.clearing(group, &uri, &space)?;
+    if writes.is_empty() {
+        return Ok(Json(json!({})));
+    }
+    host.spend_writes(group, &writes)?;
+    if is_inbox(&space) {
+        for write in writes {
+            host.write_invite(&acting, &space, write).await?;
+        }
+    } else {
+        host.write_as(&acting, &uri, &space, &writes, false).await?;
+    }
     Ok(Json(json!({})))
 }
 

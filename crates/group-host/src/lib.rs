@@ -754,6 +754,10 @@ fn token_routes() -> Router<Arc<Host>> {
             post(token_writes::space_apply_writes),
         )
         .route(
+            &x("com.atproto.space.clearRecords"),
+            post(token_writes::space_clear_records),
+        )
+        .route(
             &x("com.atproto.space.createSpace"),
             post(group_spaces::create_space),
         )
@@ -764,6 +768,10 @@ fn token_routes() -> Router<Arc<Host>> {
         .route(
             &x("com.atproto.space.deleteSpace"),
             post(group_spaces::delete_space),
+        )
+        .route(
+            &x("com.atproto.space.removeWriter"),
+            post(group_spaces::remove_writer),
         )
         .route(
             &x("com.atproto.space.getSpace"),
