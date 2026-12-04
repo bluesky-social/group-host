@@ -790,9 +790,10 @@ async fn reads_only_with_a_credential_the_authority_issued() {
     .unwrap();
     for (headers, refused) in [
         (without("authorization"), (401, "MissingJwt")),
+        // A credential sent as a session's token is no session.
         (
             with("authorization", format!("Bearer {}", f.syncer.credential)),
-            (401, "MissingJwt"),
+            (401, "InvalidToken"),
         ),
         (
             with("authorization", "Atproto-Space-Credential x.y".into()),

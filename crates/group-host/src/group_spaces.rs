@@ -617,18 +617,28 @@ pub async fn get_delegation_token(
     let acting = host.acting(&headers, "GET", path)?;
     let (group, member) = (&acting.grant.group, &acting.grant.member);
     let uri = param(&p, "space")?;
-    let (space, _) = host.own(group, uri)?;
+    let space = SpaceRef::parse(uri).map_err(|e| invalid(e.to_string()))?;
+    let ours = space.authority == *group;
+    if ours {
+        host.own(group, uri)?;
+    }
     if !acting.permissions.space(&space, None, "read") {
         return Err(missing(format!("space:{}?action=read", space.kind)).into());
     }
-    let hosted = host.hosted_space(uri)?;
-    let reads = host.member_reads(uri, &hosted, member);
-    if !reads.map_err(internal)? {
+    // In its own space, a member who reads it themselves; in someone
+    // else's, one who may act as the group anywhere, as it is let in there.
+    let reads = match ours {
+        true => host
+            .member_reads(uri, &host.hosted_space(uri)?, member)
+            .map_err(internal)?,
+        false => host.may_issue(group, member)?,
+    };
+    if !reads {
         return Err(not_authorized("you do not read this space").into());
     }
     let account = host.store.account(group).map_err(internal)?;
     let account = account.ok_or_else(not_found)?;
-    let (sub, aud) = (space.to_string(), space_host_aud(group));
+    let (sub, aud) = (space.to_string(), space_host_aud(&space.authority));
     let make = Make {
         iss: group,
         sub: &sub,
@@ -670,6 +680,9 @@ pub async fn list_spaces(
     let (kind, authority) = (p.get("spaceType"), p.get("spaceDid"));
     let roles = host.roles(group, member).map_err(internal)?;
     let invites = host.may_do(group, member, "invite")?;
+    // Other accounts' spaces the group writes in, to a member who may act
+    // as it anywhere; an inbox to one who may invite.
+    let anywhere = host.may_issue(group, member)?;
     let repos = host.store.space_repos(group).map_err(internal)?;
     let mut spaces = Vec::new();
     for (uri, head) in repos.into_iter().filter(|(uri, _)| *uri > after) {
@@ -680,7 +693,7 @@ pub async fn list_spaces(
         let policy = policy.filter(|_| space.authority == *group);
         let seen = match &policy {
             Some(policy) => host.sees(group, member, &roles, policy)?,
-            None => invites && is_inbox(&space),
+            None => anywhere || (invites && is_inbox(&space)),
         };
         if !(asked && seen && acting.permissions.space(&space, None, "read_self")) {
             continue;

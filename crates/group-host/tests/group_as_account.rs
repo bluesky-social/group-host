@@ -1,0 +1,211 @@
+//! A group in an app built for accounts on a PDS: another app's
+//! permission sets give it their spaces as far as its member's roles
+//! reach; it writes its own repo in other accounts' spaces, and gets a
+//! delegation to read them, for a member who may act as it anywhere; and
+//! its own session reads its own repo in a space.
+
+mod common;
+
+use common::groups::*;
+use common::members::membership;
+use common::oauth::*;
+use common::spaces::*;
+use common::{Running, start_reachable};
+use group_host::group::members_space;
+use group_host::oauth_scope::concrete;
+use group_host::permission_sets::Sets;
+use group_host::repo::Write;
+use serde_json::{Value as Json, json};
+use std::sync::Arc;
+
+const PREFERENCES: &str = "com.example.chat.preferences";
+const THREAD: &str = "com.example.chat.thread";
+const INCLUDE: &str = "include:com.example.chat.permissionAccount";
+
+/// A group Alice started, and Bob a plain member of it.
+async fn group(h: &Running) -> (String, [Authority; 3]) {
+    let [alice, bob, carol] = people(h).await;
+    let body = json!({"handle": RIDERS, "displayName": "Riders"});
+    let did = start_group(h, &alice, body).await;
+    let member = create(
+        &format!("{NS}.membership"),
+        &bob.did,
+        membership(&["member"]),
+    );
+    h.host
+        .space_write(&did, &members_space(&did), &[member])
+        .await
+        .unwrap();
+    (did, [alice, bob, carol])
+}
+
+/// A chat app's permission set: its account's preferences space, made and
+/// written; and messages written in threads anywhere.
+fn chat_set() -> Json {
+    json!({"defs": {"main": {
+        "type": "permission-set",
+        "permissions": [
+            {"type": "permission", "resource": "space", "spaceType": PREFERENCES, "authority": "self", "skey": "self",
+             "action": ["read", "create", "update", "delete"], "manage": ["create", "update"], "collection": ["com.example.chat.settings"]},
+            {"type": "permission", "resource": "space", "spaceType": THREAD, "authority": "*",
+             "action": ["read", "create", "update", "delete"], "collection": ["com.example.chat.message"]},
+            {"type": "permission", "resource": "repo", "collection": ["com.example.chat.profile"]},
+        ],
+    }}})
+}
+
+fn roles(r: &[&str]) -> Vec<String> {
+    r.iter().map(|r| r.to_string()).collect()
+}
+
+#[tokio::test]
+async fn another_apps_set_gives_its_spaces_as_the_roles_reach() {
+    let h = start_reachable(&[]).await;
+    let (did, _) = group(&h).await;
+    let sets: Sets = [(INCLUDE.to_string(), Arc::new(chat_set()))].into();
+    let asked = roles(&["atproto", INCLUDE]);
+    // An admin, who may make spaces and act as the group anywhere, has the
+    // set whole: its spaces too, made concrete for the group.
+    let all = h
+        .host
+        .narrow(&did, &roles(&["admin", "member"]), &asked, &sets)
+        .unwrap();
+    assert_eq!(all, ["atproto", INCLUDE]);
+    let scope = concrete(&all, &did, &sets);
+    let made = format!(
+        "space:{PREFERENCES}?skey=self&collection=com.example.chat.settings&manage=create&manage=update"
+    );
+    assert!(scope.contains(&made), "{scope}");
+    assert!(
+        scope.contains(&format!("space:{THREAD}?authority=*")),
+        "{scope}"
+    );
+    // A plain member, none of it.
+    let none = h
+        .host
+        .narrow(&did, &roles(&["member"]), &asked, &sets)
+        .unwrap();
+    assert_eq!(none, ["atproto"]);
+}
+
+/// An admin's app signed in as the group, asking for `scope`.
+async fn signed_in(h: &Running, who: &Authority, did: &str, scope: &str) -> (App, String) {
+    let app = App::loopback(scope);
+    let signed = app.sign_in(h, who, did).await;
+    (app, signed["access_token"].as_str().unwrap().to_string())
+}
+
+#[tokio::test]
+async fn the_group_writes_and_reads_in_other_accounts_spaces() {
+    let h = start_reachable(&[]).await;
+    let (did, [alice, _, carol]) = group(&h).await;
+    let scope = format!("atproto space:{THREAD}?authority=*&collection=com.example.chat.message");
+    let (app, token) = signed_in(&h, &alice, &did, &scope).await;
+    let theirs = format!("at:space/{}/{THREAD}/general", carol.did);
+
+    // Its own message, in its own repo in Carol's thread, told to her.
+    let message = json!({"$type": "com.example.chat.message", "text": "hi", "createdAt": "2026-12-01T00:00:00Z"});
+    let body = json!({"repo": did, "space": theirs, "collection": "com.example.chat.message", "record": message});
+    let said = app
+        .call(&h, "com.atproto.space.createRecord", &token, Some(&body))
+        .await;
+    assert_eq!(said.status, 200, "{}", said.body);
+    assert!(h.host.store.space_head(&did, &theirs).unwrap().is_some());
+    // Listed among the spaces it has a repo in.
+    let listing = format!("com.atproto.space.listSpaces?spaceDid={}", carol.did);
+    let said = app.call(&h, &listing, &token, None).await;
+    assert_eq!(
+        said.body["spaces"][0]["space"],
+        json!(theirs),
+        "{}",
+        said.body
+    );
+    // A delegation to read it, for Carol's space host.
+    let nsid = format!("com.atproto.space.getDelegationToken?space={theirs}");
+    let said = app.call(&h, &nsid, &token, None).await;
+    assert_eq!(said.status, 200, "{}", said.body);
+    let delegation = said.body["token"].as_str().unwrap();
+    let claims = atproto::jose::parts(delegation).unwrap().1;
+    assert_eq!(claims["aud"], json!(format!("{}#atproto_pds", carol.did)));
+    // And its repo there read with its session.
+    let read = format!("com.atproto.space.listRecords?space={theirs}&repo={did}");
+    let said = app.call(&h, &read, &token, None).await;
+    assert_eq!(said.body["records"][0]["value"], message, "{}", said.body);
+
+    // Alice no longer able to act as the group anywhere: neither.
+    let demoted = Write::Update {
+        collection: format!("{NS}.membership"),
+        rkey: alice.did.clone(),
+        value: membership(&["member"]),
+    };
+    h.host
+        .space_write(&did, &members_space(&did), &[demoted])
+        .await
+        .unwrap();
+    let said = app
+        .call(&h, "com.atproto.space.createRecord", &token, Some(&body))
+        .await;
+    assert_eq!(said.error(), (403, "Forbidden"));
+    let said = app.call(&h, &nsid, &token, None).await;
+    assert_eq!(said.error(), (403, "NotAuthorized"));
+    let read = format!("com.atproto.space.listRecords?space={theirs}&repo={did}");
+    let said = app.call(&h, &read, &token, None).await;
+    assert_eq!(said.error(), (403, "NotAuthorized"));
+}
+
+#[tokio::test]
+async fn the_groups_session_reads_its_own_repo_in_a_space() {
+    let h = start_reachable(&[]).await;
+    let (did, [alice, bob, carol]) = group(&h).await;
+    let members = members_space(&did);
+    let scope = format!("atproto space:{NS}.members?action=read");
+    let (app, token) = signed_in(&h, &alice, &did, &scope).await;
+
+    // Its records there, and one of them, with no MAC asked for.
+    let query = format!("space={members}&repo={did}");
+    let said = app
+        .call(
+            &h,
+            &format!("com.atproto.space.listRecords?{query}"),
+            &token,
+            None,
+        )
+        .await;
+    assert_eq!(said.status, 200, "{}", said.body);
+    assert!(!said.body["records"].as_array().unwrap().is_empty());
+    let one = format!("com.atproto.space.getRecord?{query}&collection={NS}.role&rkey=admin");
+    let said = app.call(&h, &one, &token, None).await;
+    assert_eq!(said.status, 200, "{}", said.body);
+    assert_eq!(said.body["value"]["$type"], json!(format!("{NS}.role")));
+    let latest = format!("com.atproto.space.getLatestCommit?{query}");
+    let said = app.call(&h, &latest, &token, None).await;
+    assert_eq!(said.body["commit"]["repo"], json!(did));
+
+    // Not another account's repo; nor a space its scope does not read.
+    let others = format!(
+        "com.atproto.space.listRecords?space={members}&repo={}",
+        carol.did
+    );
+    let said = app.call(&h, &others, &token, None).await;
+    assert_eq!(said.error(), (400, "RepoNotFound"));
+    let meta = format!("at:space/{did}/{NS}.meta/self");
+    let elsewhere = format!("com.atproto.space.listRecords?space={meta}&repo={did}");
+    let said = app.call(&h, &elsewhere, &token, None).await;
+    assert_eq!(said.error(), (403, "ScopeMissing"));
+
+    // Nor a space the member does not read: here one made, for admins
+    // alone, after Bob's app was let read spaces of its type.
+    let forum = "com.example.forum";
+    let (app, token) = signed_in(
+        &h,
+        &bob,
+        &did,
+        &format!("atproto space:{forum}?action=read"),
+    )
+    .await;
+    let admins = json!({"$type": "org.atgrp.policy", "grants": [{"role": "admin", "read": true}]});
+    let made = make_space(&h, &alice, &did, forum, "staff", admins).await;
+    let read = format!("com.atproto.space.listRecords?space={made}&repo={did}");
+    let said = app.call(&h, &read, &token, None).await;
+    assert_eq!(said.error(), (403, "NotAuthorized"), "{}", said.body);
+}

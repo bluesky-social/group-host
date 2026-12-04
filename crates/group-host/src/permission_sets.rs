@@ -15,8 +15,9 @@
 //! its `rpc` permissions' methods, within the set's own namespace
 //! (`social.grain.` of `social.grain.authFull`), an `rpc` one's audience
 //! the include's where it inherits it (`inheritAud`), and none that names
-//! an audience but `*`; a scope here for each collection or method. A
-//! set's `space` permissions give a group's session nothing.
+//! an audience but `*`; a scope here for each collection or method; and
+//! its `space` permissions, each a scope as it is, which a group's
+//! session has as far as its member's roles reach (`oauth_scope`).
 
 use crate::Host;
 use crate::lexicons::lexicons;
@@ -68,7 +69,7 @@ pub fn included(scope: &str, set: &Value) -> Vec<String> {
                     })
                 })
                 .collect(),
-            _ => Vec::new(),
+            s => vec![s],
         }
     };
     granted

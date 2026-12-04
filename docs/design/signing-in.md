@@ -115,9 +115,15 @@ part of the request the member's roles grant at that moment:
   kept only if something kept writes.
 - `space:org.atgrp.inbox?...` for someone else's inbox is kept when the
   roles hold `invite` and the scope asks to write invites alone.
+- A space scope for another authority, or for any (`authority=*`), is
+  kept for roles holding `repo:*`, who may act as the group anywhere: it
+  lets the group write its own repo in other accounts' spaces, as an
+  account on a PDS does, and read them with a delegation token.
+- A space scope for a type the group has no space of yet is kept if it
+  only reads, or if the roles' own space permissions hold it.
 
-Everything else is withheld, such as `identity:`, `account:` and any
-other space scope for another authority. The `rpc:` scopes come below.
+Everything else is withheld, such as `identity:` and `account:`. The
+`rpc:` scopes come below.
 
 The host's four
 [permission sets](https://atproto.com/guides/permission-sets) for a
@@ -126,10 +132,9 @@ group session are upper bounds. `authManageAdmin` holds
 keeps the parts the roles grant, under a tier's name when they make up a
 whole one. So a moderator whose app asks for `authManageAdmin` gets
 `authModerate`. Another app's set is read as that app publishes it,
-through its `_lexicon` TXT record (asked of `DNS_SERVERS`), its record proved by its publisher's key. Its repo and
-`rpc` parts are kept as `repo:` and `rpc:` scopes would be, and its space
-permissions give a group session nothing. A set that doesn't resolve is
-withheld.
+through its `_lexicon` TXT record (asked of `DNS_SERVERS`), its record proved by its publisher's key. Its repo,
+`rpc` and space parts are each kept as `repo:`, `rpc:` and `space:`
+scopes would be. A set that doesn't resolve is withheld.
 
 Last, the host expands each set into the scopes it held at approval and
 turns `authority=self` into the group's DID. So a set that grows later
@@ -164,7 +169,12 @@ To read a space, an app buys a delegation token with
 `getDelegationToken`, for a scope that reads the space and a member who
 reads it now, and the host keeps it as the grant's. When the grant ends
 or its member comes to read less, the host revokes what it bought
-([spaces](spaces.md#reading-a-space-through-the-host)).
+([spaces](spaces.md#reading-a-space-through-the-host)). In another
+account's space, which the group may be let into as anyone is, the
+member must hold `repo:*`, and the token is for that space's host.
+An app reads the group's own repo in a space with its session too, as an
+account's session reads its own repo on a PDS, for a scope that reads
+there.
 
 An app calls the host's own methods as the group with `rpc:` scopes. At
 approval the host keeps one only for a method its sets list, aimed at

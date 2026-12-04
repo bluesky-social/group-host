@@ -31,7 +31,7 @@ use crate::lexicons::{check_record, validation};
 use crate::member_writes::members_writes;
 use crate::oauth_resource::{Acting, Refusal};
 use crate::oauth_scope::may_write;
-use crate::rbac::{self, LABEL, NS, label_writes, meta_writes, repo_collections_for};
+use crate::rbac::{self, LABEL, NS, WRITES, label_writes, meta_writes, repo_collections_for};
 use crate::repo::{Asked, Write, record_cid};
 use crate::space_policy::MEMBER_RECORD;
 use crate::xrpc::internal;
@@ -461,6 +461,11 @@ impl Host {
         let (roles, grants) = self.standing(acting)?;
         let policy = self.policy(uri).map_err(internal)?;
         let mut writable = policy.map(|p| p.writes(&roles)).unwrap_or_default();
+        // In someone else's space, the group's own repo, as any account
+        // writes its own there: for a member who may act as it anywhere.
+        if space.authority != *group && self.may_issue(group, &acting.grant.member)? {
+            writable.insert("*".into(), WRITES.map(String::from).into());
+        }
         // The meta space's own records, as its policy and the group's roles
         // grant them.
         if uri == meta_space(group) {

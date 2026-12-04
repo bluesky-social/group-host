@@ -681,11 +681,16 @@ async fn reads_a_space_with_a_delegation_while_its_member_may() {
     }
     let res = read.send().await.unwrap();
     assert_eq!(res.status(), 200, "{}", res.text().await.unwrap());
-    // None for a space its scope does not read, or one not the group's.
+    // None for a space its scope does not read, the group's or another
+    // authority's.
     let said = delegate(meta_space(&did)).await;
     assert_eq!(said.error(), (403, "ScopeMissing"), "{}", said.body);
     let elsewhere = format!("at:space/did:plc:elsewhere/{CALENDAR}/rides");
-    assert_eq!(delegate(elsewhere).await.error(), (400, "SpaceNotFound"));
+    assert_eq!(delegate(elsewhere).await.error(), (403, "ScopeMissing"));
+    assert_eq!(
+        delegate("nonsense".into()).await.error(),
+        (400, "InvalidRequest")
+    );
     // Nor once Bob reads the calendar no more: the session reads no more
     // than its member, at each credential.
     let readers =

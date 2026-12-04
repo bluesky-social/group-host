@@ -6,8 +6,10 @@
 
 use crate::Host;
 use crate::api::{Params, invalid, page, paged, param};
+use crate::oauth_resource::Refusal;
 use crate::store::{Account, Record, SpaceHead};
 use crate::time::now_millis;
+use crate::token_writes::missing;
 use crate::xrpc::internal;
 use atproto::service_auth::{self, Claims};
 use atproto::space::{
@@ -41,10 +43,13 @@ pub(crate) fn now() -> u64 {
 }
 
 /// What a read in a space asks of: the account whose repo it is, and the
-/// space, once the caller's credential lets them read it.
+/// space, once the caller's credential lets them read it, or the
+/// account's own session reads its own repo there.
 struct Asked {
     account: Account,
     space: String,
+    /// Asked with the account's own session, not a space credential.
+    session: bool,
 }
 
 /// Checks the request's space credential (`Authorization:
@@ -118,23 +123,73 @@ pub(crate) async fn credential(
     Ok(())
 }
 
-/// The space and repo a read names, once its credential is checked.
-async fn asked(host: &Host, p: &Params, headers: &HeaderMap) -> Result<Asked, Error> {
+/// The space and repo a read of `nsid` names, once its credential is
+/// checked: a space credential, or a session of the group whose repo it
+/// is, whose scope reads its own records there, as an account's session
+/// reads its own repo on a PDS.
+async fn asked(host: &Host, p: &Params, headers: &HeaderMap, nsid: &str) -> Result<Asked, Refusal> {
     let space = param(p, "space")?;
     let space = SpaceRef::parse(space).map_err(|e| invalid(e.to_string()))?;
-    let space = space.to_string();
     let repo = param(p, "repo")?;
-    credential(host, headers, &space, repo).await?;
+    let scheme = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    let scheme = scheme
+        .and_then(|a| a.split_once(' '))
+        .map(|(s, _)| s.to_ascii_lowercase());
+    let session = matches!(scheme.as_deref(), Some("bearer" | "dpop"));
+    match session {
+        true => {
+            let acting = host.acting(headers, "GET", &format!("/xrpc/{nsid}"))?;
+            if acting.grant.group != repo {
+                return Err(no_repo(repo).into());
+            }
+            if !acting.permissions.space(&space, None, "read_self") {
+                return Err(missing(format!("space:{}?action=read_self", space.kind)).into());
+            }
+            // And a member who reads it now: in its own space as the policy
+            // says; in another's, one who may act as the group anywhere.
+            let (group, member) = (&acting.grant.group, &acting.grant.member);
+            let uri = space.to_string();
+            let reads = match space.authority == *group {
+                true => host
+                    .member_reads(&uri, &host.hosted_space(&uri)?, member)
+                    .map_err(internal)?,
+                false => host.may_issue(group, member)?,
+            };
+            if !reads {
+                return Err(not_authorized().into());
+            }
+        }
+        false => credential(host, headers, &space.to_string(), repo).await?,
+    }
     let account = host.store.account(repo).map_err(internal)?;
-    let account = account.filter(|a| a.did == repo).ok_or_else(|| {
-        Error::new(
-            StatusCode::BAD_REQUEST,
-            "RepoNotFound",
-            format!("no repo {repo} here"),
-        )
-    })?;
+    let account = account
+        .filter(|a| a.did == repo)
+        .ok_or_else(|| no_repo(repo))?;
     host.active(&account.did)?;
-    Ok(Asked { account, space })
+    let space = space.to_string();
+    Ok(Asked {
+        account,
+        space,
+        session,
+    })
+}
+
+fn no_repo(repo: &str) -> Error {
+    Error::new(
+        StatusCode::BAD_REQUEST,
+        "RepoNotFound",
+        format!("no repo {repo} here"),
+    )
+}
+
+fn not_authorized() -> Error {
+    Error::new(
+        StatusCode::FORBIDDEN,
+        "NotAuthorized",
+        "you do not read this space",
+    )
 }
 
 /// A MAC a read asks for, and the secret agreed with its key share.
@@ -152,24 +207,29 @@ fn bad_cursor(message: &str) -> Error {
     Error::new(StatusCode::BAD_REQUEST, "InvalidCursor", message)
 }
 
-/// The MAC of `profile` the request's `Accept-Signature` asks for. Every
-/// read here is with a space credential, which must ask for one.
-fn mac(headers: &HeaderMap, account: &Account, profile: &'static str) -> Result<Mac, Error> {
+/// The MAC of `profile` the request's `Accept-Signature` asks for. A read
+/// with a space credential must ask for one; the account's own session
+/// may ask for none.
+fn mac(headers: &HeaderMap, asked: &Asked, profile: &'static str) -> Result<Option<Mac>, Error> {
     let header = headers
         .get("accept-signature")
         .and_then(|v| v.to_str().ok());
+    if asked.session && header.is_none() {
+        return Ok(None);
+    }
     let request = read_accept_signature(header.unwrap_or_default(), profile);
     let request = request.map_err(|e| bad_mac(e.message()))?;
     let request = request
         .ok_or_else(|| bad_mac(format!("a MAC must be asked for with tag \"{profile}\"")))?;
+    let account = &asked.account;
     // The share is a P-256 key, as reading the request checked, and so is
     // every account's KEM key.
     let secret = decapsulate(&account.kem, &request.key_share).expect("a P-256 key share");
-    Ok(Mac {
+    Ok(Some(Mac {
         request,
         profile,
         secret,
-    })
+    }))
 }
 
 /// An answer for one reader: not kept by a shared cache, and varying with
@@ -247,15 +307,15 @@ fn uri(asked: &Asked, collection: &str, rkey: &str) -> String {
     format!("{}/{}/{collection}/{rkey}", asked.space, asked.account.did)
 }
 
-type Answer = Result<Response, Error>;
+type Answer = Result<Response, Refusal>;
 
 pub async fn get_record(
     State(host): State<Arc<Host>>,
     Query(p): Query<Params>,
     headers: HeaderMap,
 ) -> Answer {
-    let asked = asked(&host, &p, &headers).await?;
-    let mac = mac(&headers, &asked.account, RECORD_MAC)?;
+    let asked = asked(&host, &p, &headers, "com.atproto.space.getRecord").await?;
+    let mac = mac(&headers, &asked, RECORD_MAC)?;
     let (collection, rkey) = (param(&p, "collection")?, param(&p, "rkey")?);
     let found = host
         .store
@@ -271,7 +331,10 @@ pub async fn get_record(
     })?;
     let vouched = record_header(&uri, &record.cid.to_string()).map_err(internal)?;
     let body = json!({"uri": uri, "cid": record.cid.to_string(), "value": value(&record.value)});
-    Ok(private(Json(body).into_response(), Some((&mac, vouched))))
+    Ok(private(
+        Json(body).into_response(),
+        mac.as_ref().map(|m| (m, vouched)),
+    ))
 }
 
 pub async fn list_records(
@@ -279,7 +342,7 @@ pub async fn list_records(
     Query(p): Query<Params>,
     headers: HeaderMap,
 ) -> Answer {
-    let asked = asked(&host, &p, &headers).await?;
+    let asked = asked(&host, &p, &headers, "com.atproto.space.listRecords").await?;
     let limit = page(&p, 50, 1000)?;
     let flag = |name: &str| p.get(name).is_some_and(|v| v == "true");
     let prefix = format!("{}/{}/", asked.space, asked.account.did);
@@ -321,8 +384,8 @@ pub async fn get_repo(
     Query(p): Query<Params>,
     headers: HeaderMap,
 ) -> Answer {
-    let asked = asked(&host, &p, &headers).await?;
-    let mac = mac(&headers, &asked.account, COMMIT_MAC)?;
+    let asked = asked(&host, &p, &headers, "com.atproto.space.getRepo").await?;
+    let mac = mac(&headers, &asked, COMMIT_MAC)?;
     let head = head(&host, &asked)?;
     let records = host
         .store
@@ -334,7 +397,10 @@ pub async fn get_repo(
         star(&commit, &records),
     );
     let vouched = commit.header().map_err(internal)?;
-    Ok(private(res.into_response(), Some((&mac, vouched))))
+    Ok(private(
+        res.into_response(),
+        mac.as_ref().map(|m| (m, vouched)),
+    ))
 }
 
 pub async fn get_latest_commit(
@@ -342,12 +408,15 @@ pub async fn get_latest_commit(
     Query(p): Query<Params>,
     headers: HeaderMap,
 ) -> Answer {
-    let asked = asked(&host, &p, &headers).await?;
-    let mac = mac(&headers, &asked.account, COMMIT_MAC)?;
+    let asked = asked(&host, &p, &headers, "com.atproto.space.getLatestCommit").await?;
+    let mac = mac(&headers, &asked, COMMIT_MAC)?;
     let commit = commit(&asked, &head(&host, &asked)?);
     let body = json!({"commit": commit_json(&commit)});
     let vouched = commit.header().map_err(internal)?;
-    Ok(private(Json(body).into_response(), Some((&mac, vouched))))
+    Ok(private(
+        Json(body).into_response(),
+        mac.as_ref().map(|m| (m, vouched)),
+    ))
 }
 
 /// The changes after `since`, a page at a time; each page carries the
@@ -358,8 +427,8 @@ pub async fn list_repo_ops(
     Query(p): Query<Params>,
     headers: HeaderMap,
 ) -> Answer {
-    let asked = asked(&host, &p, &headers).await?;
-    let mac = mac(&headers, &asked.account, COMMIT_MAC)?;
+    let asked = asked(&host, &p, &headers, "com.atproto.space.listRepoOps").await?;
+    let mac = mac(&headers, &asked, COMMIT_MAC)?;
     let limit = page(&p, 100, 1000)?;
     let after = match p.get("cursor") {
         Some(c) => c
@@ -399,7 +468,10 @@ pub async fn list_repo_ops(
         .collect();
     let body = paged(json!({"ops": ops, "commit": commit_json(&commit)}), cursor);
     let vouched = commit.header().map_err(internal)?;
-    Ok(private(Json(body).into_response(), Some((&mac, vouched))))
+    Ok(private(
+        Json(body).into_response(),
+        mac.as_ref().map(|m| (m, vouched)),
+    ))
 }
 
 /// A blob a record of the repo in the space references, served as a
@@ -409,7 +481,7 @@ pub async fn get_blob(
     Query(p): Query<Params>,
     headers: HeaderMap,
 ) -> Answer {
-    let asked = asked(&host, &p, &headers).await?;
+    let asked = asked(&host, &p, &headers, "com.atproto.space.getBlob").await?;
     let cid = param(&p, "cid")?;
     let cid = Cid::parse(cid).map_err(|e| invalid(format!("cid: {e}")))?;
     let not_found = || {
@@ -423,7 +495,7 @@ pub async fn get_blob(
     let did = &asked.account.did;
     let referenced = host.store.space_has_blob(did, &asked.space, &cid);
     if !referenced.map_err(internal)? {
-        return Err(not_found());
+        return Err(not_found().into());
     }
     let found = host.read_blob(did, &cid).map_err(internal)?;
     let (blob, bytes) = found.ok_or_else(not_found)?;
@@ -443,7 +515,7 @@ pub async fn list_blobs(
     Query(p): Query<Params>,
     headers: HeaderMap,
 ) -> Answer {
-    let asked = asked(&host, &p, &headers).await?;
+    let asked = asked(&host, &p, &headers, "com.atproto.space.listBlobs").await?;
     let limit = page(&p, 500, 1000)?;
     let cursor = p.get("cursor").map(String::as_str);
     let cids = host

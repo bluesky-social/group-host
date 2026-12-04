@@ -15,15 +15,15 @@
 use crate::Host;
 use crate::group::{members_space, meta_space};
 use crate::lexicons::lexicons;
+use crate::member_writes::held as permissions_of;
 use crate::permission_sets::{Sets, included};
 use crate::rbac::{self, LABEL, NS, actions_for, label_writes, meta_writes, repo_collections_for};
-use crate::scopes::blob_scopes;
+use crate::scopes::{blob_scopes, covers};
 use crate::xrpc::internal;
 use atproto::scope::{Rpc, Scope, SpaceAction};
 use atproto_server::Error;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 pub use crate::rbac::WRITES;
 
@@ -270,9 +270,10 @@ impl Host {
     /// - one of this host's permission sets for a group's session
     ///   ([`TIERS`]), as far as the roles grant it ([`parts`]);
     /// - another app's permission set (`include:…`), read as `sets` holds
-    ///   it, as far as the roles grant its parts: each collection as
-    ///   `repo:C` is, and each method as `rpc:M` is; the whole set when
-    ///   they grant every part, else the parts they grant;
+    ///   it, as far as the roles grant its parts, each judged as the scope
+    ///   below it is: each collection as `repo:C` is, each method as
+    ///   `rpc:M` is, each space permission as a `space:` scope is; the
+    ///   whole set when they grant every part, else the parts they grant;
     /// - `repo:C`, for roles whose grants hold `repo:C` or `repo:*`;
     /// - `transition:generic` and `transition:chat.bsky`, for roles with
     ///   `repo:*`, as an app password's maker holds;
@@ -282,11 +283,15 @@ impl Host {
     ///   roles holding the action it asks, checked again at each call;
     /// - `space:T?…`, where some space of the group's of type `T` lets the
     ///   roles write each collection asked for, as asked, as the group; or
-    ///   read it, if reading is all it asks; and a scope that only reads
-    ///   where the group has no such space yet, as each credential asks
-    ///   whether the member reads the space then;
+    ///   read it, if reading is all it asks; and, where the group has no
+    ///   such space yet, a scope that only reads, as each credential asks
+    ///   whether the member reads the space then, or one the roles'
+    ///   group-wide permissions hold;
     /// - `space:org.atgrp.inbox?…`, people's inboxes, for roles that
     ///   may invite, as far as it asks for invites;
+    /// - `space:T?authority=…`, of an authority but the group (`*` too):
+    ///   the group's own repo in others' spaces, for roles with `repo:*`,
+    ///   who may act as the group anywhere, as an account on a PDS does;
     /// - `space:*?…`, made into one scope for each of the group's spaces
     ///   the roles read, writing there what they may of what it asks;
     /// - `space:T?…&manage=…`, managing spaces of type `T` (or of every
@@ -307,30 +312,17 @@ impl Host {
         let everything = repo.contains("*");
         let held = actions_for(&grants, roles);
         let rooms = self.rooms(group, roles, &grants, &held)?;
+        let mine = permissions_of(&grants, roles);
         let invite = format!("{NS}.invite");
-        // What each scope asked for gives, in the order asked.
-        let mut each: Vec<Vec<String>> = Vec::new();
-        for s in requested {
+        // What one scope, neither `atproto` nor a set, gives.
+        let gives = |s: &String| -> Vec<String> {
             let scope = Scope::parse(s);
-            let space = SpaceScope::parse(s).filter(|w| w.for_group(group));
-            let keep = if s == "atproto" {
-                true
-            } else if let Some(set) = tier_of(s) {
-                each.push(parts(set, &held, &rooms));
-                continue;
-            } else if let Some(set) = sets.get(s) {
-                let all = included(s, set);
-                let granted = |p: &&String| {
-                    let c = repo_collections(p);
-                    everything || c.is_some_and(|c| c.iter().all(|c| repo.contains(c)))
-                };
-                let kept: Vec<String> = all.iter().filter(granted).cloned().collect();
-                each.push(match !all.is_empty() && kept == all {
-                    true => vec![s.clone()],
-                    false => kept,
-                });
-                continue;
-            } else if s == "transition:generic" || s == "transition:chat.bsky" {
+            let parsed = SpaceScope::parse(s);
+            let space = parsed.clone().filter(|w| w.for_group(group));
+            // Spaces of others, as any space of a type: the group's own
+            // repo there, for roles that may act as the group anywhere.
+            let beyond = parsed.is_some_and(|w| w.authority != "self" && w.authority != group);
+            let keep = if s == "transition:generic" || s == "transition:chat.bsky" {
                 everything
             } else if let Scope::Repo(r) = &scope {
                 everything || r.collections.iter().all(|c| repo.contains(c))
@@ -344,30 +336,51 @@ impl Host {
                 manages(want, &held, &rooms)
             } else if let Some(want) = inbox_scope(s) {
                 held.contains("invite") && want.collections.iter().all(|c| *c == invite)
+            } else if beyond && everything {
+                true
             } else if let Some(want) = space.as_ref().filter(|w| w.kind == "*") {
-                each.push(any_kind(group, want, &rooms));
-                continue;
+                return any_kind(group, want, &rooms);
             } else if let Some(want) = &space {
+                // A type with no space of the group's yet, as the roles'
+                // group-wide permissions reach it.
                 match rooms.iter().any(|room| is_of(want, room)) {
                     true => rooms.iter().any(|room| allows(want, room)),
-                    false => want.read_only,
+                    false => want.read_only || covers(&mine, s, group),
                 }
             } else {
                 false
             };
-            each.push(keep.then(|| s.clone()).into_iter().collect());
+            keep.then(|| s.clone()).into_iter().collect()
+        };
+        // What each scope asked for gives, in the order asked: another
+        // app's set what its parts give, the whole set when it is all.
+        let mut each: Vec<Vec<String>> = Vec::new();
+        for s in requested {
+            each.push(if s == "atproto" {
+                vec![s.clone()]
+            } else if let Some(set) = tier_of(s) {
+                parts(set, &held, &rooms)
+            } else if let Some(set) = sets.get(s) {
+                let all = included(s, set);
+                let kept: Vec<String> = all.iter().flat_map(gives).collect();
+                match !all.is_empty() && kept == all {
+                    true => vec![s.clone()],
+                    false => kept,
+                }
+            } else {
+                gives(s)
+            });
         }
         let writes = |s: &String| {
-            let repo_of = |set: &Arc<Value>| {
-                included(s, set)
-                    .iter()
-                    .any(|p| repo_collections(p).is_some())
+            let writing = |p: &String| {
+                repo_collections(p).is_some() || SpaceScope::parse(p).is_some_and(|w| !w.read_only)
             };
             tier_of(s).is_some()
                 || s == "transition:generic"
-                || sets.get(s).is_some_and(repo_of)
-                || repo_collections(s).is_some()
-                || SpaceScope::parse(s).is_some_and(|w| !w.read_only)
+                || sets
+                    .get(s)
+                    .is_some_and(|set| included(s, set).iter().any(writing))
+                || writing(s)
         };
         let any_write = each.iter().flatten().any(writes);
         let mut out: Vec<String> = Vec::new();

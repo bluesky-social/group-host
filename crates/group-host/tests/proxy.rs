@@ -539,6 +539,7 @@ async fn reads_another_apps_permission_set_as_it_publishes_it() {
             "rpc:test.grain.actor.getProfile?aud=did:web:grain.test%23grain_appview",
             "rpc:test.grain.feed.post?aud=did:web:grain.test%23grain_appview",
             "rpc:test.grain.describe?aud=*",
+            "space:test.grain.space",
         ]
     );
     // With no audience to inherit, its methods for a service it names
