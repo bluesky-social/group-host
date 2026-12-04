@@ -59,14 +59,16 @@ included.
 
 ## Making, changing and ending a space
 
-The group calls atproto's `createSpace`, `updateSpace`, `deleteSpace`
-and `getSpace`, through an app signed in as the group
+The group calls atproto's `createSpace`, `updateSpace`, `deleteSpace`,
+`getSpace` and `listSpaces`, through an app signed in as the group
 ([signing in](signing-in.md)) or a token from `getGroupAuth`. The
 session's scope must hold the `manage=` operation, and the member's
 roles must allow it at that moment. Making a space needs
 `space.create`. Changing one needs `space.configure` or
 `manage=update` in its policy, and ending one `space.delete` or
-`manage=delete`. The API reference lists the methods.
+`manage=delete`. `getSpace` and `listSpaces` show a space to a session
+whose scope reads it, for a member who reads it or may change it. The
+API reference lists the methods.
 
 Making a space is all or nothing, so if its policy can't be published,
 the host ends it again. `updateSpace` replaces the policy whole, then

@@ -769,3 +769,118 @@ async fn its_log_says_what_each_change_did_to_a_space() {
         ]
     );
 }
+
+/// What `listSpaces` answered to `app` with `token`, `query` its
+/// parameters.
+async fn list_spaces(h: &Running, app: &App, token: &str, query: &str) -> Said {
+    let nsid = format!("com.atproto.space.listSpaces{query}");
+    app.call(h, &nsid, token, None).await
+}
+
+/// The spaces a listing named, in the order it named them.
+fn named(said: &Said) -> Vec<&str> {
+    assert_eq!(said.status, 200, "{}", said.body);
+    let spaces = said.body["spaces"].as_array().unwrap();
+    spaces
+        .iter()
+        .map(|s| s["space"].as_str().unwrap())
+        .collect()
+}
+
+/// `spaces`, sorted, as a listing of them all names them.
+fn sorted<'a>(spaces: &[&'a String]) -> Vec<&'a str> {
+    let mut out: Vec<&str> = spaces.iter().map(|s| s.as_str()).collect();
+    out.sort();
+    out
+}
+
+#[tokio::test]
+async fn the_group_lists_its_spaces() {
+    let h = start(&[], false).await;
+    let (did, [alice, bob, carol]) = group(&h).await;
+    let read_by = |role: &str| policy(json!([{"role": role, "read": true}]));
+    let rides = make_space(&h, &alice, &did, CALENDAR, "rides", read_by("member")).await;
+    let admins = make_space(&h, &alice, &did, CALENDAR, "admins", read_by("admin")).await;
+    // Nobody reads this one, but admins may change it.
+    let quiet = make_space(&h, &alice, &did, CALENDAR, "quiet", policy(json!([]))).await;
+    // The group's invite in Carol's inbox, and a repo it keeps in another
+    // space of hers.
+    let inbox = format!("at:space/{}/{NS}.inbox/self", carol.did);
+    let elsewhere = format!("at:space/{}/{CALENDAR}/hers", carol.did);
+    let invite = json!({"$type": format!("{NS}.invite"), "createdAt": "2026-11-03T00:00:00Z"});
+    for space in [&inbox, &elsewhere] {
+        let wrote = create(&format!("{NS}.invite"), "one", invite.clone());
+        h.host.space_write(&did, space, &[wrote]).await.unwrap();
+    }
+    let members = members_space(&did);
+    let scope = format!(
+        "atproto space:{CALENDAR}?action=read space:{NS}.members?action=read space:{NS}.inbox?authority=*&action=read"
+    );
+    let app = App::loopback(&scope);
+    let signed = app.sign_in(&h, &alice, &did).await;
+    let token = signed["access_token"].as_str().unwrap();
+
+    // Of a type, under the group: each with the group's repo there and
+    // the space's revision, by URI, a page at a time.
+    let query = format!("?spaceType={CALENDAR}&spaceDid={did}&limit=2");
+    let said = list_spaces(&h, &app, token, &query).await;
+    assert_eq!(named(&said), [admins.as_str(), quiet.as_str()]);
+    for view in said.body["spaces"].as_array().unwrap() {
+        let uri = view["space"].as_str().unwrap();
+        let head = h.host.store.space_head(&did, uri).unwrap().unwrap();
+        assert_eq!(view["repoRev"], json!(head.rev), "{view}");
+        assert!(view["data"]["$bytes"].is_string(), "{view}");
+        let rev = h.host.store.space_rev(uri).unwrap().unwrap();
+        assert_eq!(view["spaceRev"], json!(rev), "{view}");
+    }
+    assert_eq!(said.body["cursor"], json!(quiet));
+    let said = list_spaces(&h, &app, token, &format!("{query}&cursor={quiet}")).await;
+    assert_eq!(named(&said), [rides.as_str()]);
+    assert_eq!(said.body.get("cursor"), None);
+
+    // Unasked to narrow it: every space the token reads, the inbox among
+    // them, with the group's repo but no revision of a space it does not
+    // govern. Not the meta space, which the token does not read, nor a
+    // space elsewhere that is no inbox.
+    let said = list_spaces(&h, &app, token, "").await;
+    let mut all = named(&said);
+    all.sort();
+    assert_eq!(all, sorted(&[&admins, &quiet, &rides, &members, &inbox]));
+    let spaces = said.body["spaces"].as_array().unwrap();
+    let theirs = spaces.iter().find(|s| s["space"] == inbox).unwrap();
+    assert!(theirs["repoRev"].is_string(), "{theirs}");
+    assert_eq!(theirs.get("spaceRev"), None);
+    // Under someone else.
+    let said = list_spaces(&h, &app, token, &format!("?spaceDid={}", carol.did)).await;
+    assert_eq!(named(&said), [inbox.as_str()]);
+
+    // Bob, a member, reads the rides and the members space; the others he
+    // neither reads nor may change, and he sends no invites.
+    let signed = app.sign_in(&h, &bob, &did).await;
+    let his = signed["access_token"].as_str().unwrap();
+    let said = list_spaces(&h, &app, his, "").await;
+    let mut seen = named(&said);
+    seen.sort();
+    assert_eq!(seen, sorted(&[&rides, &members]));
+    // Alice no longer an admin, her token lists what a member sees.
+    set_roles(&h, &did, &alice, &["member"]).await;
+    let said = list_spaces(&h, &app, token, "").await;
+    let mut seen = named(&said);
+    seen.sort();
+    assert_eq!(seen, sorted(&[&rides, &members]));
+
+    // A group token for one space lists that space alone.
+    set_roles(&h, &did, &alice, &["admin", "member"]).await;
+    let query = format!("com.atproto.space.listSpaces?spaceType={CALENDAR}");
+    let said = as_group(&h, &alice, &did, &rides, &query, None).await;
+    assert_eq!(named(&said), [rides.as_str()]);
+
+    // A cursor this host never gave, a page too big, or no token at all.
+    let said = list_spaces(&h, &app, token, "?cursor=nowhere").await;
+    assert_eq!(said.error(), (400, "InvalidCursor"));
+    let said = list_spaces(&h, &app, token, "?limit=101").await;
+    assert_eq!(said.error(), (400, "InvalidRequest"));
+    let url = format!("{}/xrpc/com.atproto.space.listSpaces", h.url);
+    let said = app.said(h.http.get(url)).await;
+    assert_eq!(said.error(), (401, "AuthMissing"));
+}

@@ -770,6 +770,10 @@ fn token_routes() -> Router<Arc<Host>> {
             get(group_spaces::get_space),
         )
         .route(
+            &x("com.atproto.space.listSpaces"),
+            get(group_spaces::list_spaces),
+        )
+        .route(
             &x("com.atproto.space.getDelegationToken"),
             get(group_spaces::get_delegation_token),
         )
