@@ -46,7 +46,7 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use rusqlite::params;
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// The most an archive brought in may be, in bytes; a file is held to
@@ -164,36 +164,47 @@ impl Host {
     pub(crate) fn import_space_meta(&self, did: &str, bytes: &[u8]) -> Result<String, Error> {
         let meta = read_space_meta(bytes);
         let meta = meta.map_err(|e| refused("InvalidArchive", e.to_string()))?;
-        self.take_space_meta(did, meta)
+        self.take_space_meta(did, meta, false)
     }
 
     /// A space `did` governs and brings here, as `meta` holds it: kept as
     /// [`Host::keep_space_meta`] keeps it, unless it is one its group
     /// makes as it is made.
-    pub(crate) fn take_space_meta(&self, did: &str, meta: SpaceMeta) -> Result<String, Error> {
+    pub(crate) fn take_space_meta(
+        &self,
+        did: &str,
+        meta: SpaceMeta,
+        own: bool,
+    ) -> Result<String, Error> {
         if [meta_space(did), members_space(did)].contains(&meta.space) {
             return Err(refused(
                 "SpaceReserved",
                 format!("{} is the group's own, made with it", meta.space),
             ));
         }
-        self.keep_space_meta(did, meta)
+        self.keep_space_meta(did, meta, own)
     }
 
     /// A space `did` governs, as `meta` holds it: kept here as this host
-    /// would keep it, replacing what was kept of it. Its URI.
-    pub(crate) fn keep_space_meta(&self, did: &str, meta: SpaceMeta) -> Result<String, Error> {
+    /// would keep it, replacing what was kept of it, its own place in the
+    /// writer set with it if `own`. Its URI.
+    pub(crate) fn keep_space_meta(
+        &self,
+        did: &str,
+        meta: SpaceMeta,
+        own: bool,
+    ) -> Result<String, Error> {
         let space = SpaceRef::parse(&meta.space).expect("a space the archive's reader checked");
         if space.authority != did {
             return Err(refused("NotSpaceOwner", "that space isn't the account's"));
         }
         let (policy, grants) = kept(&meta)?;
-        // Its own repo there comes as a repo of its own, and is told to
-        // the space as the account is switched on.
+        // Moving an account, its own repo there comes as a repo of its own,
+        // and is told to the space as the account is switched on.
         let writers: Vec<_> = meta
             .writers
             .into_iter()
-            .filter(|w| w.did != did)
+            .filter(|w| own || w.did != did)
             .map(|w| (w.did, w.repo_rev, w.data, self.clock.next()))
             .collect();
         let now = crate::time::now_millis();
@@ -214,15 +225,7 @@ impl Host {
     ) -> Result<(String, usize), Error> {
         let read = read_star(bytes).map_err(|e| refused("InvalidArchive", e.to_string()));
         let (commit, records) = read?;
-        let mut hash = LtHash::default();
-        let mut writes = Vec::new();
-        for (path, value) in &records {
-            // `read_star` takes only `collection/rkey` keys.
-            let (collection, rkey) = path.split_once('/').expect("a record path");
-            hash.add(&element(collection, rkey, &Cid::of_cbor(value)));
-            writes.extend(create(path, value).filter(keeps));
-        }
-        let whole = hash.digest() == commit.data;
+        let (writes, whole) = star_writes(&commit, &records);
         let held = records.keys().map(String::as_str).collect();
         self.keep_space_repo(did, commit, (writes, &held), whole)
     }
@@ -248,7 +251,7 @@ impl Host {
     /// those it `held` that are not here deleted, in place of what an
     /// earlier try kept, once its records are `whole`, what its commit
     /// says. How many records it kept.
-    fn keep_space_repo(
+    pub(crate) fn keep_space_repo(
         &self,
         did: &str,
         commit: Commit,
@@ -334,6 +337,23 @@ impl Host {
 /// its collection's type.
 pub(crate) fn keeps(write: &Write) -> bool {
     matches!(write, Write::Create { collection, value, .. } if record_cid(collection, value).is_ok())
+}
+
+/// The writes a repo's `records`, by path, make, those this host keeps;
+/// and whether the records are what its `commit` says.
+pub(crate) fn star_writes(
+    commit: &Commit,
+    records: &BTreeMap<String, Vec<u8>>,
+) -> (Vec<Write>, bool) {
+    let mut hash = LtHash::default();
+    let mut writes = Vec::new();
+    for (path, value) in records {
+        // `read_star` takes only `collection/rkey` keys.
+        let (collection, rkey) = path.split_once('/').expect("a record path");
+        hash.add(&element(collection, rkey, &Cid::of_cbor(value)));
+        writes.extend(create(path, value).filter(keeps));
+    }
+    (writes, hash.digest() == commit.data)
 }
 
 /// One of a moving account's spaces, its repo in one, or a file there, for

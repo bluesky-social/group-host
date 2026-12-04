@@ -1,0 +1,423 @@
+//! A group's space carried out and back in as archives, through atproto's
+//! own methods, as an account on a PDS carries one between hosts: its
+//! state (`exportSpaceMeta`, `importSpaceMeta`), and the group's repo in
+//! it (`importRepo`).
+
+mod common;
+
+use atproto::service_auth::{self, Claims};
+use atproto::space::{Commit, LtHash, element, read_space_meta, star, write_star};
+use atproto::{Cid, Value, drisl};
+use common::groups::*;
+use common::members::membership;
+use common::oauth::*;
+use common::spaces::*;
+use common::{Running, start_reachable};
+use group_host::group::{members_space, meta_space};
+use group_host::repo::Write;
+use serde_json::{Value as Json, json};
+use std::collections::BTreeMap;
+
+const FORUM: &str = "com.example.forum";
+const MEMBER: &str = "com.atproto.memberspace.policy";
+const MEMBER_RECORD: &str = "com.atproto.memberspace.member";
+const PUBLISHED: &str = "com.atproto.space.policy";
+const STAR: &str = "application/vnd.dasl.star";
+
+fn at(did: &str, skey: &str) -> String {
+    format!("at:space/{did}/{FORUM}/{skey}")
+}
+
+/// A group Alice started, and Bob a plain member of it.
+async fn group(h: &Running) -> (String, [Authority; 3]) {
+    let [alice, bob, carol] = people(h).await;
+    let body = json!({"handle": RIDERS, "displayName": "Riders"});
+    let did = start_group(h, &alice, body).await;
+    let member = create(
+        &format!("{NS}.membership"),
+        &bob.did,
+        membership(&["member"]),
+    );
+    h.host
+        .space_write(&did, &members_space(&did), &[member])
+        .await
+        .unwrap();
+    (did, [alice, bob, carol])
+}
+
+/// Gives `who` `roles` in the group, as the host would.
+async fn set_roles(h: &Running, did: &str, who: &Authority, roles: &[&str]) {
+    let update = Write::Update {
+        collection: format!("{NS}.membership"),
+        rkey: who.did.clone(),
+        value: membership(roles),
+    };
+    h.host
+        .space_write(did, &members_space(did), &[update])
+        .await
+        .unwrap();
+}
+
+/// `nsid` asked of the host with `token`: as JSON (a POST), or none (a
+/// GET), or bytes of `kind` (a POST). Its status, type and body.
+async fn call(
+    h: &Running,
+    app: &App,
+    token: &str,
+    nsid: &str,
+    body: Option<(&[u8], &str)>,
+) -> (u16, String, Vec<u8>) {
+    for _ in 0..2 {
+        let url = format!("{}/xrpc/{nsid}", h.url);
+        let (method, req) = match body {
+            Some((bytes, kind)) => (
+                "POST",
+                h.http
+                    .post(url)
+                    .header("content-type", kind)
+                    .body(bytes.to_vec()),
+            ),
+            None => ("GET", h.http.get(url)),
+        };
+        let req = req
+            .header("authorization", format!("DPoP {token}"))
+            .header("dpop", app.resource_proof(h, method, nsid, token));
+        let res = req.send().await.unwrap();
+        let status = res.status().as_u16();
+        let headers = res.headers().clone();
+        if let Some(nonce) = headers.get("dpop-nonce") {
+            *app.nonce.lock().unwrap() = Some(nonce.to_str().unwrap().into());
+        }
+        let stale = headers
+            .get("www-authenticate")
+            .is_some_and(|v| v.to_str().unwrap().contains("use_dpop_nonce"));
+        let kind = headers
+            .get("content-type")
+            .map(|v| v.to_str().unwrap().to_string());
+        let bytes = res.bytes().await.unwrap().to_vec();
+        if !stale {
+            return (status, kind.unwrap_or_default(), bytes);
+        }
+    }
+    panic!("no nonce taken")
+}
+
+fn error(said: &(u16, String, Vec<u8>)) -> (u16, String) {
+    let body: Json = serde_json::from_slice(&said.2).unwrap_or_default();
+    (
+        said.0,
+        body["error"].as_str().unwrap_or_default().to_string(),
+    )
+}
+
+fn refused(code: &str) -> (u16, String) {
+    (400, code.to_string())
+}
+
+/// A space meta archive of `space`: `policy`, its state, and no writers.
+fn meta_archive(space: &str, policy: Json, state: &[(&str, Json)]) -> Vec<u8> {
+    let value = |j: &Json| drisl::encode(&Value::from_json(j).unwrap());
+    let Value::Map(meta) =
+        Value::from_json(&json!({"$type": "atproto-space-meta", "ver": 1, "space": space}))
+            .unwrap()
+    else {
+        panic!("a map")
+    };
+    let mut pairs = vec![(b"policy".to_vec(), value(&policy))];
+    pairs.extend(state.iter().map(|(k, v)| (k.as_bytes().to_vec(), value(v))));
+    write_star(
+        &meta,
+        pairs.iter().map(|(k, v)| (k.as_slice(), v.as_slice())),
+    )
+}
+
+/// `did`'s repo in `space` as a STAR archive, of `records` by path: its
+/// commit's digest theirs, or `data` in its place.
+fn repo_archive(
+    did: &str,
+    space: &str,
+    records: &[(&str, Json)],
+    data: Option<[u8; 32]>,
+) -> Vec<u8> {
+    let records: BTreeMap<String, Vec<u8>> = records
+        .iter()
+        .map(|(p, r)| (p.to_string(), drisl::encode(&Value::from_json(r).unwrap())))
+        .collect();
+    let mut hash = LtHash::default();
+    for (path, value) in &records {
+        let (collection, rkey) = path.split_once('/').unwrap();
+        hash.add(&element(collection, rkey, &Cid::of_cbor(value)));
+    }
+    let commit = Commit {
+        repo: did.into(),
+        space: space.into(),
+        rev: "3lzaaaaaaaaad".into(),
+        data: data.unwrap_or(hash.digest()),
+    };
+    star(&commit, &records)
+}
+
+fn note(text: &str) -> Json {
+    json!({"$type": "com.example.post", "text": text, "createdAt": "2026-10-01T00:00:00Z"})
+}
+
+#[tokio::test]
+async fn a_space_goes_out_and_comes_back_as_archives() {
+    let h = start_reachable(&[]).await;
+    let (did, [alice, bob, carol]) = group(&h).await;
+    let forum = at(&did, "forum");
+    let policy = json!({"$type": MEMBER, "publishPolicy": true, "publishMembers": false});
+    let made = json!({"spaceType": FORUM, "skey": "forum", "policy": policy});
+    let said = as_group(
+        &h,
+        &alice,
+        &did,
+        &forum,
+        "com.atproto.space.createSpace",
+        Some(&made),
+    )
+    .await;
+    assert_eq!(said.status, 200, "{}", said.body);
+    let members =
+        json!({"space": forum, "members": [{"did": bob.did, "read": true, "write": true}]});
+    as_group(
+        &h,
+        &alice,
+        &did,
+        &forum,
+        "com.atproto.memberspace.putMembers",
+        Some(&members),
+    )
+    .await;
+    // Bob writes there; so does the group.
+    let lxm = "com.atproto.space.notifyRepoUpdate";
+    let claims = Claims::new(&bob.did, &did, Some(lxm), now(), 60);
+    let auth = format!("Bearer {}", service_auth::sign(&bob.key, &claims));
+    let wrote = json!({"space": forum, "repo": bob.did, "repoRev": atproto::tid::tid_from(now() * 1_000_000, 1), "data": Value::Bytes(vec![1; 32]).to_json()});
+    assert_eq!(
+        post(&h, lxm, &wrote, &[("authorization", auth)]).await.0,
+        200
+    );
+    let put = json!({"repo": did, "space": forum, "collection": "com.example.post", "rkey": "1", "record": note("hello")});
+    as_group(
+        &h,
+        &alice,
+        &did,
+        &forum,
+        "com.atproto.space.putRecord",
+        Some(&put),
+    )
+    .await;
+
+    // An app that keeps the group's forums, for an admin.
+    let scope = format!(
+        "atproto space:{FORUM}?manage=create&manage=update&manage=delete space:{FORUM}?collection=* space:{NS}.meta?manage=create&manage=update"
+    );
+    let app = App::loopback(&scope);
+    let signed = app.sign_in(&h, &alice, &did).await;
+    let token = signed["access_token"].as_str().unwrap();
+
+    // Out: its policy, its members, and its writers, the group among them.
+    let export = format!("com.atproto.space.exportSpaceMeta?space={forum}");
+    let (status, kind, archive) = call(&h, &app, token, &export, None).await;
+    assert_eq!((status, kind.as_str()), (200, STAR));
+    let meta = read_space_meta(&archive).unwrap();
+    let stored = json!({"$type": MEMBER, "publicRead": false, "publicWrite": false, "publishPolicy": true, "publishMembers": false});
+    assert_eq!(Value::Map(meta.policy.clone()).to_json(), stored);
+    let state: Vec<&String> = meta.policy_state.iter().map(|(k, _)| k).collect();
+    assert_eq!(state, [&format!("{MEMBER_RECORD}/{}", bob.did)]);
+    let mut writers: Vec<&str> = meta.writers.iter().map(|w| w.did.as_str()).collect();
+    writers.sort();
+    let mut both = [bob.did.as_str(), did.as_str()];
+    both.sort();
+    assert_eq!(writers, both);
+
+    // Gone, then back as it went: its members, and its writers.
+    let gone = json!({ "space": forum });
+    let said = as_group(
+        &h,
+        &alice,
+        &did,
+        &forum,
+        "com.atproto.space.deleteSpace",
+        Some(&gone),
+    )
+    .await;
+    assert_eq!(said.status, 200, "{}", said.body);
+    let import = "com.atproto.space.importSpaceMeta";
+    let said = call(
+        &h,
+        &app,
+        token,
+        import,
+        Some((&archive, &format!("{STAR}; charset=binary"))),
+    )
+    .await;
+    assert_eq!((said.0, said.2.as_slice()), (200, &b"{}"[..]));
+    let kept = h.host.store.space(&forum).unwrap().unwrap();
+    assert_eq!(kept.policy, stored);
+    assert_eq!(
+        h.host.store.granted(&forum, &bob.did).unwrap(),
+        Some((true, true))
+    );
+    let live = h.host.store.writers(&forum, None, 10).unwrap();
+    assert_eq!(live.len(), 2);
+    // Nothing published yet: its repo there comes next, the policy
+    // published again with it.
+    assert_eq!(
+        h.host
+            .group_record(&did, &forum, PUBLISHED, "self")
+            .unwrap(),
+        None
+    );
+    let repo = repo_archive(&did, &forum, &[("com.example.post/1", note("hello"))], None);
+    let said = call(
+        &h,
+        &app,
+        token,
+        "com.atproto.space.importRepo",
+        Some((&repo, STAR)),
+    )
+    .await;
+    assert_eq!(said.0, 200, "{}", String::from_utf8_lossy(&said.2));
+    let kept = h
+        .host
+        .group_record(&did, &forum, "com.example.post", "1")
+        .unwrap();
+    assert_eq!(kept, Some(note("hello")));
+    let published = h
+        .host
+        .group_record(&did, &forum, PUBLISHED, "self")
+        .unwrap();
+    assert_eq!(
+        published,
+        Some(json!({"$type": PUBLISHED, "policy": stored}))
+    );
+
+    // Refused: not an archive, or not one; one of someone else's space or
+    // the group's own two; a policy of no kind the host keeps; a member
+    // that is no DID.
+    let theirs = at(&carol.did, "forum");
+    let cases: Vec<(Vec<u8>, &str, (u16, String))> = vec![
+        (
+            archive.clone(),
+            "application/json",
+            refused("InvalidRequest"),
+        ),
+        (
+            b"not an archive".to_vec(),
+            STAR,
+            refused("InvalidSpaceMeta"),
+        ),
+        (
+            meta_archive(&theirs, stored.clone(), &[]),
+            STAR,
+            (403, "NotAuthorized".into()),
+        ),
+        (
+            meta_archive(&meta_space(&did), stored.clone(), &[]),
+            STAR,
+            refused("InvalidRequest"),
+        ),
+        (
+            meta_archive(&forum, json!({"$type": "com.example.policy"}), &[]),
+            STAR,
+            refused("UnsupportedPolicy"),
+        ),
+        (
+            meta_archive(
+                &forum,
+                stored.clone(),
+                &[(
+                    &format!("{MEMBER_RECORD}/nobody"),
+                    json!({"$type": MEMBER_RECORD, "read": true, "write": true}),
+                )],
+            ),
+            STAR,
+            refused("InvalidSpaceMeta"),
+        ),
+    ];
+    for (bytes, kind, wanted) in cases {
+        assert_eq!(
+            error(&call(&h, &app, token, import, Some((&bytes, kind))).await),
+            wanted,
+            "{kind}"
+        );
+    }
+    let import_repo = "com.atproto.space.importRepo";
+    let other = at(&did, "other");
+    let cases: Vec<(Vec<u8>, &str, (u16, String))> = vec![
+        (repo.clone(), "application/json", refused("InvalidRequest")),
+        (b"not an archive".to_vec(), STAR, refused("InvalidRepoFile")),
+        (
+            repo_archive(&carol.did, &forum, &[], None),
+            STAR,
+            refused("RepoMismatch"),
+        ),
+        // The group's own two spaces, which hold the group itself.
+        (
+            repo_archive(&did, &meta_space(&did), &[], None),
+            STAR,
+            refused("InvalidRequest"),
+        ),
+        (
+            repo_archive(&did, &members_space(&did), &[], None),
+            STAR,
+            refused("InvalidRequest"),
+        ),
+        (
+            repo_archive(&did, &other, &[], None),
+            STAR,
+            refused("SpaceNotFound"),
+        ),
+        (
+            repo_archive(
+                &did,
+                &forum,
+                &[("com.example.post/1", note("hi"))],
+                Some([0; 32]),
+            ),
+            STAR,
+            refused("InvalidRepoFile"),
+        ),
+    ];
+    for (bytes, kind, wanted) in cases {
+        assert_eq!(
+            error(&call(&h, &app, token, import_repo, Some((&bytes, kind))).await),
+            wanted,
+            "{kind}"
+        );
+    }
+    // A token for another space reads and brings none of this one.
+    let console = App::new("console");
+    let elsewhere = console
+        .token_for(&h, &alice, &did, &members_space(&did))
+        .await;
+    let said = call(&h, &console, &elsewhere, &export, None).await;
+    assert_eq!(error(&said), (403, "ScopeMissing".into()));
+    let said = call(&h, &console, &elsewhere, import, Some((&archive, STAR))).await;
+    assert_eq!(error(&said), (403, "ScopeMissing".into()));
+    let said = call(&h, &console, &elsewhere, import_repo, Some((&repo, STAR))).await;
+    assert_eq!(error(&said), (403, "ScopeMissing".into()));
+    let said = call(
+        &h,
+        &app,
+        token,
+        &format!("com.atproto.space.exportSpaceMeta?space={theirs}"),
+        None,
+    )
+    .await;
+    assert_eq!(error(&said), refused("SpaceNotFound"));
+
+    // Alice no longer an admin: her app reads it no more, and brings
+    // nothing in.
+    set_roles(&h, &did, &alice, &["member"]).await;
+    assert_eq!(
+        error(&call(&h, &app, token, &export, None).await),
+        (403, "NotAuthorized".into())
+    );
+    let said = call(&h, &app, token, import, Some((&archive, STAR))).await;
+    assert_eq!(error(&said), (403, "NotAuthorized".into()));
+    let said = call(&h, &app, token, import_repo, Some((&repo, STAR))).await;
+    assert_eq!(error(&said), (403, "NotAuthorized".into()));
+}

@@ -313,7 +313,7 @@ impl Host {
                 let read = |pds, auth| async move { account(pds, auth).space_meta(space).await };
                 let nsid = "com.atproto.space.exportSpaceMeta";
                 let meta = self.as_moving((did, nsid, REPO_AT_MOST), read).await?;
-                self.take_space_meta(did, meta)?;
+                self.take_space_meta(did, meta, false)?;
             }
             let list = |pds, auth| account(pds, auth).blobs(space).all();
             let nsid = "com.atproto.space.listBlobs";

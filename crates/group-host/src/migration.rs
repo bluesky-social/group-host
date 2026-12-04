@@ -231,7 +231,7 @@ pub async fn migrate_export(
             let hosted = hosted.filter(|s| s.authority == group);
             let hosted = hosted.ok_or_else(|| invalid("not one of the group's spaces"))?;
             if part == "meta" {
-                let archive = space_meta(&host, space, &hosted)?;
+                let archive = space_meta(&host, space, &hosted, false)?;
                 return Ok(star_answer(archive));
             }
             if part != "repo" {
@@ -262,7 +262,7 @@ pub async fn migrate_export(
 }
 
 /// A STAR archive, as an answer.
-fn star_answer(archive: Vec<u8>) -> Response {
+pub(crate) fn star_answer(archive: Vec<u8>) -> Response {
     (
         [(header::CONTENT_TYPE, "application/vnd.dasl.star")],
         archive,
@@ -272,9 +272,14 @@ fn star_answer(archive: Vec<u8>) -> Response {
 
 /// The space at `uri`, `hosted` here, as a space meta archive
 /// (`atproto-space-meta`): its policy; each account's grant beside it, as
-/// a memberspace's member; and its writers but its authority, each at the
-/// space's revision it was last heard of at.
-fn space_meta(host: &Host, uri: &str, hosted: &Space) -> Result<Vec<u8>, Error> {
+/// a memberspace's member; and its writers, each at the space's revision
+/// it was last heard of at, the authority among them if `whole`.
+pub(crate) fn space_meta(
+    host: &Host,
+    uri: &str,
+    hosted: &Space,
+    whole: bool,
+) -> Result<Vec<u8>, Error> {
     use atproto::Value as D;
     let map = |pairs: Vec<(&str, D)>| -> Vec<u8> {
         let map = pairs.into_iter().map(|(k, v)| (k.to_string(), v));
@@ -306,7 +311,9 @@ fn space_meta(host: &Host, uri: &str, hosted: &Space) -> Result<Vec<u8>, Error> 
         ]);
         written.insert(format!("writer/{}", w.did), writer);
     }
-    written.remove(&format!("writer/{}", hosted.authority));
+    if !whole {
+        written.remove(&format!("writer/{}", hosted.authority));
+    }
     pairs.extend(state);
     pairs.extend(written);
     let pairs = pairs.iter().map(|(k, v)| (k.as_bytes(), v.as_slice()));
@@ -604,7 +611,7 @@ async fn receive(
         let meta = [("part", "meta"), ("space", uri.as_str())];
         let bytes = host.pull(from, &meta, REPO_AT_MOST).await?;
         let meta = read_space_meta(&bytes).map_err(source)?;
-        host.keep_space_meta(group, meta)?;
+        host.keep_space_meta(group, meta, false)?;
         let repo = [("part", "repo"), ("space", uri.as_str())];
         let bytes = host.pull(from, &repo, REPO_AT_MOST).await?;
         let writes = space_writes(&bytes, group, uri);

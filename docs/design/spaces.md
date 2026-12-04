@@ -120,6 +120,14 @@ each checked as any delete is, and keeps the published policy and the
 index. It refuses the meta and members spaces, which hold the group
 itself.
 
+A space also goes out and comes back as atproto carries one between
+hosts: `exportSpaceMeta` answers its state as an archive (its policy,
+members and writer set), `importSpaceMeta` brings such an archive in
+in place of what was kept, and `importRepo` brings the group's repo in
+one of its spaces back, the space's policy published again with it.
+Bringing either in takes `group.configure`, as moving the group does
+([moving](moving.md)).
+
 ## Giving out credentials
 
 A reader asks the authority with `authorizeSpaceSync` for a short-lived

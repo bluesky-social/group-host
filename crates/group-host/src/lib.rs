@@ -63,6 +63,7 @@ pub mod scopes;
 pub mod secrets;
 pub mod space;
 pub mod space_api;
+pub mod space_archive;
 pub mod space_policy;
 pub mod stats;
 pub mod store;
@@ -786,6 +787,18 @@ fn token_routes() -> Router<Arc<Host>> {
         .route(
             &x("com.atproto.space.getDelegationToken"),
             get(group_spaces::get_delegation_token),
+        )
+        .route(
+            &x("com.atproto.space.exportSpaceMeta"),
+            get(space_archive::export_space_meta),
+        )
+        .route(
+            &x("com.atproto.space.importSpaceMeta"),
+            post(space_archive::import_space_meta),
+        )
+        .route(
+            &x("com.atproto.space.importRepo"),
+            post(space_archive::import_repo),
         )
         .route(
             &x("com.atproto.memberspace.putMembers"),
