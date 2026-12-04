@@ -4,6 +4,26 @@ What changed in each version of the group host, its console and the
 `opensocial` command for those who run and use them, from the change
 files in `.changeset/` (see `knope.toml`).
 
+## 0.13.0 (2026-12-04)
+
+### Features
+
+#### An app acting as a group clears its records and removes a space's writers
+
+An app signed in as a group can now call `com.atproto.space.clearRecords`, which deletes the group's records in a space (keeping its published policy), and `com.atproto.space.removeWriter`, which takes a DID out of the writer set of one of the group's spaces, as a PDS answers them for an account. Before, the host didn't answer either.
+
+#### An app signed in as a group lists its spaces
+
+`com.atproto.space.listSpaces` answers as a PDS does: the spaces the group has a repo in, each with its revision and digest, and the space's revision in the group's own. An app's scope and its member's roles decide which spaces show. Before, the host answered `MethodNotImplemented`, and apps such as Colibri took that to mean the server has no spaces.
+
+#### A group's space goes out and comes back as archives
+
+An app signed in as a group exports a space's state with `com.atproto.space.exportSpaceMeta`, and brings it back with `importSpaceMeta` and the group's repo there with `importRepo`, as an account on any PDS carries a space between hosts.
+
+#### A group keeps spaces under atproto's own policies
+
+An app signed in as a group makes spaces under `com.atproto.personalspace.policy`, `com.atproto.memberspace.policy` and `com.atproto.managedspace.policy`, as it would for an account on any PDS. It keeps a memberspace's members with `putMembers`, `removeMembers` and `listMembers`; asks a managedspace's app with `checkAccess`; and admits apps by `clientAttestation` where `allowedApps` names them. An account moved here keeps such spaces as they were.
+
 ## 0.12.0 (2026-12-04)
 
 ### Features
