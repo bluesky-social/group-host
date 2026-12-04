@@ -4,6 +4,28 @@ What changed in each version of the group host, its console and the
 `opensocial` command for those who run and use them, from the change
 files in `.changeset/` (see `knope.toml`).
 
+## 0.11.0 (2026-12-04)
+
+### Features
+
+#### An app the host trusts can make someone a founder
+
+An operator can name apps in `FOUNDER_ISSUERS` (`GROUP_HOST_FOUNDER_ISSUERS` in compose), as comma-separated DIDs. Such an app signs a short-lived admission for a person, and redeeming it with `org.atgrp.internal.redeemAdmission` makes them a founder. An admission only works for the person it names. `listFounders` shows the app as who admitted them. Invite codes and `addFounder` work as before.
+
+#### The approval page says which space each row is about, and what it allows
+
+The approval page now lists an app's access to spaces as a PDS's consent page does: a line for each type of space, tagged Read, Write or Manage, under what the app would get and what it would not. Before, every space scope read "Use permissioned spaces", so a request granted in part showed the same words on both sides. Each type goes by the title its lexicon declares, and `org.atgrp.internal.getAuthorization` answers those declarations as `spaces`.
+
+### Fixes
+
+#### Signing in no longer opens iCloud Passwords over the handle list
+
+The sign-in dialog's handle field no longer reads as a login's username to the iCloud Passwords extension in Chrome, so its menu no longer covers the accounts that match what is typed.
+
+#### Signing in no longer opens a password menu over the handle list
+
+The handle field asks browsers and password managers not to fill it, so Safari's "Manage Passwords" menu no longer covers the accounts that match what is typed.
+
 ## 0.10.0 (2026-12-02)
 
 ### Features
