@@ -114,7 +114,7 @@ pub fn privileged(lxm: &str) -> bool {
     lxm.starts_with("chat.bsky.") || lxm == "com.atproto.server.createaccount"
 }
 
-fn bad_method() -> Error {
+pub(crate) fn bad_method() -> Error {
     Error::new(StatusCode::BAD_REQUEST, "InvalidToken", "Bad token method")
 }
 
@@ -155,7 +155,7 @@ impl Host {
     /// for an app password's session, a method it is privileged enough
     /// for, else `privileged` says why not; for a token, one its scope
     /// holds, its member still holding `repo:*`.
-    fn may_call(
+    pub(crate) fn may_call(
         &self,
         acting: &Acting,
         lxm: &str,

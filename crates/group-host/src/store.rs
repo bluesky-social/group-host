@@ -612,6 +612,16 @@ pub const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (code, used_by)
     );
 ",
+    // Each group's preferences in Bluesky's apps, in the order an app put
+    // them.
+    "
+    CREATE TABLE preference (
+        id INTEGER PRIMARY KEY,
+        did TEXT NOT NULL REFERENCES account (did),
+        value TEXT NOT NULL
+    );
+    CREATE INDEX preference_did ON preference (did, id);
+",
 ];
 
 const NEW_ACCOUNT: &str = "INSERT INTO account (did, handle, signing_key, kem_key, created_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (handle) DO NOTHING";
@@ -769,6 +779,7 @@ const FORGET_ACCOUNT: &[&str] = &[
     "DELETE FROM mod_event WHERE grp = ?1",
     "DELETE FROM mod_tag WHERE grp = ?1",
     "DELETE FROM mod_subject WHERE grp = ?1",
+    "DELETE FROM preference WHERE did = ?1",
     "DELETE FROM app_password WHERE grp = ?1",
     "DELETE FROM group_activity WHERE grp = ?1",
     "DELETE FROM oauth_token WHERE grp = ?1",
@@ -2553,6 +2564,29 @@ impl Store {
     pub fn last_seq(&self) -> Result<i64> {
         let conn = self.conn();
         Ok(conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM event", [], |r| r.get(0))?)
+    }
+
+    /// `did`'s preferences, in the order they were put.
+    pub fn preferences(&self, did: &str) -> Result<Vec<serde_json::Value>> {
+        let conn = self.conn();
+        let mut q = conn.prepare("SELECT value FROM preference WHERE did = ?1 ORDER BY id")?;
+        let rows = q.query_map([did], |r| r.get::<_, String>(0));
+        let rows = rows?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let read = rows.iter().map(|v| serde_json::from_str(v));
+        Ok(read.collect::<serde_json::Result<_>>()?)
+    }
+
+    /// Puts `preferences` as `did`'s, in their place.
+    pub fn put_preferences(&self, did: &str, preferences: &[serde_json::Value]) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM preference WHERE did = ?1", [did])?;
+        for p in preferences {
+            let put = "INSERT INTO preference (did, value) VALUES (?1, ?2)";
+            tx.execute(put, params![did, p.to_string()])?;
+        }
+        tx.commit()?;
+        Ok(())
     }
 }
 

@@ -187,6 +187,16 @@ hold `repo:*`, and the member must still hold it at each call. Methods
 that manage the account itself are never sent on. The
 [API reference](../reference/api.md) lists the refusals.
 
+Bluesky's apps keep an account's preferences (saved feeds, muted words,
+what to show) at its PDS, not at the AppView, so the host keeps the
+group's. `app.bsky.actor.getPreferences` and `putPreferences` answer
+here, unless `atproto-proxy` names a service other than a Bluesky
+AppView (`#bsky_appview`), which gets them like any other call. They're
+checked as a call to that AppView would be: the scope holds the method
+there, and the member still holds `repo:*`. No session as a group has a
+PDS's full access, so a birth date is never set, as a PDS refuses one
+to an app password or an OAuth app.
+
 ## Signing people in to the console
 
 The console's methods take a person as the caller, so the host needs

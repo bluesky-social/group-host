@@ -828,6 +828,34 @@ async fn an_app_passwords_session_calls_anything_but_chat_unless_it_may() {
 }
 
 #[tokio::test]
+async fn sends_preferences_asked_of_another_appview_on_to_it() {
+    let (h, s) = network(true).await;
+    let (did, [alice, ..]) = group(&h).await;
+    let (app, token) = signed_in(&h, &alice, &did, "atproto transition:generic").await;
+    let get = "app.bsky.actor.getPreferences";
+    let said = call(&h, &app, &token, get, &to(APPVIEW), None).await;
+    assert_eq!(said.status, 200, "{}", said.body);
+    assert_eq!(said.body, json!({"echo": get}));
+    let put = "app.bsky.actor.putPreferences";
+    let body = json!({"preferences": []});
+    let said = call(&h, &app, &token, put, &to(APPVIEW), Some(&body)).await;
+    assert_eq!(said.body, json!({"echo": put}));
+    let took = s.took.lock().unwrap().pop().unwrap();
+    assert_eq!(
+        (took.method.as_str(), took.claims.iss.as_str()),
+        ("POST", did.as_str())
+    );
+    assert_eq!(serde_json::from_slice::<Value>(&took.body).unwrap(), body);
+    // A header naming no service is refused, as for any call.
+    let said = call(&h, &app, &token, get, &to(SERVICE), None).await;
+    assert_eq!(said.error(), (400, "InvalidRequest"), "{}", said.body);
+    assert_eq!(
+        said.body["message"],
+        "no service id specified in proxy header"
+    );
+}
+
+#[tokio::test]
 async fn refuses_what_it_never_proxies() {
     let (h, _) = network(true).await;
     let (did, [alice, ..]) = group(&h).await;

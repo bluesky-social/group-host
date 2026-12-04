@@ -52,6 +52,7 @@ pub mod oauth_store;
 pub mod observe;
 pub mod permission_sets;
 pub mod plc;
+pub mod preferences;
 pub mod provision;
 pub mod proxy;
 pub mod rbac;
@@ -799,6 +800,14 @@ fn token_routes() -> Router<Arc<Host>> {
         .route(
             &x("com.atproto.server.getServiceAuth"),
             get(proxy::get_service_auth),
+        )
+        .route(
+            &x("app.bsky.actor.getPreferences"),
+            get(preferences::get_preferences),
+        )
+        .route(
+            &x("app.bsky.actor.putPreferences"),
+            post(preferences::put_preferences),
         )
         // Any other method, proxied where `atproto-proxy` says.
         .route("/xrpc/{nsid}", get(proxy::proxy).post(proxy::proxy))
