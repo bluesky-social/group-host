@@ -162,11 +162,16 @@ removes them from every space of the group.
 
 A sync service reads a space for an app. It registers to hear of
 changes by passing `notify` to `authorizeSpaceSync`, and a new endpoint
-must echo a challenge through `confirmRegistration` first. Each
-authorization renews the registration. Each change goes to every live
-registration as `notifySpaceUpdate`, once, best effort, and a syncer
-that misses one reads on with `listWriters`. A lapsed registration is
-told so at the next change, retried for three days.
+must echo a challenge through `confirmRegistration` first, as JSON. The
+host calls an endpoint at its origin, whatever path it names. A space
+takes 64 registrations that haven't lapsed, so no one can make the host
+call endpoints without end on each change. Each authorization renews
+the registration. Each change goes to every live registration as
+`notifySpaceUpdate`, once, best effort, with the space's revision
+before it, and a syncer that sees a gap reads on with `listWriters`. A
+lapsed registration is told so at the next change, retried for three
+days. A retry's wait is cut by up to half at random, so the notices a
+failure left don't all come due at once.
 
 The group is a writer too, in its own spaces and in others, such as
 an invite in the invitee's inbox space
@@ -222,7 +227,8 @@ and refuses a `did:web` with a path.
 writers, registrations, grants, credentials and the group's own repo
 there. It remembers only that the space was deleted, so
 `authorizeSpaceSync` answers `SpaceDeleted` until the address is made
-again. Every registration is told `spaceDeleted`, retried for three
-days. Members' repos in the space stay on their PDSes, since they're
+again, and deleting it again does nothing. Every registration is told
+`spaceDeleted`, retried for three days. Members' repos in the space
+stay on their PDSes, since they're
 theirs. Deleting a group tells each registration once, best effort,
 and a syncer that misses it learns at its next authorization.

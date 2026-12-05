@@ -275,6 +275,8 @@ pub struct Endpoint {
     pub status: Mutex<Option<u16>>,
     /// Whether it echoes a challenge other than the one it was asked.
     pub wrong: std::sync::atomic::AtomicBool,
+    /// Whether it answers a confirmation as `text/plain`, not JSON.
+    pub plain: std::sync::atomic::AtomicBool,
 }
 
 impl Endpoint {
@@ -323,13 +325,18 @@ impl Endpoint {
 async fn confirm_registration(
     State(e): State<Arc<Endpoint>>,
     axum::Json(body): axum::Json<Json>,
-) -> axum::Json<Json> {
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
     e.asked.lock().unwrap().push(body.clone());
     let challenge = match e.wrong.load(std::sync::atomic::Ordering::SeqCst) {
         true => json!("not the one asked"),
         false => body["challenge"].clone(),
     };
-    axum::Json(json!({ "challenge": challenge }))
+    let answer = json!({ "challenge": challenge });
+    match e.plain.load(std::sync::atomic::Ordering::SeqCst) {
+        true => answer.to_string().into_response(),
+        false => axum::Json(answer).into_response(),
+    }
 }
 
 async fn notify_space_update(

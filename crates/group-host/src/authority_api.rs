@@ -11,6 +11,7 @@ use crate::space_api::{credential, forbidden, now, refused, service_caller};
 use crate::space_policy::Rule;
 use crate::store::{Registration, Space};
 use crate::xrpc::internal;
+use atproto::lexicon::is_uri;
 use atproto::space::SpaceRef;
 use atproto::space_auth::{self, Kind, Make, space_host_aud};
 use atproto::{PublicKey, Value as Drisl, syntax, tid};
@@ -19,7 +20,6 @@ use atproto_server::Error;
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use reqwest::Url;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -49,19 +49,17 @@ fn text<'a>(body: &'a Value, name: &str) -> Result<&'a str, Error> {
         .ok_or_else(|| invalid(format!("{name} is required")))
 }
 
-/// The endpoint and token a body's `notify` registers, if it has one: an
-/// https URL (or http, while this host is on http itself, as a network of
-/// test servers is), and a token of at most 512 bytes.
-fn notify_of(host: &Host, body: &Value) -> Result<Option<Registration>, Error> {
+/// The endpoint and token a body's `notify` registers, if it has one: a
+/// URI, and a token of at most 512 bytes. Whether the endpoint is one the
+/// host asks is for confirming it to find out.
+fn notify_of(body: &Value) -> Result<Option<Registration>, Error> {
     let notify = &body["notify"];
     if notify.is_null() {
         return Ok(None);
     }
     let (endpoint, token) = (text(notify, "endpoint")?, text(notify, "token")?);
-    let http_here = host.config.public_url.starts_with("http://");
-    let url = Url::parse(endpoint).ok();
-    if !url.is_some_and(|u| u.scheme() == "https" || (http_here && u.scheme() == "http")) {
-        return Err(invalid("notify's endpoint is an https URL"));
+    if !is_uri(endpoint) {
+        return Err(invalid("notify's endpoint is a URI"));
     }
     if token.len() > TOKEN_AT_MOST {
         return Err(invalid("notify's token is at most 512 bytes"));
@@ -91,7 +89,7 @@ pub async fn authorize_space_sync(
     if !matches!(PublicKey::from_did_key(key), Ok(PublicKey::P256(_))) {
         return Err(invalid("credentialKey is a P-256 did:key"));
     }
-    let notify = notify_of(&host, &body)?;
+    let notify = notify_of(&body)?;
     let authority = host.store.account(&space.authority).map_err(internal)?;
     let authority = authority
         .filter(|a| a.did == space.authority)
@@ -160,12 +158,10 @@ pub async fn authorize_space_sync(
             ));
         }
     }
-    // An endpoint registered already, lapsed or not, confirmed it then.
+    // Unless it is active already: within the space's limit, and
+    // confirmed, now or when it first registered.
     if let Some(to) = &notify {
-        let registered = host.store.registration(uri, to);
-        if registered.map_err(internal)?.is_none() {
-            host.confirm_registration(uri, to).await?;
-        }
+        host.admit_registration(uri, to).await?;
     }
     let make = Make {
         iss: &authority.did,
@@ -269,8 +265,9 @@ async fn as_authority(host: &Host, headers: &HeaderMap, uri: &str) -> Result<Spa
 }
 
 /// The changes to a space's writer set, in its order: the last for each
-/// repo, a write or its removal. Who syncs it reads each repo written from
-/// its host.
+/// repo, a write or its removal, without the revision before it, which
+/// only a syncer told of each change needs. Who syncs it reads each repo
+/// written from its host.
 pub async fn list_writers(
     State(host): State<Arc<Host>>,
     Query(p): Query<Params>,
@@ -287,10 +284,10 @@ pub async fn list_writers(
     let repos: Vec<Value> = changes
         .iter()
         .map(|c| {
-            let (w, prev) = (&c.writer, c.prev_space_rev.as_deref());
+            let w = &c.writer;
             match c.removed {
-                true => repo_removed(&w.did, &w.space_rev, prev),
-                false => repo_write(&w.did, &w.repo_rev, &w.data, &w.space_rev, prev),
+                true => repo_removed(&w.did, &w.space_rev, None),
+                false => repo_write(&w.did, &w.repo_rev, &w.data, &w.space_rev, None),
             }
         })
         .collect();

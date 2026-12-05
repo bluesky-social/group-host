@@ -666,6 +666,9 @@ async fn an_admin_ends_a_space() {
     )
     .await;
     assert_eq!(said.error(), (403, "ScopeMissing"));
+    // A token for it kept from before, to delete it again after.
+    let keeper = App::new("console");
+    let kept = keeper.token_for(&h, &alice, &did, &rides).await;
     let said = method(&h, &alice, &did, &rides, "deleteSpace", gone.clone()).await;
     assert_eq!((said.status, said.body), (200, json!({})));
     assert_eq!(entry(&h, &did, &rides), None);
@@ -687,6 +690,19 @@ async fn an_admin_ends_a_space() {
     assert_eq!(h.host.store.registration(&rides, &to).unwrap(), None);
     let said = get_space(&h, &alice, &did, &rides).await;
     assert_eq!(said.error(), (400, "SpaceNotFound"));
+    // Deleting it again does nothing, and tells its syncers nothing more,
+    // for a scope that may delete it; for one that may not, it is no space.
+    let said = keeper
+        .call(&h, "com.atproto.space.deleteSpace", &kept, Some(&gone))
+        .await;
+    assert_eq!((said.status, said.body), (200, json!({})));
+    let meta = meta_space(&did);
+    let said = method(&h, &alice, &did, &meta, "deleteSpace", gone.clone()).await;
+    assert_eq!(said.error(), (400, "SpaceNotFound"));
+    let told = syncer.told_by_now().await;
+    let deleted = "com.atproto.space.notifySpaceUpdate#spaceDeleted";
+    let deletions = told.iter().filter(|t| t["update"]["$type"] == deleted);
+    assert_eq!(deletions.count(), 1, "{told:?}");
 
     // The meta and members spaces stay as long as the group.
     for space in [meta_space(&did), members_space(&did)] {
@@ -718,7 +734,7 @@ async fn an_admin_ends_a_space() {
     let said = app
         .call(&h, "com.atproto.space.deleteSpace", &token, Some(&body))
         .await;
-    assert_eq!(said.error(), (400, "SpaceNotFound"));
+    assert_eq!((said.status, said.body), (200, json!({})));
 }
 
 #[tokio::test]

@@ -564,6 +564,10 @@ pub async fn delete_space(
     Json(body): Json<Value>,
 ) -> Answer {
     let acting = host.acting(&headers, "POST", "/xrpc/com.atproto.space.deleteSpace")?;
+    // A space deleted already is so: nothing more to do or tell.
+    if host.deleted_already(&acting, &body)? {
+        return Ok(Json(json!({})));
+    }
     host.delete_space_as(&acting, &body).await?;
     Ok(Json(json!({})))
 }

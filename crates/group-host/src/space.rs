@@ -6,7 +6,7 @@
 //! issues; `space_api` checks those.
 
 use crate::Host;
-use crate::authority::{Access, DELIVER_FOR};
+use crate::authority::{Access, DELIVER_FOR, jitter, retry_delay};
 use crate::repo::{Asked, Checked, Write, invalid, resolve};
 use crate::store::{Change, Notice, SpaceHead};
 use crate::time::now_millis;
@@ -75,8 +75,11 @@ impl Host {
             data: commit.data.to_vec(),
             attempts: 0,
         };
+        // Kept first, so a crash loses none, and due as the first retry, so
+        // the round of delivery does not send it as well as this attempt.
         let now = now_millis() / 1000;
-        self.store.owe(&notice, now, now + DELIVER_FOR)?;
+        let first_retry = now + jitter(retry_delay(1));
+        self.store.owe(&notice, first_retry, now + DELIVER_FOR)?;
         self.try_notice(&notice).await?;
         Ok(())
     }

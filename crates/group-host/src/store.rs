@@ -688,10 +688,10 @@ const WRITING: &str =
     "SELECT 1 FROM space_writer WHERE space = ?1 AND did = ?2 AND removed_at IS NULL";
 const WRITER_REV: &str = "SELECT repo_rev FROM space_writer WHERE space = ?1 AND did = ?2";
 const LAST_SPACE_REV: &str = "SELECT MAX(space_rev) FROM space_writer WHERE space = ?1";
-const PUT_WRITER: &str = "INSERT INTO space_writer (space, did, repo_rev, data, space_rev, prev_space_rev, removed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL) ON CONFLICT (space, did) DO UPDATE SET repo_rev = ?3, data = ?4, space_rev = ?5, prev_space_rev = ?6, removed_at = NULL";
-const REMOVE_WRITER: &str = "UPDATE space_writer SET space_rev = ?3, prev_space_rev = ?4, removed_at = ?5 WHERE space = ?1 AND did = ?2 AND removed_at IS NULL";
+const PUT_WRITER: &str = "INSERT INTO space_writer (space, did, repo_rev, data, space_rev, removed_at) VALUES (?1, ?2, ?3, ?4, ?5, NULL) ON CONFLICT (space, did) DO UPDATE SET repo_rev = ?3, data = ?4, space_rev = ?5, removed_at = NULL";
+const REMOVE_WRITER: &str = "UPDATE space_writer SET space_rev = ?3, removed_at = ?4 WHERE space = ?1 AND did = ?2 AND removed_at IS NULL";
 const WRITERS: &str = "SELECT did, repo_rev, data, space_rev FROM space_writer WHERE space = ?1 AND removed_at IS NULL AND space_rev > ?2 ORDER BY space_rev LIMIT ?3";
-const WRITER_LOG: &str = "SELECT did, repo_rev, data, space_rev, prev_space_rev, removed_at IS NOT NULL FROM space_writer WHERE space = ?1 AND space_rev > ?2 ORDER BY space_rev LIMIT ?3";
+const WRITER_LOG: &str = "SELECT did, repo_rev, data, space_rev, removed_at IS NOT NULL FROM space_writer WHERE space = ?1 AND space_rev > ?2 ORDER BY space_rev LIMIT ?3";
 const PUT_REGISTRATION: &str = "INSERT INTO space_registration (space, endpoint, token, expires_at, expiry_told) VALUES (?1, ?2, ?3, ?4, 0) ON CONFLICT (space, endpoint, token) DO UPDATE SET expires_at = ?4, expiry_told = 0";
 const REGISTRATION: &str =
     "SELECT expires_at FROM space_registration WHERE space = ?1 AND endpoint = ?2 AND token = ?3";
@@ -959,12 +959,10 @@ pub struct Writer {
 }
 
 /// A change to a space's writer set, as its authority keeps it: the
-/// writer as last written, the space's revision before this one, and
-/// whether the change took it out of the set.
+/// writer as last written, and whether the change took it out of the set.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WriterChange {
     pub writer: Writer,
-    pub prev_space_rev: Option<String>,
     pub removed: bool,
 }
 
@@ -2183,7 +2181,7 @@ impl Store {
             return Ok(None);
         }
         let before = tx.query_row(LAST_SPACE_REV, [space], |r| r.get::<_, Option<String>>(0))?;
-        let row = params![space, did, repo_rev, data, space_rev, before];
+        let row = params![space, did, repo_rev, data, space_rev];
         let kept = tx.execute(PUT_WRITER, row);
         kept?;
         tx.commit()?;
@@ -2203,7 +2201,7 @@ impl Store {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         let before = tx.query_row(LAST_SPACE_REV, [space], |r| r.get::<_, Option<String>>(0))?;
-        let removed = tx.execute(REMOVE_WRITER, params![space, did, space_rev, before, now])?;
+        let removed = tx.execute(REMOVE_WRITER, params![space, did, space_rev, now])?;
         tx.commit()?;
         Ok((removed > 0).then_some(before))
     }
@@ -2233,8 +2231,7 @@ impl Store {
         let rows = q.query_map(params![space, cursor.unwrap_or(""), limit], |r| {
             Ok(WriterChange {
                 writer: writer(r)?,
-                prev_space_rev: r.get(4)?,
-                removed: r.get(5)?,
+                removed: r.get(4)?,
             })
         });
         let rows = rows?;
@@ -2401,16 +2398,16 @@ impl Store {
     }
 
     /// Owes `space`'s authority word that `repo` is at `rev`, with digest
-    /// `data`, from `now` until `deliver_by`: in place of any word of an
-    /// earlier revision.
-    pub fn owe(&self, notice: &Notice, now: i64, deliver_by: i64) -> Result<()> {
+    /// `data`, due at `next_at`, until `deliver_by`: in place of any word
+    /// of an earlier revision.
+    pub fn owe(&self, notice: &Notice, next_at: i64, deliver_by: i64) -> Result<()> {
         let conn = self.conn();
         let owed = params![
             notice.repo,
             notice.space,
             notice.rev,
             notice.data,
-            now,
+            next_at,
             deliver_by
         ];
         conn.execute(OWE, owed)?;

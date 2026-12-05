@@ -200,7 +200,7 @@ async fn tells_no_authority_whose_pds_is_not_at_a_public_address() {
         .await
         .unwrap();
     assert!(inward.told.writes.lock().unwrap().is_empty());
-    let later = now() as i64 + 20;
+    let later = now() as i64 + 60;
     assert_eq!(h.host.store.due(later, 10).unwrap().len(), 1);
 }
 

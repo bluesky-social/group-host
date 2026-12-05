@@ -10,10 +10,11 @@
 //! managing app, asked.
 //!
 //! A syncer registers an endpoint as it authorizes, for as long as the
-//! credential it gets lasts. Each change to the writer set is sent there
-//! once, best effort; word that its registration lapsed, or that the space
-//! was deleted, is kept and tried again after a minute, ten minutes, an
-//! hour, six hours, then every twelve, for three days.
+//! credential it gets lasts, at most 64 to a space at once. Each change to
+//! the writer set is sent there once, best effort; word that its
+//! registration lapsed, or that the space was deleted, is kept and tried
+//! again after a minute, ten minutes, an hour, six hours, then every
+//! twelve, for three days, each wait cut by up to half at random.
 //!
 //! As a repo host, it owes the authority of each space a group writes to
 //! word of the write: kept in an outbox and tried again until it lands,
@@ -22,6 +23,7 @@
 use crate::Host;
 use crate::api::ANSWER_AT_MOST;
 use crate::member_writes::held;
+use crate::oauth_resource::Acting;
 use crate::rbac::{Policy, PolicyGrant};
 use crate::repo::invalid;
 use crate::scopes::Permissions;
@@ -35,13 +37,14 @@ use anyhow::{Context, Result};
 use atproto::service_auth::{self, Claims, LIFETIME};
 use atproto::space::SpaceRef;
 use atproto::space_auth::{self, space_host_aud};
-use atproto::{Value, jose, syntax};
+use atproto::{Value, base32, syntax};
 use atproto_client::guard::Guarded;
 use atproto_client::identity;
-use atproto_client::xrpc::{Auth, Xrpc};
+use atproto_client::xrpc::{Auth, Reply, Xrpc};
 use atproto_server::Error;
 use axum::body::Bytes;
 use axum::http::StatusCode;
+use axum::http::header::CONTENT_TYPE;
 use futures::future::join_all;
 use futures::{StreamExt, stream};
 use serde::de::IgnoredAny;
@@ -63,7 +66,7 @@ pub const CONFIRM_REGISTRATION: &str = "com.atproto.space.confirmRegistration";
 /// How long a write's word is tried before it is given up, in seconds.
 pub const DELIVER_FOR: i64 = 24 * 60 * 60;
 /// The wait before the first retry, doubling each after, up to an hour.
-const FIRST_RETRY: i64 = 10;
+const FIRST_RETRY: i64 = 60;
 const LAST_RETRY: i64 = 60 * 60;
 /// How many notices one round of delivery tries.
 const ROUND: u32 = 50;
@@ -78,21 +81,63 @@ const SYNCER_RETRIES: [i64; 5] = [60, 10 * 60, 60 * 60, 6 * 60 * 60, 12 * 60 * 6
 const AT_ONCE: usize = 50;
 /// The most bytes a syncer's confirmation is read to.
 const CONFIRMATION_AT_MOST: usize = 4096;
+/// The most syncers registered for a space at once, lapsed ones not
+/// counted.
+pub const REGISTRATIONS_AT_MOST: usize = 64;
 
-/// The wait before retry number `attempts`, counted from 1, in seconds.
+/// The wait before retry number `attempts`, counted from 1, in seconds,
+/// before [`jitter`].
 pub fn retry_delay(attempts: i64) -> i64 {
     let doubled = FIRST_RETRY.saturating_mul(1 << (attempts - 1).clamp(0, 20));
     doubled.min(LAST_RETRY)
 }
 
 /// The wait before retry number `attempts` of word owed to a syncer,
-/// counted from 1, in seconds.
+/// counted from 1, in seconds, before [`jitter`].
 pub fn syncer_retry_delay(attempts: i64) -> i64 {
     SYNCER_RETRIES[(attempts.clamp(1, 5) - 1) as usize]
 }
 
+/// `delay` times a random factor from a half to one: so that what failed
+/// together, as when a host was down, is not all tried again together.
+pub fn jitter(delay: i64) -> i64 {
+    let drawn = i64::from(rand_core::RngCore::next_u32(&mut rand_core::OsRng));
+    delay - delay / 2 * drawn / i64::from(u32::MAX)
+}
+
 fn now() -> i64 {
     now_millis() / 1000
+}
+
+/// Where a syncer's `endpoint` is asked: its origin, its path, query and
+/// fragment unused. One that is not an http or https URL, or names a
+/// user, is asked as it is, which the guard refuses, as it refuses any
+/// host it will not ask.
+fn origin(endpoint: &str) -> String {
+    match reqwest::Url::parse(endpoint) {
+        Ok(url)
+            if matches!(url.scheme(), "http" | "https")
+                && url.username().is_empty()
+                && url.password().is_none() =>
+        {
+            url.origin().ascii_serialization()
+        }
+        _ => endpoint.to_string(),
+    }
+}
+
+/// Whether `reply`, a syncer's confirmation, echoes `challenge`: a 2xx
+/// of JSON, an object whose `challenge` it is, whatever else it holds.
+fn echoes(reply: &Reply, challenge: &str) -> bool {
+    let mime = reply
+        .headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok());
+    let mime = mime.and_then(|v| v.split(';').next()).unwrap_or_default();
+    let said: Json = serde_json::from_slice(&reply.body).unwrap_or_default();
+    (200..300).contains(&reply.status)
+        && mime.trim().eq_ignore_ascii_case("application/json")
+        && said["challenge"].as_str() == Some(challenge)
 }
 
 /// What delivering a notice came to.
@@ -181,10 +226,11 @@ struct Syncers {
 }
 
 impl Syncers {
-    /// Tells the syncer at `to` of `update` to `space`, once.
+    /// Tells the syncer at `to` of `update` to `space`, once, at its
+    /// endpoint's origin.
     async fn send(&self, space: &str, to: &Registration, update: &Json) -> Delivery {
         // The syncer chose the endpoint: it is asked as one not trusted.
-        let at = Xrpc::new(self.guarded.clone(), &to.endpoint).at_most(ANSWER_AT_MOST);
+        let at = Xrpc::new(self.guarded.clone(), &origin(&to.endpoint)).at_most(ANSWER_AT_MOST);
         let body = json!({"space": space, "token": to.token, "update": update});
         deliver_to(&at, NOTIFY_SPACE_UPDATE, &body, None).await
     }
@@ -244,7 +290,7 @@ impl Syncers {
                     to,
                     update: update.clone(),
                     attempts: 1,
-                    next_at: now + syncer_retry_delay(1),
+                    next_at: now + jitter(syncer_retry_delay(1)),
                     deliver_by: now + SYNCER_DELIVER_FOR,
                 })?,
             }
@@ -316,7 +362,7 @@ impl Syncers {
             self.store.syncer_told(notice)?;
             return self.give_up(&notice.space, &notice.to, &notice.update, now);
         }
-        let next = now + syncer_retry_delay(notice.attempts + 1);
+        let next = now + jitter(syncer_retry_delay(notice.attempts + 1));
         self.store.retry_syncer(notice, next)
     }
 }
@@ -583,21 +629,48 @@ impl Host {
         Ok(())
     }
 
-    /// Asks the syncer endpoint `to` names to confirm it asked to be told
-    /// of `space`: it echoes a challenge, within ten seconds, unredirected.
-    pub(crate) async fn confirm_registration(
+    /// Lets the syncer at `to` register for `space`, if it is not active
+    /// there already: refused while the space has
+    /// [`REGISTRATIONS_AT_MOST`] active, and asked to confirm unless it
+    /// registered before and lapsed, which it confirmed then.
+    pub(crate) async fn admit_registration(
         &self,
         space: &str,
         to: &Registration,
     ) -> Result<(), Error> {
-        let challenge = jose::random(16);
+        let now = now();
+        let until = self.store.registration(space, to).map_err(internal)?;
+        if until.is_some_and(|until| until > now) {
+            return Ok(());
+        }
+        let active = self.store.registrations(space, now).map_err(internal)?;
+        if active.len() >= REGISTRATIONS_AT_MOST {
+            return Err(Error::new(
+                StatusCode::BAD_REQUEST,
+                "TooManyRegistrations",
+                format!("the space has {REGISTRATIONS_AT_MOST} registrations"),
+            ));
+        }
+        if until.is_none() {
+            self.confirm_registration(space, to).await?;
+        }
+        Ok(())
+    }
+
+    /// Asks the syncer endpoint `to` names, at its origin, to confirm it
+    /// asked to be told of `space`: it echoes a challenge, 16 random bytes
+    /// in base32, as JSON, within ten seconds, unredirected.
+    async fn confirm_registration(&self, space: &str, to: &Registration) -> Result<(), Error> {
+        let mut drawn = [0; 16];
+        rand_core::RngCore::fill_bytes(&mut rand_core::OsRng, &mut drawn);
+        let challenge = base32::encode(base32::LOWER, &drawn);
         let body = json!({"space": space, "token": to.token, "challenge": challenge});
         // The syncer chose the endpoint: it is asked as one not trusted.
-        let at = Xrpc::new(self.guarded.clone(), &to.endpoint).at_most(CONFIRMATION_AT_MOST);
-        let said = at.procedure::<Json>(CONFIRM_REGISTRATION, Some(&body), None);
-        let said = said.await.unwrap_or_default();
-        let echoed = said["challenge"].as_str();
-        if echoed == Some(challenge.as_str()) {
+        let at = Xrpc::new(self.guarded.clone(), &origin(&to.endpoint));
+        let at = at.at_most(CONFIRMATION_AT_MOST);
+        let input = (Bytes::from(body.to_string()), "application/json");
+        let said = at.procedure_reply(CONFIRM_REGISTRATION, &[], Some(input), None);
+        if said.await.is_ok_and(|reply| echoes(&reply, &challenge)) {
             return Ok(());
         }
         tracing::warn!(space, endpoint = to.endpoint, "registration not confirmed");
@@ -752,6 +825,20 @@ impl Host {
         Ok(())
     }
 
+    /// Whether `body` names a space of `acting`'s group that was deleted,
+    /// and not made again, for a scope that may delete it: deleting it
+    /// again is done already, and tells no syncer anything.
+    pub fn deleted_already(&self, acting: &Acting, body: &Json) -> Result<bool, Error> {
+        let group = &acting.grant.group;
+        let uri = body["space"].as_str().unwrap_or_default();
+        let space = SpaceRef::parse(uri).ok().filter(|s| &s.authority == group);
+        if !space.is_some_and(|s| acting.permissions.manages(&s, "delete")) {
+            return Ok(false);
+        }
+        self.active(group)?;
+        self.store.space_deleted(uri).map_err(internal)
+    }
+
     /// Ends `authority`'s space at `space`: its state and the authority's
     /// own repo in it go, it is remembered as deleted, and every syncer
     /// registered for it, lapsed or not, is owed word of it.
@@ -819,7 +906,7 @@ impl Host {
         let delivery = self.deliver(notice).await;
         match delivery {
             Delivery::Retry => {
-                let next = now() + retry_delay(notice.attempts + 1);
+                let next = now() + jitter(retry_delay(notice.attempts + 1));
                 self.store.retry(notice, next)?;
             }
             Delivery::Delivered => self.store.delivered(notice)?,

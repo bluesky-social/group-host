@@ -12,7 +12,9 @@ use atproto::space_auth::{self, Kind, Make, sign_request};
 use atproto::{Curve, Keypair, Value};
 use common::spaces::*;
 use common::{Running, start};
-use group_host::authority::{Access, Delivery, retry_delay, syncer_retry_delay};
+use group_host::authority::{
+    Access, Delivery, REGISTRATIONS_AT_MOST, jitter, retry_delay, syncer_retry_delay,
+};
 use group_host::store::{Notice, Registration, SyncerNotice, SyncerUpdate};
 use serde_json::{Value as Json, json};
 use std::sync::atomic::Ordering;
@@ -299,13 +301,9 @@ async fn refuses_a_sync_it_should_not_authorize() {
             json!({"space": x.space, "credentialKey": Keypair::generate(Curve::K256).public().did_key()}),
             (400, "InvalidRequest"),
         ),
-        // An endpoint that is no http URL, or a token too long.
+        // An endpoint that is no URI, or a token too long.
         (
             notify(json!({"endpoint": "not a url", "token": "t"})),
-            (400, "InvalidRequest"),
-        ),
-        (
-            notify(json!({"endpoint": "ftp://syncer.test", "token": "t"})),
             (400, "InvalidRequest"),
         ),
         (
@@ -382,11 +380,18 @@ async fn refuses_a_sync_it_should_not_authorize() {
     assert_eq!(error(&said), (400, "RepoDeactivated"));
     host.activate_account(&x.group).unwrap();
 
-    // A host on https calls endpoints on https alone.
+    // A host on https asks endpoints on https alone: one on http never
+    // confirms, and is asked nothing.
     let h = start(&[], false).await;
-    let body = json!({"space": open, "credentialKey": kid, "notify": {"endpoint": "http://syncer.test", "token": "t"}});
+    let group = h.host.create_account(RIDERS).await.unwrap();
+    let opened = h
+        .host
+        .create_space(&group, KIND, "open", &common::spaces::open());
+    let (url, e) = endpoint().await;
+    let body = json!({"space": opened.unwrap(), "credentialKey": kid, "notify": {"endpoint": url, "token": "t"}});
     let said = authorize(&h, body).await;
-    assert_eq!(error(&said), (400, "InvalidRequest"));
+    assert_eq!(error(&said), (400, "RegistrationNotConfirmed"));
+    assert!(e.asked.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -420,7 +425,15 @@ async fn registers_a_syncer_once_its_endpoint_confirms() {
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0]["space"], x.space);
     assert_eq!(asked[0]["token"], "tok");
-    assert!(asked[0]["challenge"].as_str().unwrap().len() >= 16);
+    // 16 random bytes, in base32's lower case, unpadded.
+    let challenge = asked[0]["challenge"].as_str().unwrap();
+    assert_eq!(challenge.len(), 26, "{challenge}");
+    assert!(
+        challenge
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || (b'2'..=b'7').contains(&c)),
+        "{challenge}"
+    );
     // Registered for as long as the credential lasts.
     let (_, claims) =
         space_auth::parse(Kind::Credential, issued["credential"].as_str().unwrap()).unwrap();
@@ -453,12 +466,105 @@ async fn registers_a_syncer_once_its_endpoint_confirms() {
     let nowhere = "http://127.0.0.1:1";
     let said = authorize(&x.h, asking(&x, Some(&x.alice), Some((nowhere, "tok")))).await;
     assert_eq!(error(&said), (400, "RegistrationNotConfirmed"));
+    // Each challenge is new.
+    let asked = e.asked.lock().unwrap().clone();
+    assert_ne!(asked[1]["challenge"], asked[0]["challenge"]);
+    e.wrong.store(false, Ordering::SeqCst);
+
+    // An endpoint with a path and a query is asked at its origin.
+    let based = format!("{url}/base/path?x=");
+    let said = authorize(&x.h, asking(&x, Some(&x.alice), Some((&based, "based")))).await;
+    assert_eq!(said.0, 200, "{}", said.1);
+    assert_eq!(e.asked.lock().unwrap().len(), 3);
+    assert!(
+        host.store
+            .registration(&x.space, &at(&based, "based"))
+            .unwrap()
+            .is_some()
+    );
+
+    // A confirmation not answered as JSON is none.
+    e.plain.store(true, Ordering::SeqCst);
+    let said = authorize(&x.h, asking(&x, Some(&x.alice), Some((&url, "plain")))).await;
+    assert_eq!(error(&said), (400, "RegistrationNotConfirmed"));
+    assert_eq!(e.asked.lock().unwrap().len(), 4);
+    e.plain.store(false, Ordering::SeqCst);
+
+    // An endpoint the host does not ask, a URI all the same, is not
+    // confirmed, and is asked nothing: another scheme, a DID, one naming
+    // a user.
+    let named = url.replace("http://", "http://u:p@");
+    for endpoint in [
+        "ftp://127.0.0.1/",
+        "did:plc:aaaaaaaaaaaaaaaaaaaaaaaa",
+        &named,
+    ] {
+        let said = authorize(&x.h, asking(&x, Some(&x.alice), Some((endpoint, "no")))).await;
+        assert_eq!(
+            error(&said),
+            (400, "RegistrationNotConfirmed"),
+            "{endpoint}"
+        );
+    }
+    assert_eq!(e.asked.lock().unwrap().len(), 4);
+    // One that is no URI at all, or a token too long, is malformed.
+    let long = "x".repeat(513);
+    for (endpoint, token) in [("not a uri", "tok"), (url.as_str(), long.as_str())] {
+        let said = authorize(&x.h, asking(&x, Some(&x.alice), Some((endpoint, token)))).await;
+        assert_eq!(error(&said), (400, "InvalidRequest"), "{endpoint}");
+    }
 
     // One the space lets read no more is refused, and its registration
     // withdrawn.
     let said = authorize(&x.h, asking(&x, Some(&x.bob), Some((&url, "tok")))).await;
     assert_eq!(error(&said), (400, "SpaceNotFound"));
     assert_eq!(host.store.registration(&x.space, &to).unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_space_takes_so_many_syncers_at_once() {
+    let x = here().await;
+    let host = &x.h.host;
+    host.grant(&x.space, &x.alice.did, true, false).unwrap();
+    let (url, e) = endpoint().await;
+    let register = |token: &str| authorize(&x.h, asking(&x, Some(&x.alice), Some((&url, token))));
+    let until = now() as i64 + 600;
+    for i in 0..REGISTRATIONS_AT_MOST - 1 {
+        let to = at(&url, &format!("t{i}"));
+        host.store.register(&x.space, &to, until).unwrap();
+    }
+    // A lapsed one counts for nothing.
+    let lapsed = at(&url, "lapsed");
+    host.store
+        .register(&x.space, &lapsed, now() as i64 - 1)
+        .unwrap();
+    let said = register("last").await;
+    assert_eq!(said.0, 200, "{}", said.1);
+    assert_eq!(e.asked.lock().unwrap().len(), 1);
+
+    // Then one more is refused, asked nothing, and so is the lapsed one.
+    for token in ["more", "lapsed"] {
+        let said = register(token).await;
+        assert_eq!(error(&said), (400, "TooManyRegistrations"), "{token}");
+    }
+    assert_eq!(e.asked.lock().unwrap().len(), 1);
+    let more = at(&url, "more");
+    assert_eq!(host.store.registration(&x.space, &more).unwrap(), None);
+    assert!(host.store.registration(&x.space, &lapsed).unwrap().unwrap() < now() as i64);
+    // One active is renewed all the same.
+    let said = register("t0").await;
+    assert_eq!(said.0, 200, "{}", said.1);
+
+    // Once one goes, the lapsed one is renewed, unasked; once another
+    // goes, a new one is taken, asked.
+    host.store.unregister(&x.space, &at(&url, "t1")).unwrap();
+    let said = register("lapsed").await;
+    assert_eq!(said.0, 200, "{}", said.1);
+    assert_eq!(e.asked.lock().unwrap().len(), 1);
+    host.store.unregister(&x.space, &at(&url, "t2")).unwrap();
+    let said = register("more").await;
+    assert_eq!(said.0, 200, "{}", said.1);
+    assert_eq!(e.asked.lock().unwrap().len(), 2);
 }
 
 /// `notifyRepoUpdate` for `repo` at `rev`, with `data`, signed by `who`'s
@@ -549,7 +655,8 @@ async fn keeps_the_writers_repo_hosts_tell_it_of() {
     assert_eq!(repos[0].get("prevSpaceRev"), None);
     assert_eq!(repos[1]["repo"], x.group);
     assert_eq!(repos[1]["repoRev"], commit.rev);
-    assert_eq!(repos[1]["prevSpaceRev"], repos[0]["spaceRev"]);
+    // Neither says the revision before it: only an update sent does.
+    assert_eq!(repos[1].get("prevSpaceRev"), None);
     assert!(repos[0]["spaceRev"].as_str() < repos[1]["spaceRev"].as_str());
     // A cursor after any page with something in it: the last one's.
     assert_eq!(all["cursor"], repos[1]["spaceRev"]);
@@ -577,7 +684,7 @@ async fn keeps_the_writers_repo_hosts_tell_it_of() {
     assert_eq!(repos[0]["repo"], x.group);
     assert_eq!(
         repos[1],
-        json!({"$type": REPO_REMOVED, "repo": x.alice.did, "spaceRev": repos[1]["spaceRev"], "prevSpaceRev": repos[0]["spaceRev"]})
+        json!({"$type": REPO_REMOVED, "repo": x.alice.did, "spaceRev": repos[1]["spaceRev"]})
     );
     assert_eq!(
         host.store.space_rev(&x.space).unwrap().as_deref(),
@@ -779,6 +886,19 @@ async fn tells_a_syncer_once_its_registration_lapsed() {
     assert!(host.store.registration(&x.space, &to).unwrap().is_some());
 }
 
+#[tokio::test]
+async fn tells_a_syncer_at_its_endpoints_origin() {
+    let x = here().await;
+    let (url, e) = endpoint().await;
+    let based = at(&format!("{url}/base/path?x="), "tok");
+    let until = now() as i64 + 60;
+    x.h.host.store.register(&x.space, &based, until).unwrap();
+    write(&x, "a").await;
+    let told = e.told(1).await;
+    assert_eq!(told[0]["token"], "tok");
+    assert_eq!(told[0]["update"]["$type"], REPO_WRITE);
+}
+
 #[test]
 fn waits_longer_between_tries_of_a_syncer() {
     assert_eq!(syncer_retry_delay(0), 60);
@@ -815,7 +935,7 @@ async fn owes_a_syncer_word_of_its_lapse_until_it_lands() {
         }
     );
     assert_eq!(owed[0].attempts, 1);
-    assert!((at_now + 58..=at_now + 60).contains(&owed[0].next_at));
+    assert!((at_now + 29..=at_now + 60).contains(&owed[0].next_at));
     let three_days = 72 * 60 * 60;
     assert!((at_now + three_days - 2..=at_now + three_days).contains(&owed[0].deliver_by));
     // Not due yet.
@@ -826,7 +946,7 @@ async fn owes_a_syncer_word_of_its_lapse_until_it_lands() {
     assert_eq!(host.retry_syncers_due().await.unwrap(), 1);
     let again = owed_now(&x.h);
     assert_eq!(again[0].attempts, 3);
-    assert!(again[0].next_at >= now() as i64 + 3600 - 2);
+    assert!(again[0].next_at >= now() as i64 + 1800 - 2);
     assert_eq!(e.told.lock().unwrap().len(), 2);
 
     // Its authority switched off: kept, and not tried.
@@ -1025,11 +1145,19 @@ async fn a_group_writing_where_it_may_not_is_left_out() {
 
 #[test]
 fn waits_longer_between_tries_up_to_an_hour() {
-    assert_eq!(retry_delay(1), 10);
-    assert_eq!(retry_delay(2), 20);
-    assert_eq!(retry_delay(4), 80);
+    assert_eq!(retry_delay(1), 60);
+    assert_eq!(retry_delay(2), 120);
+    assert_eq!(retry_delay(4), 480);
     assert_eq!(retry_delay(30), 3600);
-    assert_eq!(retry_delay(0), 10);
+    assert_eq!(retry_delay(0), 60);
+}
+
+#[test]
+fn waits_a_half_to_the_whole_of_each_wait() {
+    let drawn: Vec<i64> = (0..1000).map(|_| jitter(60)).collect();
+    assert!(drawn.iter().all(|d| (30..=60).contains(d)), "{drawn:?}");
+    assert!(drawn.iter().any(|d| *d < 40) && drawn.iter().any(|d| *d > 50));
+    assert_eq!(jitter(0), 0);
 }
 
 #[tokio::test]
@@ -1045,7 +1173,7 @@ async fn owes_an_authority_word_of_a_write_until_it_lands() {
         .await
         .unwrap();
     // Refused for now: owed, and tried again later, not yet.
-    let later = now() as i64 + 20;
+    let later = now() as i64 + 60;
     let owed = h.host.store.due(later, 10).unwrap();
     assert_eq!(owed.len(), 1);
     assert_eq!(
