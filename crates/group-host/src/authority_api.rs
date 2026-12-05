@@ -13,7 +13,7 @@ use crate::store::{Registration, Space};
 use crate::xrpc::internal;
 use atproto::lexicon::is_uri;
 use atproto::space::SpaceRef;
-use atproto::space_auth::{self, Kind, Make, space_host_aud};
+use atproto::space_auth::{self, CLOCK_SKEW, Kind, Make, space_host_aud};
 use atproto::{PublicKey, Value as Drisl, syntax, tid};
 use atproto_client::service_auth;
 use atproto_server::Error;
@@ -47,6 +47,16 @@ fn text<'a>(body: &'a Value, name: &str) -> Result<&'a str, Error> {
     body[name]
         .as_str()
         .ok_or_else(|| invalid(format!("{name} is required")))
+}
+
+/// The body's `name`, a string if it is given at all; the empty string is
+/// as none.
+fn optional<'a>(body: &'a Value, name: &str) -> Result<Option<&'a str>, Error> {
+    match body.get(name) {
+        None => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.as_str()).filter(|s| !s.is_empty())),
+        Some(_) => Err(invalid(format!("{name} is a string"))),
+    }
 }
 
 /// The endpoint and token a body's `notify` registers, if it has one: a
@@ -86,7 +96,11 @@ pub async fn authorize_space_sync(
     let uri = text(&body, "space")?;
     let space = space_ref(uri)?;
     let key = text(&body, "credentialKey")?;
-    if !matches!(PublicKey::from_did_key(key), Ok(PublicKey::P256(_))) {
+    let token = optional(&body, "delegationToken")?;
+    let attestation = optional(&body, "clientAttestation")?;
+    // A P-256 did:key, its point compressed, as `from_did_key` reads one.
+    let p256 = PublicKey::from_did_key(key).ok();
+    if !p256.is_some_and(|k| matches!(k, PublicKey::P256(_))) {
         return Err(invalid("credentialKey is a P-256 did:key"));
     }
     let notify = notify_of(&body)?;
@@ -106,11 +120,11 @@ pub async fn authorize_space_sync(
     if deleted {
         return Err(bad("SpaceDeleted", "the space was deleted"));
     }
-    let delegation = match body["delegationToken"].as_str() {
+    let delegation = match token {
         Some(token) => Some(delegated(&host, token, &space).await?),
         None => None,
     };
-    let client = match body["clientAttestation"].as_str().filter(|a| !a.is_empty()) {
+    let client = match attestation {
         Some(attestation) => Some(host.attested(attestation, &space.authority).await?),
         None => None,
     };
@@ -147,16 +161,6 @@ pub async fn authorize_space_sync(
             gone.map_err(internal)?;
         }
         return Err(refused);
-    }
-    // Spent once it buys a credential: one token, one credential.
-    if let Some(d) = &delegation {
-        let spent = host.store.spend(&d.iss, &d.jti, d.exp as i64, now() as i64);
-        if !spent.map_err(internal)? {
-            return Err(bad(
-                "InvalidDelegationToken",
-                "the delegation token was used already",
-            ));
-        }
     }
     // Unless it is active already: within the space's limit, and
     // confirmed, now or when it first registered.
@@ -200,11 +204,20 @@ pub async fn authorize_space_sync(
 }
 
 /// What a delegation token says, once it is signed by the user it names,
-/// for this space's authority and this space.
+/// for this space's authority, and spent: then for this space, else
+/// refused, spent all the same, as is one whose request is refused after.
 async fn delegated(host: &Host, token: &str, space: &SpaceRef) -> Result<space_auth::Token, Error> {
     let refused = |m: String| bad("InvalidDelegationToken", m);
     let checked = service_auth::verify_delegation(&host.identity, token, now()).await;
     let checked = checked.map_err(|e| refused(e.to_string()))?;
+    // Kept while it could be taken: its `exp`, and the skew past it.
+    let until = (checked.exp + CLOCK_SKEW) as i64;
+    let spent = host
+        .store
+        .spend(&checked.iss, &checked.jti, until, now() as i64);
+    if !spent.map_err(internal)? {
+        return Err(refused("the delegation token was used already".into()));
+    }
     if checked.sub != space.to_string() {
         return Err(refused(format!("a token for {}, not {space}", checked.sub)));
     }
@@ -213,23 +226,21 @@ async fn delegated(host: &Host, token: &str, space: &SpaceRef) -> Result<space_a
 
 /// A repo host says a repo of one of its accounts was written in a space
 /// of a group here: kept in the space's writer set if the space lets the
-/// account write, and told to the space's syncers.
+/// account write, and told to the space's syncers. The token is checked
+/// first, then the input, then that its issuer, as written, is the repo
+/// and its audience the space's authority.
 pub async fn notify_repo_update(
     State(host): State<Arc<Host>>,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Answer {
+    let called = service_caller(&host, &headers, NOTIFY_REPO_UPDATE, |_| Ok(())).await?;
     let uri = text(&body, "space")?;
     let space = space_ref(uri)?;
-    let for_authority =
-        |aud: &str| match aud == space.authority || aud == space_host_aud(&space.authority) {
-            true => Ok(()),
-            false => Err(forbidden(
-                "notifyRepoUpdate is not for this space's authority",
-            )),
-        };
-    let caller = service_caller(&host, &headers, NOTIFY_REPO_UPDATE, for_authority).await?;
     let (repo, rev) = (text(&body, "repo")?, text(&body, "repoRev")?);
+    if !syntax::is_did(repo) {
+        return Err(invalid("repo is a DID"));
+    }
     if !syntax::is_tid(rev) {
         return Err(invalid("repoRev is a TID"));
     }
@@ -237,16 +248,27 @@ pub async fn notify_repo_update(
     let Ok(Drisl::Bytes(data)) = data else {
         return Err(invalid("data is bytes"));
     };
-    // A repo host speaks for its own accounts alone.
-    if caller.account() != repo {
+    // A repo host speaks for its own accounts alone, as `iss` names one: a
+    // service of the account's (`did#fragment`) is not the account.
+    if called.iss != repo {
         return Err(forbidden("notifyRepoUpdate's issuer is not the repo"));
     }
-    let hosted = host.store.space(uri).map_err(internal)?;
-    let hosted = hosted.ok_or_else(not_found)?;
+    let aud = called.aud.as_deref();
+    if !aud.is_some_and(|a| a == space.authority || a == space_host_aud(&space.authority)) {
+        return Err(forbidden(
+            "notifyRepoUpdate is not for this space's authority",
+        ));
+    }
+    let authority = host.store.account(&space.authority).map_err(internal)?;
+    if !authority.is_some_and(|a| a.did == space.authority) {
+        return Err(not_found());
+    }
     let ahead = tid::micros(rev).unwrap_or_default() / 1_000_000;
     if ahead > now() + FUTURE_REV {
         return Err(bad("FutureRev", "repoRev is in the future"));
     }
+    let hosted = host.store.space(uri).map_err(internal)?;
+    let hosted = hosted.ok_or_else(not_found)?;
     let may = host.decide(uri, &hosted, Some(repo), Access::Write, None);
     if !may.await? {
         return Err(forbidden("the repo may not write in this space"));

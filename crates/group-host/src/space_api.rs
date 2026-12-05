@@ -11,14 +11,13 @@ use crate::store::{Account, Record, SpaceHead};
 use crate::time::now_millis;
 use crate::token_writes::missing;
 use crate::xrpc::internal;
-use atproto::service_auth::{self, Claims};
+use atproto::jose;
 use atproto::space::{
     COMMIT_MAC, Commit, LtHash, MacRequest, RECORD_MAC, SpaceRecordUri, SpaceRef, decapsulate,
     mac_headers, read_accept_signature, record_header, star,
 };
 use atproto::space_auth::{self, CLOCK_SKEW, CREDENTIAL_MAX_AGE, Expect, Kind, TokenError};
 use atproto::{Cid, drisl, syntax};
-use atproto_client::service_auth::{Error as Unverified, verify_with};
 use atproto_server::Error;
 use axum::Json;
 use axum::extract::{Query, State};
@@ -52,10 +51,41 @@ struct Asked {
     session: bool,
 }
 
+/// The token of `headers`' `Authorization` under `scheme` (upper case),
+/// read as the reference reads the header: none without one, with an
+/// empty one, or with one of another scheme it knows (`Bearer`, `DPoP`,
+/// `Basic`, `Atproto-Space-Credential`), matched whatever its case; one
+/// not two words, or of a scheme it does not know, refused (400
+/// `InvalidToken`).
+fn authorization<'a>(headers: &'a HeaderMap, scheme: &str) -> Result<Option<&'a str>, Error> {
+    // A value not ASCII is no two words.
+    let value = headers
+        .get(header::AUTHORIZATION)
+        .map(|v| v.to_str().unwrap_or("-"));
+    let Some(value) = value.filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    let words: Vec<&str> = value.split(' ').collect();
+    let [named, token] = words[..] else {
+        let said = "Malformed authorization header";
+        return Err(Error::invalid_request(said).named("InvalidToken"));
+    };
+    match named.to_ascii_uppercase().as_str() {
+        s if s == scheme => Ok(Some(token)),
+        "BEARER" | "DPOP" | "BASIC" | "ATPROTO-SPACE-CREDENTIAL" => Ok(None),
+        _ => {
+            let said = format!("Unsupported authorization type: {named}");
+            Err(Error::invalid_request(said).named("InvalidToken"))
+        }
+    }
+}
+
 /// Checks the request's space credential (`Authorization:
 /// Atproto-Space-Credential <jwt>`): issued by the space's authority, for
 /// this space and this repo, unrevoked, and the request signed with the key
-/// it is bound to.
+/// it is bound to. A header not two words, or of a scheme the reference
+/// does not know, is a bad request (`InvalidToken`); none, or one of
+/// another scheme it knows, `MissingJwt`.
 pub(crate) async fn credential(
     host: &Host,
     headers: &HeaderMap,
@@ -63,12 +93,15 @@ pub(crate) async fn credential(
     repo: &str,
 ) -> Result<(), Error> {
     let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
-    let jwt = text("authorization")
-        .and_then(|a| a.split_once(' '))
-        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("Atproto-Space-Credential"))
-        .map(|(_, jwt)| jwt.trim());
+    let jwt = authorization(headers, "ATPROTO-SPACE-CREDENTIAL")?;
     let jwt = jwt.ok_or_else(|| unauthorized("MissingJwt", "missing space credential"))?;
     let (_, token) = space_auth::parse(Kind::Credential, jwt).map_err(refused)?;
+    if !syntax::is_did(&token.iss) {
+        return Err(unauthorized(
+            "BadJwt",
+            "space credential issuer is not a DID",
+        ));
+    }
     let issued_for = SpaceRef::parse(&token.sub)
         .map_err(|_| unauthorized("BadJwtSub", "space credential subject is not a space"))?;
     if token.iss != issued_for.authority {
@@ -579,43 +612,89 @@ pub async fn list_blobs(
     ))
 }
 
-/// The claims of the request's service auth (`Authorization: Bearer`),
-/// for `lxm`, for an audience `ours` takes (else its refusal), and signed
-/// by its issuer's key: the audience is judged before any key is read.
+/// Who a service-auth token says calls: its `iss` as written, a service's
+/// `#fragment` and all, and its `aud`, if it names one.
+pub(crate) struct Called {
+    pub iss: String,
+    pub aud: Option<String>,
+}
+
+impl Called {
+    /// The account calling: `iss` without a service's `#fragment`.
+    pub fn account(&self) -> &str {
+        self.iss.split('#').next().unwrap_or_default()
+    }
+}
+
+/// The request's service auth (`Authorization: Bearer`) for `lxm`,
+/// checked as the reference's XRPC server checks one, in its order and
+/// by its names: none, or a scheme it takes for something else (`Basic`,
+/// `DPoP`, a space credential), `MissingJwt`; a scheme it does not know,
+/// or a header not two words, 400 `InvalidToken`; then a token not three
+/// parts of JSON with an `alg` and a numeric `exp`, `BadJwt`; of an OAuth
+/// or DPoP `typ`, `BadJwtType`; lapsed, `JwtExpired`; an audience `ours`
+/// refuses, its refusal, before any key is read; for another method,
+/// `BadJwtLexiconMethod`; from no DID (or a DID and a service's
+/// fragment), `BadJwtIss`; from one whose key cannot be read,
+/// `AuthenticationRequired`; and not signed with that key, low-S or not,
+/// `BadJwtSignature`.
 pub(crate) async fn service_caller(
     host: &Host,
     headers: &HeaderMap,
     lxm: &str,
-    ours: impl Fn(&str) -> Result<(), Error>,
-) -> Result<Claims, Error> {
-    let bearer = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|a| a.strip_prefix("Bearer "));
-    let token = bearer.ok_or_else(|| unauthorized("AuthMissing", "service auth is required"))?;
-    let (_, claims) =
-        service_auth::parts(token).map_err(|e| unauthorized("BadJwt", e.message()))?;
-    if claims.lxm.as_deref() != Some(lxm) {
-        return Err(unauthorized(
-            "BadJwtLexiconMethod",
-            format!("a token not for {lxm}"),
-        ));
+    ours: impl Fn(Option<&str>) -> Result<(), Error>,
+) -> Result<Called, Error> {
+    let token = authorization(headers, "BEARER")?;
+    let token = token.ok_or_else(|| unauthorized("MissingJwt", "missing jwt"))?;
+    let bad = || unauthorized("BadJwt", "poorly formatted jwt");
+    let parts: Vec<&str> = token.split('.').collect();
+    let [header, claims, signature] = parts[..] else {
+        return Err(bad());
+    };
+    let header = jose::json_of(header).filter(|h| h["alg"].is_string());
+    let header = header.ok_or_else(bad)?;
+    if let Some(typ @ ("at+jwt" | "refresh+jwt" | "dpop+jwt")) = header["typ"].as_str() {
+        let said = format!("Invalid jwt type \"{typ}\"");
+        return Err(unauthorized("BadJwtType", said));
     }
-    // The audience's refusal, kept for the answer in place of the crate's.
-    let refusal = std::sync::Mutex::new(None);
-    let keep = |e| *refusal.lock().expect("a refusal kept") = Some(e);
-    let takes = |aud: &str| ours(aud).map_err(keep).is_ok();
-    let checked = verify_with(&host.identity, token, takes, lxm, now()).await;
-    checked.map_err(
-        |e| match (refusal.lock().expect("a refusal kept").take(), e) {
-            (Some(refused), _) => refused,
-            (None, e @ (Unverified::Unresolved { .. } | Unverified::NoKey(_))) => {
-                unauthorized("BadJwtIss", e.to_string())
-            }
-            (None, e) => unauthorized("BadJwt", e.to_string()),
-        },
-    )?;
-    Ok(claims)
+    let claims = jose::json_of(claims).filter(|c| c["exp"].is_number());
+    let claims = claims.ok_or_else(bad)?;
+    // The reference's clock reads milliseconds: it is past at `exp` itself.
+    if claims["exp"].as_f64().unwrap_or_default() <= now() as f64 {
+        return Err(unauthorized("JwtExpired", "jwt expired"));
+    }
+    let aud = claims["aud"].as_str();
+    ours(aud)?;
+    if claims["lxm"].as_str() != Some(lxm) {
+        let said = format!("a token not for {lxm}");
+        return Err(unauthorized("BadJwtLexiconMethod", said));
+    }
+    let iss = claims["iss"].as_str().unwrap_or_default();
+    let did = match iss.split_once('#') {
+        Some((did, service)) if !service.is_empty() && !service.contains('#') => did,
+        Some(_) => "",
+        None => iss,
+    };
+    if !syntax::is_did(did) {
+        return Err(unauthorized("BadJwtIss", "jwt iss is not a valid did"));
+    }
+    let signed = &token[..token.len() - signature.len() - 1];
+    let signature = jose::unb64(signature).unwrap_or_default();
+    let alg = header["alg"].as_str();
+    let check = |key: &atproto::PublicKey| {
+        let ok =
+            alg == Some(key.curve().alg()) && key.verify_either_s(signed.as_bytes(), &signature);
+        ok.then_some(()).ok_or(())
+    };
+    let checked = host.identity.with_key(did, check).await;
+    let no_key = |e| unauthorized("AuthenticationRequired", format!("no key for {did}: {e}"));
+    let checked = checked.map_err(no_key)?;
+    let forged = |()| unauthorized("BadJwtSignature", "jwt signature does not match jwt issuer");
+    checked.map_err(forged)?;
+    Ok(Called {
+        iss: iss.into(),
+        aud: aud.map(String::from),
+    })
 }
 
 pub(crate) fn forbidden(message: &str) -> Error {
@@ -623,21 +702,15 @@ pub(crate) fn forbidden(message: &str) -> Error {
 }
 
 /// A space's authority says credentials it issued are revoked: they read
-/// no repo here until they would have lapsed anyway.
+/// no repo here until they would have lapsed anyway. The token is checked
+/// first, then the input, then that its issuer, as written, is the
+/// space's authority, and its audience an account here.
 pub async fn notify_credentials_revoked(
     State(host): State<Arc<Host>>,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Result<Json<Value>, Error> {
-    let hosted_here = |aud: &str| {
-        let hosted = host.store.account(aud);
-        let hosted = hosted.map_err(internal)?;
-        match hosted.is_some_and(|a| a.did == aud) {
-            true => Ok(()),
-            false => Err(forbidden("revocation audience is not a repo hosted here")),
-        }
-    };
-    let claims = service_caller(&host, &headers, NOTIFY_REVOKED, hosted_here).await?;
+    let called = service_caller(&host, &headers, NOTIFY_REVOKED, |_| Ok(())).await?;
     let space = body["space"].as_str().unwrap_or_default();
     let space = SpaceRef::parse(space).map_err(|e| invalid(e.to_string()))?;
     let jtis: Option<Vec<String>> = body["credentials"].as_array().and_then(|c| {
@@ -648,8 +721,14 @@ pub async fn notify_credentials_revoked(
     let jtis = jtis
         .filter(|j| (1..=100).contains(&j.len()))
         .ok_or_else(|| invalid("credentials are 1 to 100 credentials' jti"))?;
-    if claims.account() != space.authority {
+    // A service of the authority's (`did#fragment`) is not the authority.
+    if called.iss != space.authority {
         return Err(forbidden("revocation issuer is not the space authority"));
+    }
+    let aud = called.aud.as_deref().unwrap_or_default();
+    let hosted = host.store.account(aud).map_err(internal)?;
+    if !hosted.is_some_and(|a| a.did == aud) {
+        return Err(forbidden("revocation audience is not a repo hosted here"));
     }
     let until = now() + CREDENTIAL_MAX_AGE + 2 * CLOCK_SKEW;
     host.store

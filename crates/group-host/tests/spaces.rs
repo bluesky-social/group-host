@@ -817,6 +817,11 @@ async fn reads_only_with_a_credential_the_authority_issued() {
         now() - 7200,
     )
     .unwrap();
+    let no_sub = atproto::jose::sign(
+        &f.authority.key,
+        &json!({"typ": "atproto-space-credential+jwt", "kid": "#atproto"}),
+        &json!({"iss": f.authority.did, "cnf": {"kid": f.syncer.key.public().did_key()}, "iat": now(), "exp": now() + 600, "jti": "j"}),
+    );
     for (headers, refused) in [
         (without("authorization"), (401, "MissingJwt")),
         // A credential sent as a session's token is no session.
@@ -828,6 +833,37 @@ async fn reads_only_with_a_credential_the_authority_issued() {
             with("authorization", "Atproto-Space-Credential x.y".into()),
             (401, "BadJwt"),
         ),
+        // A header not two words, or of a scheme no one knows, is a bad
+        // request; one of another scheme is no credential.
+        (
+            with(
+                "authorization",
+                format!("Atproto-Space-Credential {} x", f.syncer.credential),
+            ),
+            (400, "InvalidToken"),
+        ),
+        (with("authorization", "Foo x".into()), (400, "InvalidToken")),
+        (with("authorization", "Basic x".into()), (401, "MissingJwt")),
+        // A signature that is no base64url.
+        (
+            bearing(
+                &format!(
+                    "{}!!!",
+                    &f.syncer.credential[..f.syncer.credential.len() - 3]
+                ),
+                &f.syncer.key,
+            ),
+            (401, "BadJwt"),
+        ),
+        // Issued by no DID, or for no space at all.
+        (
+            bearing(
+                &credential(&f.authority, &f.space, &f.syncer.key, "authority"),
+                &f.syncer.key,
+            ),
+            (401, "BadJwt"),
+        ),
+        (bearing(&no_sub, &f.syncer.key), (401, "BadJwtSub")),
         // Issued for a space that is not the authority's.
         (
             bearing(
@@ -1036,11 +1072,37 @@ async fn reads_no_more_with_a_credential_its_authority_revoked() {
         ),
         (
             revoke(&f, &body, &a.did, &f.group, &other, lxm).await,
-            (401, "BadJwt"),
+            (401, "BadJwtSignature"),
         ),
         (
             revoke(&f, &body, "did:plc:unknown", &f.group, &a.key, lxm).await,
-            (401, "BadJwtIss"),
+            (401, "AuthenticationRequired"),
+        ),
+        // The authority's service is not the authority, and a repo's is not
+        // the repo.
+        (
+            revoke(
+                &f,
+                &body,
+                &format!("{}#atproto_pds", a.did),
+                &f.group,
+                &a.key,
+                lxm,
+            )
+            .await,
+            (403, "Forbidden"),
+        ),
+        (
+            revoke(
+                &f,
+                &body,
+                &a.did,
+                &format!("{}#atproto_pds", f.group),
+                &a.key,
+                lxm,
+            )
+            .await,
+            (403, "Forbidden"),
         ),
         (
             revoke(

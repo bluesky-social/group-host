@@ -577,12 +577,12 @@ async fn refuses_a_group_it_should_not_start() {
         (
             body(json!({})),
             vec![auth(&h, &unresolved, &lxm)],
-            (401, "BadJwtIss"),
+            (401, "AuthenticationRequired"),
         ),
         (
             body(json!({})),
             vec![auth(&h, &keyless, &lxm)],
-            (401, "BadJwtIss"),
+            (401, "AuthenticationRequired"),
         ),
         (
             json!({"displayName": "Riders"}),

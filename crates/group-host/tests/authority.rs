@@ -242,6 +242,10 @@ async fn authorizes_a_user_the_space_lets_read() {
     assert_eq!(claims.iss, x.group);
     assert_eq!(claims.sub, x.space);
     assert_eq!(claims.cnf.as_deref(), Some(key.public().did_key().as_str()));
+    // Its `jti` 16 random bytes, as 32 lower-case hex digits.
+    assert_eq!(claims.jti.len(), 32);
+    assert!(claims.jti.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_eq!(claims.jti, claims.jti.to_lowercase());
     // With the space's revision now.
     let space_rev = x.h.host.store.space_rev(&x.space).unwrap().unwrap();
     assert_eq!(issued["spaceRev"], space_rev);
@@ -268,6 +272,120 @@ async fn authorizes_a_user_the_space_lets_read() {
     // One token buys one credential.
     let again = authorize(&x.h, body).await;
     assert_eq!(error(&again), (400, "InvalidDelegationToken"));
+}
+
+/// A delegation token from `who` for `space` of `authority`, signed as a
+/// PDS signs one, with the claims of `with` in place of its own (a null
+/// one left out).
+fn forged_delegation(who: &Authority, space: &str, authority: &str, with: Json) -> String {
+    let mut claims = json!({
+        "iss": who.did,
+        "sub": space,
+        "aud": format!("{authority}#atproto_pds"),
+        "iat": now(),
+        "exp": now() + 60,
+        "jti": atproto::jose::random(16),
+    });
+    for (k, v) in with.as_object().unwrap() {
+        match v {
+            Json::Null => {
+                claims.as_object_mut().unwrap().remove(k);
+            }
+            v => claims[k] = v.clone(),
+        }
+    }
+    let header = json!({"typ": "atproto-space-delegation+jwt", "kid": "#atproto"});
+    atproto::jose::sign(&who.key, &header, &claims)
+}
+
+#[tokio::test]
+async fn takes_a_delegation_token_once_whatever_its_iat() {
+    let x = here().await;
+    let host = &x.h.host;
+    host.grant(&x.space, &x.alice.did, true, false).unwrap();
+    let kid = Keypair::generate(Curve::P256).public().did_key();
+    let trade =
+        |token: &str| json!({"space": x.space, "credentialKey": kid, "delegationToken": token});
+    let forged = |with: Json| forged_delegation(&x.alice, &x.space, &x.group, with);
+
+    // Its `iat` is not read, and its `exp` may be an hour ahead, or 5
+    // seconds past.
+    for with in [
+        json!({"exp": now() + 3600}),
+        json!({"iat": now() + 3540, "exp": now() + 3600}),
+        json!({"iat": null}),
+        json!({"iat": now() - 62, "exp": now() - 2}),
+    ] {
+        let (status, said) = authorize(&x.h, trade(&forged(with.clone()))).await;
+        assert_eq!(status, 200, "{with}: {said}");
+    }
+    // An `exp` more than an hour ahead is refused.
+    let far = forged(json!({"exp": now() + 3610}));
+    let said = authorize(&x.h, trade(&far)).await;
+    assert_eq!(error(&said), (400, "InvalidDelegationToken"));
+
+    // Spent once it verifies, whatever is refused after: its space, a
+    // space never made, or a user the space does not let read.
+    let never = format!("at:space/{}/{KIND}/never", x.group);
+    let other = forged(json!({"sub": never}));
+    let for_another = json!({"space": x.space, "credentialKey": kid, "delegationToken": other});
+    let said = authorize(&x.h, for_another).await;
+    assert_eq!(error(&said), (400, "InvalidDelegationToken"));
+    let in_never = json!({"space": never, "credentialKey": kid, "delegationToken": other});
+    let said = authorize(&x.h, in_never.clone()).await;
+    assert_eq!(error(&said), (400, "InvalidDelegationToken"));
+    let missing = forged(json!({"sub": never}));
+    let in_never = json!({"space": never, "credentialKey": kid, "delegationToken": missing});
+    let said = authorize(&x.h, in_never.clone()).await;
+    assert_eq!(error(&said), (400, "SpaceNotFound"));
+    host.create_space(&x.group, KIND, "never", &open()).unwrap();
+    let said = authorize(&x.h, in_never).await;
+    assert_eq!(error(&said), (400, "InvalidDelegationToken"));
+    let bobs = forged_delegation(&x.bob, &x.space, &x.group, json!({}));
+    let said = authorize(&x.h, trade(&bobs)).await;
+    assert_eq!(error(&said), (400, "SpaceNotFound"));
+    host.grant(&x.space, &x.bob.did, true, false).unwrap();
+    let said = authorize(&x.h, trade(&bobs)).await;
+    assert_eq!(error(&said), (400, "InvalidDelegationToken"));
+
+    // Not spent when refused before it is read: a key that is no P-256
+    // key, or a space deleted.
+    let token = forged(json!({}));
+    let k256 = Keypair::generate(Curve::K256).public().did_key();
+    let body = json!({"space": x.space, "credentialKey": k256, "delegationToken": token});
+    let said = authorize(&x.h, body).await;
+    assert_eq!(error(&said), (400, "InvalidRequest"));
+    let (status, said) = authorize(&x.h, trade(&token)).await;
+    assert_eq!(status, 200, "{said}");
+}
+
+#[tokio::test]
+async fn takes_the_input_the_lexicon_takes() {
+    let x = here().await;
+    let host = &x.h.host;
+    let open = host.create_space(&x.group, KIND, "open", &open()).unwrap();
+    let kid = Keypair::generate(Curve::P256).public().did_key();
+    // An empty token or attestation is as none.
+    let with = |space: &str, field: &str, value: Json| {
+        let mut body = json!({"space": space, "credentialKey": kid});
+        body[field] = value;
+        body
+    };
+    for field in ["delegationToken", "clientAttestation"] {
+        let (status, said) = authorize(&x.h, with(&open, field, json!(""))).await;
+        assert_eq!(status, 200, "{said}");
+        let said = authorize(&x.h, with(&x.space, field, json!(""))).await;
+        assert_eq!(error(&said), (400, "SpaceNotFound"));
+        // A string if given.
+        let said = authorize(&x.h, with(&open, field, json!(5))).await;
+        assert_eq!(error(&said), (400, "InvalidRequest"));
+        assert_eq!(said.1["message"], format!("{field} is a string"));
+    }
+    // A P-256 key, as a did:key writes one: its point compressed.
+    let uncompressed = "did:key:z4oJ8eqYSy9goC26rPeR38Q6s5Vz5yxbpVhU65sf2oAJnGoVdbg1YAvYsaVxxguzHT8ZRTGH1LiBj6hsK3g9yf5xPvPm2";
+    let body = json!({"space": open, "credentialKey": uncompressed});
+    let said = authorize(&x.h, body).await;
+    assert_eq!(error(&said), (400, "InvalidRequest"));
 }
 
 #[tokio::test]
@@ -802,6 +920,144 @@ async fn keeps_the_writers_repo_hosts_tell_it_of() {
     for (said, refused) in refusals {
         assert_eq!(error(&said), refused, "{}", said.1);
     }
+}
+
+#[tokio::test]
+async fn refuses_a_notification_as_the_reference_does() {
+    let x = here().await;
+    let host = &x.h.host;
+    host.grant(&x.space, &x.alice.did, true, true).unwrap();
+    let lxm = "com.atproto.space.notifyRepoUpdate";
+    let aud = format!("{}#atproto_pds", x.group);
+    // A token signed with `key`, under `header`, with the claims of `with`
+    // in place of Alice's own (a null one left out).
+    let token = |key: &Keypair, header: Json, with: Json| {
+        let mut claims = json!({"iss": x.alice.did, "aud": aud, "lxm": lxm, "iat": now(), "exp": now() + 60, "jti": "j"});
+        for (k, v) in with.as_object().unwrap() {
+            match v {
+                Json::Null => {
+                    claims.as_object_mut().unwrap().remove(k);
+                }
+                v => claims[k] = v.clone(),
+            }
+        }
+        format!("Bearer {}", atproto::jose::sign(key, &header, &claims))
+    };
+    let h = &x.h;
+    let send = move |authorization: String, body: Json| async move {
+        let auth = [("authorization", authorization)];
+        post(h, lxm, &body, &auth).await
+    };
+    let jwt = json!({"typ": "JWT"});
+    let a = &x.alice.key;
+    let body = wrote(&x.space, &x.alice.did, &rev(0), &[1; 32]);
+    let stranger = Keypair::generate(Curve::K256);
+    for (authorization, refused) in [
+        // No token, an empty header, or another scheme the reference knows.
+        ("Basic YWRtaW46eA==".to_string(), (401, "MissingJwt")),
+        ("DPoP abc".into(), (401, "MissingJwt")),
+        ("".into(), (401, "MissingJwt")),
+        // A scheme it does not know, or a header not two words.
+        ("Foo abc".into(), (400, "InvalidToken")),
+        ("Bearer".into(), (400, "InvalidToken")),
+        ("Bearer a b".into(), (400, "InvalidToken")),
+        // Not a token.
+        ("Bearer a.b".into(), (401, "BadJwt")),
+        ("Bearer a.b.c".into(), (401, "BadJwt")),
+        (token(a, jwt.clone(), json!({"exp": null})), (401, "BadJwt")),
+        // An OAuth token, a refresh token, or a DPoP proof.
+        (
+            token(a, json!({"typ": "at+jwt"}), json!({})),
+            (401, "BadJwtType"),
+        ),
+        (
+            token(a, json!({"typ": "refresh+jwt"}), json!({})),
+            (401, "BadJwtType"),
+        ),
+        (
+            token(a, json!({"typ": "dpop+jwt"}), json!({})),
+            (401, "BadJwtType"),
+        ),
+        (
+            token(a, jwt.clone(), json!({"exp": now() - 1})),
+            (401, "JwtExpired"),
+        ),
+        (
+            token(a, jwt.clone(), json!({"lxm": null})),
+            (401, "BadJwtLexiconMethod"),
+        ),
+        // From no DID, a DID and an empty fragment, or one the directory
+        // lacks; or by another key than its issuer's.
+        (
+            token(a, jwt.clone(), json!({"iss": "alice"})),
+            (401, "BadJwtIss"),
+        ),
+        (
+            token(a, jwt.clone(), json!({"iss": format!("{}#", x.alice.did)})),
+            (401, "BadJwtIss"),
+        ),
+        (
+            token(&stranger, jwt.clone(), json!({"iss": "did:plc:unknown"})),
+            (401, "AuthenticationRequired"),
+        ),
+        (
+            token(&stranger, jwt.clone(), json!({})),
+            (401, "BadJwtSignature"),
+        ),
+        // From a service of Alice's, not Alice; or for no one, or another.
+        (
+            token(
+                a,
+                jwt.clone(),
+                json!({"iss": format!("{}#atproto_pds", x.alice.did)}),
+            ),
+            (403, "Forbidden"),
+        ),
+        (
+            token(a, jwt.clone(), json!({"aud": null})),
+            (403, "Forbidden"),
+        ),
+        (
+            token(a, jwt.clone(), json!({"aud": format!("{}#other", x.group)})),
+            (403, "Forbidden"),
+        ),
+    ] {
+        let said = send(authorization.clone(), body.clone()).await;
+        assert_eq!(error(&said), refused, "{authorization}: {}", said.1);
+    }
+    // The token before the input, the input before who sends it.
+    let wrong = wrote(&x.space, "alice", &rev(0), &[1; 32]);
+    let said = send(token(&stranger, jwt.clone(), json!({})), wrong.clone()).await;
+    assert_eq!(error(&said), (401, "BadJwtSignature"));
+    let said = send(token(a, jwt.clone(), json!({"aud": null})), wrong).await;
+    assert_eq!(error(&said), (400, "InvalidRequest"));
+    // Nothing refused is kept.
+    assert!(host.store.writers(&x.space, None, 10).unwrap().is_empty());
+
+    // A revision too far ahead before a space never made; an authority
+    // not here before either.
+    let never = format!("at:space/{}/{KIND}/never", x.group);
+    let ahead = wrote(&never, &x.alice.did, &rev(3600), &[1; 32]);
+    let said = send(token(a, jwt.clone(), json!({})), ahead).await;
+    assert_eq!(error(&said), (400, "FutureRev"));
+    let elsewhere = format!("at:space/{}/{KIND}/self", x.bob.did);
+    let ahead = wrote(&elsewhere, &x.alice.did, &rev(3600), &[1; 32]);
+    let said = send(token(a, jwt.clone(), json!({"aud": x.bob.did})), ahead).await;
+    assert_eq!(error(&said), (400, "SpaceNotFound"));
+
+    // Any other `typ`, or none, a `kid` of any key, no `jti` or `iat`, and
+    // a year to live, are taken.
+    for (header, with) in [
+        (json!({}), json!({})),
+        (json!({"typ": "atproto-space-delegation+jwt"}), json!({})),
+        (json!({"typ": "JWT", "kid": "#atproto_kem"}), json!({})),
+        (jwt.clone(), json!({"jti": null, "iat": null})),
+        (jwt.clone(), json!({"exp": now() + 31_536_000})),
+    ] {
+        let said = send(token(a, header.clone(), with.clone()), body.clone()).await;
+        assert_eq!(said, (200, serde_json::Value::Null), "{header} {with}");
+    }
+    assert_eq!(host.store.writers(&x.space, None, 10).unwrap().len(), 1);
 }
 
 #[tokio::test]

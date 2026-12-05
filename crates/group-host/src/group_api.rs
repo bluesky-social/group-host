@@ -48,15 +48,15 @@ pub(crate) async fn caller(
     if !headers.contains_key(header::AUTHORIZATION) {
         return host.console_caller(headers).map_err(internal);
     }
-    let ours = |aud: &str| match for_host(host, aud) {
+    let ours = |aud: Option<&str>| match aud.is_some_and(|aud| for_host(host, aud)) {
         true => Ok(()),
         false => Err(unauthorized(
             "BadJwtAudience",
-            format!("a token for {aud}, not this host"),
+            format!("a token for {}, not this host", aud.unwrap_or("no one")),
         )),
     };
-    let claims = service_caller(host, headers, lxm, ours).await?;
-    Ok(Some(claims.account().to_string()))
+    let called = service_caller(host, headers, lxm, ours).await?;
+    Ok(Some(called.account().to_string()))
 }
 
 /// Who calls `lxm`, who must say.

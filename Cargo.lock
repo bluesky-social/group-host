@@ -83,9 +83,9 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "atproto"
-version = "0.7.0"
+version = "0.7.2"
 source = "sparse+https://knotless.dev/cargo/did:plc:bcgltzqazw5tb6k2g3ttenbj/3mzr5vldibtui/"
-checksum = "95d99f9862db841838f29fa1bd31f8aa070d4ccfebe377eb44e05fe1ef4eeb80"
+checksum = "a11098aa1f362020c9a50255b03a6cbe30be6fb11544ac67ee0c2a2341a928b1"
 dependencies = [
  "base64 0.22.1",
  "blake3",

@@ -143,10 +143,14 @@ A reader asks the authority with `authorizeSpaceSync` for a short-lived
 credential bound to its key, and shows it to each writer's PDS
 ([space sync](https://atproto.com/guides/space-sync)). Here it's a JWT
 the group signs for one space, lasting ten minutes. A person proves who
-they are with a delegation token their own key signs, and one token
-buys one credential. Without one, the host serves only spaces anyone
-reads. A space the caller can't read answers `SpaceNotFound`, like a
-missing one, so its existence doesn't leak. A `clientAttestation`
+they are with a delegation token their own key signs. The host spends it
+the moment it verifies, before it asks whether the space exists or lets
+them in, so one token buys at most one credential, and a token tried for
+the wrong space buys none after. It reads no `iat` and takes an `exp` up
+to an hour ahead, so it keeps what it spent an hour at most. Without a
+token, the host serves only spaces anyone reads. A space the caller
+can't read answers `SpaceNotFound`, like a missing one, so its
+existence doesn't leak. A `clientAttestation`
 names the app reading: a `private_key_jwt` assertion of its own,
 `atproto-client-attestation+jwt`, for `<group>#atproto_pds`, lasting
 at most an hour, signed by a key its client metadata lists, and taken
