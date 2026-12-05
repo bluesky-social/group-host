@@ -109,16 +109,34 @@ const names = (at === -1 ? 'alice,bob' : process.argv[at + 1]).split(',');
 
 const net = await TestNetworkNoAppView.create({ pds: { hostname: 'localhost' } });
 
+// An account made on the PDS, tried again while the PLC directory fails
+// it: on a loaded runner its write is sometimes refused, the PDS answering
+// `UpstreamFailure` ("Unable to perform PLC operation"), and is let in a
+// moment later.
+const createAccount = async (body) => {
+  for (let tries = 1; ; tries++) {
+    const res = await fetch(`${net.pds.url}/xrpc/com.atproto.server.createAccount`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    if (res.ok) return res.json();
+    const text = await res.text();
+    if (tries === 5 || !text.includes('UpstreamFailure')) {
+      throw new Error(`createAccount ${body.handle}: ${text}`);
+    }
+    await new Promise((done) => setTimeout(done, 500 * tries));
+  }
+};
+
 const accounts = [];
 for (const name of names) {
   const password = 'password';
-  const res = await fetch(`${net.pds.url}/xrpc/com.atproto.server.createAccount`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ email: `${name}@test.com`, handle: `${name}.test`, password })
+  const { did, handle } = await createAccount({
+    email: `${name}@test.com`,
+    handle: `${name}.test`,
+    password
   });
-  if (!res.ok) throw new Error(`createAccount ${name}: ${await res.text()}`);
-  const { did, handle } = await res.json();
   accounts.push({ handle, did, password });
 }
 
@@ -137,15 +155,11 @@ for (const name of names) {
   const spaces = all(join(root, 'lexicons'))
     .map((f) => JSON.parse(readFileSync(f, 'utf8')))
     .filter((doc) => doc.defs?.main?.type === 'space');
-  const made = await fetch(`${net.pds.url}/xrpc/com.atproto.server.createAccount`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      email: 'lexicons@test.com',
-      handle: 'lexicons.test',
-      password: 'password'
-    })
-  }).then((r) => r.json());
+  const made = await createAccount({
+    email: 'lexicons@test.com',
+    handle: 'lexicons.test',
+    password: 'password'
+  });
   for (const doc of spaces) {
     const res = await fetch(`${net.pds.url}/xrpc/com.atproto.repo.createRecord`, {
       method: 'POST',
