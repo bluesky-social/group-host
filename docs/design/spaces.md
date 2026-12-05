@@ -83,14 +83,17 @@ own app included.
 A managedspace's app, `<did>#<service>`, is asked with
 `com.atproto.managedspace.checkAccess` at each credential and each
 write, by service auth from the group, at the origin of the endpoint
-its document names. An app that doesn't answer `read` and `write` fails
-the request `UpstreamFailure`.
+its document names. An app that doesn't answer `read` and `write` as
+JSON, said so by its `Content-Type`, fails the request
+`UpstreamFailure`.
 
 These policies say nothing of roles. In such a space, each role holds,
 acting as the group, what its group-wide space permissions reach, so an
 admin writes and manages there and a plain member doesn't. The host
 publishes the policy only with `publishPolicy`, and each member only
 with `publishMembers`, and keeps such spaces out of the group's index.
+Each `updateSpace`, and each `putMembers` naming anyone, publishes what
+it sets again as one commit, even unchanged.
 Only the group's own meta and members spaces must stay under
 `org.atgrp.policy`.
 
@@ -104,8 +107,10 @@ roles must allow it at that moment. Making a space needs
 `space.create`. Changing one needs `space.configure` or
 `manage=update` in its policy, and ending one `space.delete` or
 `manage=delete`. `getSpace` and `listSpaces` show a space to a session
-whose scope reads it, for a member who reads it or may change it. The
-API reference lists the methods.
+whose scope reads it, for a member who reads it or may change it.
+Another account's space is never the group's to change or read this
+way: once the scope reaches it, it's refused `NotAuthorized`, before
+the space is looked for. The API reference lists the methods.
 
 Making a space is all or nothing, so if its policy can't be published,
 the host ends it again. `updateSpace` replaces the policy whole, then
@@ -124,10 +129,11 @@ itself.
 A space also goes out and comes back as atproto carries one between
 hosts: `exportSpaceMeta` answers its state as an archive (its policy,
 members and writer set), `importSpaceMeta` brings such an archive in
-in place of what was kept, and `importRepo` brings the group's repo in
-a space back, its own or another account's, as a new commit from which
-its log of changes starts over. In one of the group's own spaces, the
-space must be here first, and its policy is published again with it.
+in place of what was kept, each writer at the revision the archive
+gives it, and `importRepo` brings the group's repo in a space back,
+its own or another account's, as a new commit from which its log of
+changes starts over. In one of the group's own spaces, the space must
+be here first, and its policy is published again with it.
 Bringing either in takes `group.configure`, as moving the group does
 ([moving](moving.md)).
 

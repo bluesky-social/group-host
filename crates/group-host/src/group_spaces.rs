@@ -38,7 +38,6 @@
 use crate::Host;
 use crate::api::{Params, invalid, invalid_cursor, page, paged, param};
 use crate::group::{did_rkey, members_space, meta_space};
-use crate::group_config::put_in;
 use crate::group_invites::is_inbox;
 use crate::lexicons::lexicons;
 use crate::member_writes::{can_assign, held};
@@ -54,6 +53,7 @@ use crate::token_writes::{missing, text};
 use crate::xrpc::internal;
 use atproto::space::{LtHash, SpaceRef};
 use atproto::space_auth::{self, Kind, Make, space_host_aud};
+use atproto::syntax;
 use atproto_server::Error;
 use axum::Json;
 use axum::extract::{Query, State};
@@ -77,6 +77,42 @@ fn not_authorized(message: impl Into<String>) -> Error {
 
 fn not_found() -> Error {
     refused("SpaceNotFound", "the group has no such space")
+}
+
+/// The space `uri` names: or `InvalidRequest`.
+pub(crate) fn space_ref(uri: &str) -> Result<SpaceRef, Error> {
+    SpaceRef::parse(uri).map_err(|e| invalid(e.to_string()))
+}
+
+/// Refuses `space` unless `group` is its authority: another account's
+/// space is `NotAuthorized`, as atproto's methods answer it, once the
+/// session's scope reaches it.
+pub(crate) fn governs(group: &str, space: &SpaceRef) -> Result<(), Error> {
+    match space.authority == group {
+        true => Ok(()),
+        false => Err(refused(
+            "NotAuthorized",
+            "the group is not the space's authority",
+        )),
+    }
+}
+
+/// Refuses unless `acting`'s scope lets it `op` (`create`, `update`,
+/// `delete`) `space` itself: `ScopeMissing`.
+pub(crate) fn scoped_to_manage(acting: &Acting, space: &SpaceRef, op: &str) -> Result<(), Error> {
+    match acting.permissions.manages(space, op) {
+        true => Ok(()),
+        false => Err(missing(format!("space:{}?manage={op}", space.kind))),
+    }
+}
+
+/// Refuses unless `acting`'s scope lets it read the group's own repo in
+/// `space`, or more: `ScopeMissing`.
+pub(crate) fn scoped_to_read(acting: &Acting, space: &SpaceRef) -> Result<(), Error> {
+    match acting.permissions.space(space, None, "read_self") {
+        true => Ok(()),
+        false => Err(missing(format!("space:{}?action=read_self", space.kind))),
+    }
 }
 
 /// The index's collection.
@@ -188,20 +224,35 @@ impl Host {
         uri: &str,
         policy: &Value,
     ) -> Result<(), Error> {
-        let record = json!({"$type": PUBLISHED, "policy": policy});
-        let there = self.group_record(group, uri, PUBLISHED, "self");
-        let there = there.map_err(internal)?;
-        let published = space_policy::publishes_policy(policy);
-        if published && there.as_ref() != Some(&record) {
-            let _published = put_in(self, group, uri, PUBLISHED, "self", record).await?;
-        }
-        if !published && there.is_some() {
-            let gone = Write::Delete {
-                collection: PUBLISHED.into(),
-                rkey: "self".into(),
-            };
-            self.space_write(group, uri, &[gone]).await?;
-        }
+        self.publish(group, uri, policy, (Vec::new(), false)).await
+    }
+
+    /// Publishes `policy` as [`Host::publish_policy`] does, `beside` in
+    /// the same commit; `again`, its record put even as it is, as a space
+    /// set under a policy is published again wherever it says.
+    async fn publish(
+        &self,
+        group: &str,
+        uri: &str,
+        policy: &Value,
+        (beside, again): (Vec<Write>, bool),
+    ) -> Result<(), Error> {
+        let (collection, rkey) = (PUBLISHED.to_string(), "self".to_string());
+        let record = match space_policy::publishes_policy(policy) {
+            true => Write::Update {
+                collection,
+                rkey,
+                value: json!({"$type": PUBLISHED, "policy": policy}),
+            },
+            false => Write::Delete { collection, rkey },
+        };
+        let writes: Vec<Write> = std::iter::once(record).chain(beside).collect();
+        let puts = Asked {
+            put: true,
+            again,
+            ..Asked::default()
+        };
+        self.space_write_asked(group, uri, &writes, &puts).await?;
         if uri == meta_space(group) || uri == members_space(group) {
             return Ok(());
         }
@@ -213,8 +264,9 @@ impl Host {
 
     /// Publishes each of `members` (DID, reading, writing) of `group`'s
     /// memberspace at `uri` as the group's `com.atproto.memberspace.member`
-    /// there, or, `publish` false, takes back each published, as one
-    /// commit of puts; nothing to change makes none.
+    /// there, each put again even as it is, or, `publish` false, takes
+    /// back each published, as one commit; nothing to put or take back
+    /// makes none.
     pub(crate) async fn publish_members(
         &self,
         group: &str,
@@ -222,24 +274,12 @@ impl Host {
         members: &[(String, bool, bool)],
         publish: bool,
     ) -> Result<(), Error> {
-        let writes: Vec<Write> = members
-            .iter()
-            .map(|(did, read, write)| {
-                let (collection, rkey) = (MEMBER_RECORD.to_string(), did_rkey(did));
-                match publish {
-                    true => Write::Update {
-                        collection,
-                        rkey,
-                        value: json!({"$type": MEMBER_RECORD, "read": read, "write": write}),
-                    },
-                    false => Write::Delete { collection, rkey },
-                }
-            })
-            .collect();
         let puts = Asked {
             put: true,
+            again: true,
             ..Asked::default()
         };
+        let writes = member_writes(members, publish);
         self.space_write_asked(group, uri, &writes, &puts).await?;
         Ok(())
     }
@@ -292,12 +332,20 @@ impl Host {
         Ok(uri)
     }
 
-    /// The space `uri` names, `group`'s, as kept: or `SpaceNotFound`.
+    /// The space `uri` names, `group`'s, as kept: `InvalidRequest` for no
+    /// space, `NotAuthorized` for another account's, and `SpaceNotFound`
+    /// for one not kept.
     pub(crate) fn own(&self, group: &str, uri: &str) -> Result<(SpaceRef, Policy), Error> {
-        let space = SpaceRef::parse(uri).map_err(|e| invalid(e.to_string()))?;
+        let space = space_ref(uri)?;
+        governs(group, &space)?;
+        Ok((space, self.kept_policy(uri)?))
+    }
+
+    /// The policy of the group's space at `uri`, as kept: or
+    /// `SpaceNotFound`.
+    pub(crate) fn kept_policy(&self, uri: &str) -> Result<Policy, Error> {
         let policy = self.policy(uri).map_err(internal)?;
-        let policy = policy.filter(|_| space.authority == group);
-        Ok((space, policy.ok_or_else(not_found)?))
+        policy.ok_or_else(not_found)
     }
 
     /// Whether `member`, holding `roles` under `grants`, may `op` (`update`,
@@ -329,21 +377,25 @@ impl Host {
     /// Puts the space `body` names under the policy it asks for
     /// (`com.atproto.space.updateSpace`), as `acting`, for a member who
     /// may change it, and grants no more than they hold.
+    ///
+    /// Its checks run in atproto's order: the session's scope, the
+    /// space's authority, the policy asked for, then the space as kept,
+    /// before the member's roles.
     pub(crate) async fn update_space_as(&self, acting: &Acting, body: &Value) -> Result<(), Error> {
         described("com.atproto.space.updateSpace", body)?;
         let (group, member) = (&acting.grant.group, &acting.grant.member);
         self.active(group)?;
         let uri = body["space"].as_str().expect("its lexicon requires it");
-        let (space, now) = self.own(group, uri)?;
-        if !acting.permissions.manages(&space, "update") {
-            return Err(missing(format!("space:{}?manage=update", space.kind)));
-        }
+        let space = space_ref(uri)?;
+        scoped_to_manage(acting, &space, "update")?;
+        governs(group, &space)?;
+        let policy = checked_policy(self, group, &body["policy"])?;
+        let now = self.kept_policy(uri)?;
         let (roles, grants) = self.standing(acting)?;
         let asked = (&roles[..], "space.configure", "update");
         if !self.may_manage(group, member, &now, asked)? {
             return Err(not_authorized("no role of yours may change this space"));
         }
-        let policy = checked_policy(self, group, &body["policy"])?;
         // The group's own two spaces hold the group itself, under the
         // host's own policy alone.
         if reserved(&space.kind) && policy["$type"] != POLICY {
@@ -368,17 +420,18 @@ impl Host {
         self.store.set_policy(uri, &policy).map_err(internal)?;
         // Another type of policy leaves its members behind; one that
         // publishes them or no longer does, publishes them or takes them
-        // back.
+        // back, in the commit that publishes the policy again.
         let changed = before["$type"] != policy["$type"];
         let publish = publishes_members(&policy) && !changed;
+        let mut members = Vec::new();
         if publishes_members(&before) != publish {
-            let members = self.store.members(uri, "", u32::MAX).map_err(internal)?;
-            self.publish_members(group, uri, &members, publish).await?;
+            let all = self.store.members(uri, "", u32::MAX).map_err(internal)?;
+            members = member_writes(&all, publish);
         }
         if changed {
             self.store.ungrant_all(uri).map_err(internal)?;
         }
-        self.publish_policy(group, uri, &policy).await?;
+        self.publish(group, uri, &policy, (members, true)).await?;
         // The group is declared while anyone may read its face.
         if uri == meta_space(group) {
             self.declare(group, next.public_read).await?;
@@ -447,10 +500,13 @@ impl Host {
         let (group, member) = (&acting.grant.group, &acting.grant.member);
         self.active(group)?;
         let (uri, repo) = (text(body, "space")?, text(body, "repo")?);
-        let (space, now) = self.own(group, uri)?;
-        if !acting.permissions.manages(&space, "update") {
-            return Err(missing(format!("space:{}?manage=update", space.kind)));
+        let space = space_ref(uri)?;
+        if !syntax::is_did(repo) {
+            return Err(invalid(format!("{repo} is no DID")));
         }
+        scoped_to_manage(acting, &space, "update")?;
+        governs(group, &space)?;
+        let now = self.kept_policy(uri)?;
         let (roles, _) = self.standing(acting)?;
         let asked = (&roles[..], "space.configure", "update");
         if !self.may_manage(group, member, &now, asked)? {
@@ -477,6 +533,24 @@ fn grant_of(policy: &Policy, role: &str) -> PolicyGrant {
         ..PolicyGrant::default()
     };
     policy.grant(role).cloned().unwrap_or_else(none)
+}
+
+/// The writes publishing each of `members` (DID, reading, writing) as the
+/// authority's `com.atproto.memberspace.member`, or, `publish` false,
+/// taking each back.
+fn member_writes(members: &[(String, bool, bool)], publish: bool) -> Vec<Write> {
+    let write = |(did, read, write): &(String, bool, bool)| {
+        let (collection, rkey) = (MEMBER_RECORD.to_string(), did_rkey(did));
+        match publish {
+            true => Write::Update {
+                collection,
+                rkey,
+                value: json!({"$type": MEMBER_RECORD, "read": read, "write": write}),
+            },
+            false => Write::Delete { collection, rkey },
+        }
+    };
+    members.iter().map(write).collect()
 }
 
 /// Refuses a policy `next`, in place of `now`, by a holder of `roles`
@@ -585,18 +659,19 @@ pub async fn remove_writer(
 
 /// `com.atproto.space.getSpace`, as the group: a space and its policy, to
 /// a session that reads it, for a member who reads it or may change it.
+/// Its input is read before who asks, as atproto's queries read theirs.
 pub async fn get_space(
     State(host): State<Arc<Host>>,
     Query(p): Query<Params>,
     headers: HeaderMap,
 ) -> Answer {
+    let uri = param(&p, "space")?;
+    let space = space_ref(uri)?;
     let acting = host.acting(&headers, "GET", "/xrpc/com.atproto.space.getSpace")?;
     let (group, member) = (&acting.grant.group, &acting.grant.member);
-    let uri = param(&p, "space")?;
-    let (space, policy) = host.own(group, uri)?;
-    if !acting.permissions.space(&space, None, "read_self") {
-        return Err(missing(format!("space:{}?action=read_self", space.kind)).into());
-    }
+    scoped_to_read(&acting, &space)?;
+    governs(group, &space)?;
+    let policy = host.kept_policy(uri)?;
     let roles = host.roles(group, member).map_err(internal)?;
     if !host.sees(group, member, &roles, &policy)? {
         return Err(not_authorized("you do not read this space").into());
@@ -617,11 +692,11 @@ pub async fn get_delegation_token(
     Query(p): Query<Params>,
     headers: HeaderMap,
 ) -> Answer {
+    let uri = param(&p, "space")?;
+    let space = space_ref(uri)?;
     let path = "/xrpc/com.atproto.space.getDelegationToken";
     let acting = host.acting(&headers, "GET", path)?;
     let (group, member) = (&acting.grant.group, &acting.grant.member);
-    let uri = param(&p, "space")?;
-    let space = SpaceRef::parse(uri).map_err(|e| invalid(e.to_string()))?;
     let ours = space.authority == *group;
     if ours {
         host.own(group, uri)?;

@@ -68,14 +68,18 @@ fn refused(error: &'static str, message: impl Into<String>) -> Error {
 
 /// What this host keeps of the space `meta` holds: its policy, and each
 /// account's grant beside it (reading, writing), which only this host's
-/// own policy and a memberspace's have.
+/// own policy and a memberspace's have. The policy is read first, as
+/// atproto reads an archive; each member is a `com.atproto.memberspace.
+/// member`, by its `$type`.
 pub(crate) fn kept(meta: &SpaceMeta) -> Result<(serde_json::Value, Vec<Grant>), Error> {
-    let policy = Value::Map(meta.policy.clone()).to_json();
+    let policy = archived_policy(&Value::Map(meta.policy.clone()).to_json())?;
     let ours = policy["$type"] == POLICY;
     let members = ours || policy["$type"] == space_policy::MEMBER;
+    let member = Value::String(space_policy::MEMBER_RECORD.into());
     let grants = meta.policy_state.iter().map(|(key, value)| {
         let did = key.strip_prefix(MEMBER_PREFIX).map(rkey_did);
-        let did = did.filter(|d| members && syntax::is_did(d));
+        let typed = value.get("$type") == Some(&member);
+        let did = did.filter(|d| members && typed && syntax::is_did(d));
         let (Some(did), Some(Value::Bool(read)), Some(Value::Bool(write))) =
             (did, value.get("read"), value.get("write"))
         else {
@@ -87,12 +91,30 @@ pub(crate) fn kept(meta: &SpaceMeta) -> Result<(serde_json::Value, Vec<Grant>), 
         Ok((did, *read, *write))
     });
     let grants = grants.collect::<Result<_, _>>()?;
-    if !ours {
-        return Ok((space_policy::normalized(&policy)?, grants));
-    }
-    let checked = lexicons().validate(POLICY, &policy);
-    checked.map_err(|e| refused("InvalidArchive", e.to_string()))?;
     Ok((policy, grants))
+}
+
+/// `policy`, an archive's, as kept: one with no `$type`, or of a type
+/// this host keeps that its lexicon refuses, is no policy
+/// (`InvalidArchive`); one of any other type is `UnsupportedPolicy`, and
+/// one of atproto's is filled in as [`space_policy::normalized`] has it.
+fn archived_policy(policy: &serde_json::Value) -> Result<serde_json::Value, Error> {
+    let kind = policy["$type"].as_str();
+    let kind = kind.ok_or_else(|| refused("InvalidArchive", "its policy has no $type"))?;
+    let known = [
+        POLICY,
+        space_policy::PERSONAL,
+        space_policy::MEMBER,
+        space_policy::MANAGED,
+    ];
+    if known.contains(&kind) {
+        let checked = lexicons().validate(kind, policy);
+        checked.map_err(|e| refused("InvalidArchive", e.to_string()))?;
+    }
+    match kind == POLICY {
+        true => Ok(policy.clone()),
+        false => space_policy::normalized(policy),
+    }
 }
 
 impl Store {
@@ -201,11 +223,12 @@ impl Host {
         let (policy, grants) = kept(&meta)?;
         // Moving an account, its own repo there comes as a repo of its own,
         // and is told to the space as the account is switched on.
+        // Each writer at the space's revision it was kept at there.
         let writers: Vec<_> = meta
             .writers
             .into_iter()
             .filter(|w| own || w.did != did)
-            .map(|w| (w.did, w.repo_rev, w.data, self.clock.next()))
+            .map(|w| (w.did, w.repo_rev, w.data, w.space_rev))
             .collect();
         let now = crate::time::now_millis();
         let kept = self

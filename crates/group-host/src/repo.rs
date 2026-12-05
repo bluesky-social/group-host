@@ -84,6 +84,11 @@ pub struct Asked<'a> {
     /// there makes it, and a put of the record there already, or a delete
     /// where there is none, changes nothing and is left out.
     pub put: bool,
+    /// With `put`, a put of the record there already is made all the
+    /// same, and so a commit, as a space's policy and members are
+    /// published each time they are set; a delete where there is none is
+    /// still left out.
+    pub again: bool,
     /// Asked of the writes as resolved, before any is made.
     pub allow: Option<Allow<'a>>,
     /// Made while the account is switched off, as one received from
@@ -180,7 +185,7 @@ pub(crate) fn resolve(
                 Write::Delete { .. } => current(&w).is_none(),
                 Write::Update {
                     collection, value, ..
-                } => current(&w) == Some(record(collection, value)?.0),
+                } => !asked.again && current(&w) == Some(record(collection, value)?.0),
                 Write::Create { .. } => false,
             };
         if !unchanged {

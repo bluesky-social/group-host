@@ -24,7 +24,7 @@ use group_host::authority::Access;
 use group_host::group::{members_space, meta_space};
 use group_host::repo::Write;
 use serde_json::{Value as Json, json};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 const FORUM: &str = "com.example.forum";
@@ -448,8 +448,8 @@ async fn a_memberspace_lets_in_its_members() {
     let said = members(&h, &alice, &did, &forum, "").await;
     assert_eq!(said.body, json!({ "members": [] }));
 
-    // Not a memberspace; nor a space of the group's; nor for a member who
-    // may not change it.
+    // Not a memberspace; nor another account's space, which a token for
+    // the group's does not reach; nor for a member who may not change it.
     let rides = at(&did, "rides");
     make(
         &h,
@@ -473,9 +473,9 @@ async fn a_memberspace_lets_in_its_members() {
         json!({"space": theirs, "dids": []}),
     )
     .await;
-    assert_eq!(said.error(), (400, "SpaceNotFound"));
+    assert_eq!(said.error(), (403, "ScopeMissing"));
     let said = method(&h, &alice, &did, &forum, "memberspace.putMembers", them).await;
-    assert_eq!(said.error(), (400, "SpaceNotFound"));
+    assert_eq!(said.error(), (403, "ScopeMissing"));
     let said = method(
         &h,
         &bob,
@@ -513,6 +513,174 @@ async fn a_memberspace_lets_in_its_members() {
     assert_eq!(said.error(), (403, "NotAuthorized"));
     let said = app.call(&h, &listing, &token, None).await;
     assert_eq!(said.error(), (403, "NotAuthorized"));
+}
+
+#[tokio::test]
+async fn the_space_methods_refuse_as_atproto_refuses() {
+    let h = start_reachable(&[]).await;
+    let (did, [alice, _, carol]) = group(&h).await;
+    let forum = at(&did, "self");
+    make(&h, &alice, &did, "self", json!({ "$type": MEMBER })).await;
+    // A session whose scope reaches every account's forums.
+    let scope =
+        format!("atproto space:{FORUM}?authority=*&manage=create&manage=update&manage=delete");
+    let app = App::loopback(&scope);
+    let signed = app.sign_in(&h, &alice, &did).await;
+    let token = signed["access_token"].as_str().unwrap();
+
+    // Another account's space is not the group's to read or change.
+    let theirs = at(&carol.did, "self");
+    let unsupported = json!({"$type": "com.example.policy"});
+    let asked = [
+        (format!("com.atproto.space.getSpace?space={theirs}"), None),
+        (
+            format!("com.atproto.memberspace.listMembers?space={theirs}"),
+            None,
+        ),
+        (
+            format!("com.atproto.space.exportSpaceMeta?space={theirs}"),
+            None,
+        ),
+        (
+            "com.atproto.space.updateSpace".into(),
+            Some(json!({"space": theirs, "policy": unsupported})),
+        ),
+        (
+            "com.atproto.memberspace.putMembers".into(),
+            Some(json!({"space": theirs, "members": []})),
+        ),
+        (
+            "com.atproto.memberspace.removeMembers".into(),
+            Some(json!({"space": theirs, "dids": []})),
+        ),
+        (
+            "com.atproto.space.removeWriter".into(),
+            Some(json!({"space": theirs, "repo": carol.did})),
+        ),
+        (
+            "com.atproto.space.deleteSpace".into(),
+            Some(json!({ "space": theirs })),
+        ),
+    ];
+    for (nsid, body) in &asked {
+        let said = app.call(&h, nsid, token, body.as_ref()).await;
+        assert_eq!(said.error(), (400, "NotAuthorized"), "{nsid}");
+    }
+
+    // A space never made: the policy asked for is read first.
+    let none = at(&did, "none");
+    for (policy, refused) in [
+        (unsupported, "UnsupportedPolicy"),
+        (
+            json!({"$type": MANAGED, "managingApp": "x"}),
+            "InvalidRequest",
+        ),
+        (json!({ "$type": PERSONAL }), "SpaceNotFound"),
+    ] {
+        let body = json!({"space": none, "policy": policy});
+        let nsid = "com.atproto.space.updateSpace";
+        let said = app.call(&h, nsid, token, Some(&body)).await;
+        assert_eq!(said.error(), (400, refused), "{policy}");
+    }
+    // A writer that is no DID.
+    let body = json!({"space": forum, "repo": "bob"});
+    let said = app
+        .call(&h, "com.atproto.space.removeWriter", token, Some(&body))
+        .await;
+    assert_eq!(said.error(), (400, "InvalidRequest"));
+    // A query's input is read before who asks it.
+    for nsid in [
+        "space.getSpace",
+        "memberspace.listMembers",
+        "space.exportSpaceMeta",
+        "space.getDelegationToken",
+    ] {
+        let url = format!("{}/xrpc/com.atproto.{nsid}?space=nope", h.url);
+        let said = app.said(h.http.get(url)).await;
+        assert_eq!(said.error(), (400, "InvalidRequest"), "{nsid}");
+        let url = format!("{}/xrpc/com.atproto.{nsid}?space={forum}", h.url);
+        let said = app.said(h.http.get(url)).await;
+        assert_eq!(said.error(), (401, "AuthMissing"), "{nsid}");
+    }
+}
+
+/// The revision of the group's repo in `space`.
+fn head(h: &Running, did: &str, space: &str) -> String {
+    let head = h.host.store.space_head(did, space).unwrap();
+    head.unwrap().rev
+}
+
+/// The paths each commit of the group's repo in `space` after `rev`
+/// wrote, by revision.
+fn commits(h: &Running, did: &str, space: &str, rev: &str) -> BTreeMap<String, Vec<String>> {
+    let (ops, _) = h
+        .host
+        .store
+        .space_ops(did, space, (rev, i64::MAX), 100)
+        .unwrap();
+    let mut commits = BTreeMap::<String, Vec<String>>::new();
+    for op in ops {
+        let path = format!("{}/{}", op.collection, op.rkey);
+        commits.entry(op.rev).or_default().push(path);
+    }
+    commits
+}
+
+#[tokio::test]
+async fn a_published_space_set_as_it_is_is_published_again() {
+    let h = start_reachable(&[]).await;
+    let (did, [alice, bob, _]) = group(&h).await;
+    let forum = at(&did, "self");
+    let policy = json!({"$type": MEMBER, "publishPolicy": true, "publishMembers": true});
+    make(&h, &alice, &did, "self", policy.clone()).await;
+    // A did:web member, published under its DID with its port's colon
+    // unescaped, as a record key holds it.
+    let web = "did:web:localhost%3A2583";
+    let them = json!({"space": forum, "members": [
+        {"did": bob.did, "read": true, "write": false},
+        {"did": web, "read": true, "write": true},
+    ]});
+    let nsid = "memberspace.putMembers";
+    method(&h, &alice, &did, &forum, nsid, them.clone()).await;
+    let published = record(&h, &did, &forum, MEMBER_RECORD, "did:web:localhost:2583");
+    assert_eq!(
+        published,
+        Some(json!({"$type": MEMBER_RECORD, "read": true, "write": true}))
+    );
+
+    // The same members again: each published again, in one commit.
+    let before = head(&h, &did, &forum);
+    let said = method(&h, &alice, &did, &forum, nsid, them).await;
+    assert_eq!(said.status, 200, "{}", said.body);
+    let made: Vec<Vec<String>> = commits(&h, &did, &forum, &before).into_values().collect();
+    let mut paths = vec![
+        format!("{MEMBER_RECORD}/{}", bob.did),
+        format!("{MEMBER_RECORD}/did:web:localhost:2583"),
+    ];
+    paths.sort();
+    assert_eq!(made, [paths]);
+    // No members: nothing to publish, and no commit.
+    let before = head(&h, &did, &forum);
+    let none = json!({"space": forum, "members": []});
+    method(&h, &alice, &did, &forum, nsid, none).await;
+    assert_eq!(head(&h, &did, &forum), before);
+    // The same policy again: published again.
+    let said = update(&h, &alice, &did, &forum, policy).await;
+    assert_eq!(said.status, 200, "{}", said.body);
+    let made: Vec<Vec<String>> = commits(&h, &did, &forum, &before).into_values().collect();
+    assert_eq!(made, [[format!("{PUBLISHED}/self")]]);
+
+    // Publishing neither: the policy and members taken back in one
+    // commit; set so again, nothing to publish, and no commit.
+    let before = head(&h, &did, &forum);
+    let quiet = json!({ "$type": MEMBER });
+    update(&h, &alice, &did, &forum, quiet.clone()).await;
+    let made = commits(&h, &did, &forum, &before);
+    assert_eq!(made.len(), 1);
+    assert_eq!(made.into_values().next().unwrap().len(), 3);
+    let before = head(&h, &did, &forum);
+    update(&h, &alice, &did, &forum, quiet).await;
+    assert_eq!(head(&h, &did, &forum), before);
 }
 
 // Client metadata and keys, served by name.
@@ -686,19 +854,23 @@ async fn a_space_lets_in_the_apps_it_names() {
 }
 
 // A managing app: a DID of its own, its `#forum` service here, answering
-// checkAccess from a table by the repo asked of ("" for none), and keeping
-// each request it had.
+// checkAccess from a table by the repo asked of ("" for none), as JSON
+// unless told another type, and keeping each request it had.
 
 #[derive(Default)]
 struct Manager {
-    answers: Mutex<HashMap<String, (u16, String)>>,
+    answers: Mutex<HashMap<String, (u16, String, &'static str)>>,
     asked: Mutex<Vec<(HashMap<String, String>, String)>>,
 }
 
 impl Manager {
     fn answer(&self, repo: &str, status: u16, body: Json) {
+        self.answer_as(repo, status, body, "application/json");
+    }
+
+    fn answer_as(&self, repo: &str, status: u16, body: Json, kind: &'static str) {
         let mut answers = self.answers.lock().unwrap();
-        answers.insert(repo.into(), (status, body.to_string()));
+        answers.insert(repo.into(), (status, body.to_string(), kind));
     }
 
     fn last(&self) -> (HashMap<String, String>, Json) {
@@ -722,9 +894,9 @@ async fn check_access(
         .push((params.clone(), auth.unwrap_or_default()));
     let repo = params.get("repo").cloned().unwrap_or_default();
     let found = app.answers.lock().unwrap().get(&repo).cloned();
-    let (status, body) = found.unwrap_or((500, String::new()));
+    let (status, body, kind) = found.unwrap_or((500, String::new(), "application/json"));
     let status = StatusCode::from_u16(status).unwrap();
-    (status, [(header::CONTENT_TYPE, "application/json")], body)
+    (status, [(header::CONTENT_TYPE, kind)], body)
 }
 
 /// The managing app, served, and its `did#forum`.
@@ -838,6 +1010,15 @@ async fn a_managing_app_decides_who_reads_and_writes() {
     app.answer(&alice.did, 200, json!({ "read": true }));
     let said = authorize(&h, &did, &forum, Some(&alice), None).await;
     assert_eq!(error(&said), (502, "UpstreamFailure"));
+    // Nor one answering JSON as something else; as JSON with a parameter,
+    // it decides.
+    let yes = json!({"read": true, "write": true});
+    app.answer_as(&alice.did, 200, yes.clone(), "text/plain");
+    let said = authorize(&h, &did, &forum, Some(&alice), None).await;
+    assert_eq!(error(&said), (502, "UpstreamFailure"));
+    app.answer_as(&alice.did, 200, yes, "Application/JSON; charset=utf-8");
+    let said = authorize(&h, &did, &forum, Some(&alice), None).await;
+    assert_eq!(said.0, 200, "{}", said.1);
     // Nor one whose document names no such service.
     let nowhere = managing.replace("#forum", "#nowhere");
     make(

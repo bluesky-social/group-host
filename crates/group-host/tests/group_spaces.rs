@@ -311,7 +311,6 @@ async fn a_space_changes_under_its_policy() {
 
     // Refusals, for Alice, who may change any space.
     let elsewhere = format!("at:space/did:plc:elsewhere/{CALENDAR}/rides");
-    let none = calendar(&did, "none");
     for (space, body, refused) in [
         (
             rides.clone(),
@@ -328,15 +327,12 @@ async fn a_space_changes_under_its_policy() {
             json!({"space": rides}),
             (400, "InvalidRequest"),
         ),
+        // Another account's space, which a token for one of the group's
+        // does not reach.
         (
             rides.clone(),
             json!({"space": elsewhere, "policy": policy(json!([]))}),
-            (400, "SpaceNotFound"),
-        ),
-        (
-            rides.clone(),
-            json!({"space": none, "policy": policy(json!([]))}),
-            (400, "SpaceNotFound"),
+            (403, "ScopeMissing"),
         ),
         // A token for one space changes no other.
         (
@@ -862,11 +858,12 @@ async fn taking_a_writer_out_takes_its_scope_a_role_and_the_groups_space() {
     let token = signed["access_token"].as_str().unwrap();
     let said = app.call(&h, nsid, token, Some(&out)).await;
     assert_eq!(said.error(), (403, "ScopeMissing"));
-    // A space not the group's.
+    // A space not the group's, which a token for one of the group's does
+    // not reach.
     let theirs = meta_space(&hikers(&h, &carol).await);
     let body = json!({"space": theirs, "repo": bob.did});
     let said = method(&h, &alice, &did, &rides, "removeWriter", body).await;
-    assert_eq!(said.error(), (400, "SpaceNotFound"));
+    assert_eq!(said.error(), (403, "ScopeMissing"));
     // A member whose roles no longer change the space.
     let app = App::new("console");
     let token = app.token_for(&h, &alice, &did, &rides).await;

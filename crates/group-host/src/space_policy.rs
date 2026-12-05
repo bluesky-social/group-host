@@ -15,14 +15,13 @@
 use crate::Host;
 use crate::api::invalid;
 use crate::authority::Access;
-use crate::lexicons::lexicons;
 use crate::rbac::POLICY;
 use crate::xrpc::internal;
 use atproto::did;
 use atproto::service_auth::{self, Claims};
-use atproto_client::xrpc::{Auth, Xrpc};
+use atproto_client::xrpc::{Auth, Reply, Xrpc};
 use atproto_server::Error;
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, header::CONTENT_TYPE};
 use reqwest::Url;
 use serde_json::{Value, json};
 
@@ -90,9 +89,10 @@ pub fn publishes_members(policy: &Value) -> bool {
 }
 
 /// `policy`, one of atproto's, as kept: its defaults filled in, and what
-/// its lexicon does not define dropped. Any other policy is
-/// `UnsupportedPolicy`; one its lexicon refuses, or a memberspace's
-/// managing app that is no `did#service`, `InvalidRequest`.
+/// its lexicon does not define dropped, once its lexicon has checked it,
+/// as a method's input or an archive's reading does. Any other policy is
+/// `UnsupportedPolicy`; a memberspace's managing app that is no
+/// `did#service`, `InvalidRequest`.
 pub fn normalized(policy: &Value) -> Result<Value, Error> {
     let kind = policy["$type"].as_str().unwrap_or_default();
     if ![PERSONAL, MEMBER, MANAGED].contains(&kind) {
@@ -102,8 +102,6 @@ pub fn normalized(policy: &Value) -> Result<Value, Error> {
             format!("a space is kept under {POLICY}, {PERSONAL}, {MEMBER} or {MANAGED}"),
         ));
     }
-    let checked = lexicons().validate(kind, policy);
-    checked.map_err(|e| invalid(e.to_string()))?;
     let flag = |name: &str| json!(policy[name] == true);
     Ok(match kind {
         PERSONAL => json!({ "$type": kind }),
@@ -165,6 +163,14 @@ fn service_ref(app: &str) -> bool {
     (plc || web) && !fragment.is_empty() && allowed(first) && escapes.all(escaped)
 }
 
+/// Whether `reply` says, by its `Content-Type`, that its body is JSON.
+fn is_json(reply: &Reply) -> bool {
+    let kind = reply.headers.get(CONTENT_TYPE).map(HeaderValue::to_str);
+    let kind = kind.and_then(Result::ok).unwrap_or_default();
+    let kind = kind.split(';').next().unwrap_or_default().trim();
+    kind.eq_ignore_ascii_case("application/json")
+}
+
 fn undecided(why: impl std::fmt::Display) -> Error {
     Error::new(
         StatusCode::BAD_GATEWAY,
@@ -177,8 +183,8 @@ impl Host {
     /// Whether the managing app `app` of `authority`'s space at `uri` lets
     /// `repo` (none: anyone) do `access` there, `client` the app the
     /// reader proved it is, if it did. Asked afresh, as the authority, and
-    /// at its endpoint's origin; anything but its answer is
-    /// `UpstreamFailure`.
+    /// at its endpoint's origin; anything but its answer, JSON as
+    /// `application/json` says, is `UpstreamFailure`.
     pub(crate) async fn check_access(
         &self,
         (uri, authority, app): (&str, &str, &str),
@@ -206,10 +212,14 @@ impl Host {
         params.extend(client.map(|c| ("clientId", c)));
         let origin = endpoint.origin().ascii_serialization();
         let at = Xrpc::new(self.guarded.clone(), &origin).at_most(ANSWER_AT_MOST);
-        let said = at.query::<Value>(CHECK_ACCESS, &params, Some(&auth)).await;
+        let said = at.query_raw(CHECK_ACCESS, &params, Some(&auth)).await;
         let said = said.map_err(undecided)?;
-        let (Some(read), Some(write)) = (said["read"].as_bool(), said["write"].as_bool()) else {
-            return Err(undecided("its answer has no read and write"));
+        let json = is_json(&said);
+        let said: Value = serde_json::from_slice(&said.body).unwrap_or_default();
+        let (true, Some(read), Some(write)) =
+            (json, said["read"].as_bool(), said["write"].as_bool())
+        else {
+            return Err(undecided("its answer has no read and write, as JSON"));
         };
         Ok(match access {
             Access::Read => read,

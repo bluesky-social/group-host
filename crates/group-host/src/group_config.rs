@@ -11,7 +11,7 @@ use crate::api::invalid;
 use crate::blobs::PROFILE_IMAGES;
 use crate::group::{join_policy, members_space, meta_space, rkey_did};
 use crate::rbac::{NS, actions_for, roles_of};
-use crate::repo::Write;
+use crate::repo::{Asked, Write};
 use crate::xrpc::internal;
 use atproto::Cid;
 use atproto::syntax::is_tid;
@@ -62,7 +62,7 @@ impl Host {
 }
 
 /// Puts the group's record at `collection/rkey` in `space`, made or
-/// replaced: its URI and CID.
+/// replaced, as whatever is there makes the put: its URI and CID.
 pub(crate) async fn put_in(
     host: &Host,
     group: &str,
@@ -71,23 +71,18 @@ pub(crate) async fn put_in(
     rkey: &str,
     value: Value,
 ) -> Answer {
-    let current = host
-        .group_record(group, space, collection, rkey)
-        .map_err(internal)?;
     let (collection, rkey) = (collection.to_string(), rkey.to_string());
-    let write = match current {
-        Some(_) => Write::Update {
-            collection: collection.clone(),
-            rkey: rkey.clone(),
-            value,
-        },
-        None => Write::Create {
-            collection: collection.clone(),
-            rkey: rkey.clone(),
-            value,
-        },
+    let write = Write::Update {
+        collection: collection.clone(),
+        rkey: rkey.clone(),
+        value,
     };
-    host.space_write(group, space, &[write]).await?;
+    let puts = Asked {
+        put: true,
+        ..Asked::default()
+    };
+    host.space_write_asked(group, space, &[write], &puts)
+        .await?;
     let kept = host
         .store
         .space_record(group, space, &collection, &rkey)

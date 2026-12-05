@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 
 const FORUM: &str = "com.example.forum";
 const MEMBER: &str = "com.atproto.memberspace.policy";
+const MANAGED: &str = "com.atproto.managedspace.policy";
 const MEMBER_RECORD: &str = "com.atproto.memberspace.member";
 const PUBLISHED: &str = "com.atproto.space.policy";
 const STAR: &str = "application/vnd.dasl.star";
@@ -209,9 +210,9 @@ async fn a_space_goes_out_and_comes_back_as_archives() {
     )
     .await;
 
-    // An app that keeps the group's forums, for an admin.
+    // An app that keeps forums, every account's, for an admin.
     let scope = format!(
-        "atproto space:{FORUM}?manage=create&manage=update&manage=delete space:{FORUM}?collection=* space:{NS}.meta?manage=create&manage=update"
+        "atproto space:{FORUM}?authority=*&manage=create&manage=update&manage=delete space:{FORUM}?collection=* space:{NS}.meta?manage=create&manage=update"
     );
     let app = App::loopback(&scope);
     let signed = app.sign_in(&h, &alice, &did).await;
@@ -254,6 +255,10 @@ async fn a_space_goes_out_and_comes_back_as_archives() {
     )
     .await;
     assert_eq!((said.0, said.2.as_slice()), (200, &b""[..]));
+    // Out again as it came in, each writer at the space's revision it was
+    // kept at.
+    let (_, _, again) = call(&h, &app, token, &export, None).await;
+    assert_eq!(again, archive);
     let kept = h.host.store.space(&forum).unwrap().unwrap();
     assert_eq!(kept.policy, stored);
     assert_eq!(
@@ -314,9 +319,24 @@ async fn a_space_goes_out_and_comes_back_as_archives() {
     assert_eq!(paths, [format!("{PUBLISHED}/self")]);
 
     // Refused: not an archive, or not one; one of someone else's space or
-    // the group's own two; a policy of no kind the host keeps; a member
-    // that is no DID.
+    // the group's own two; a policy of no kind the host keeps, or of none,
+    // or one its lexicon refuses; a member that is no DID, or no member.
+    // The policy is read before the members, and a refusal keeps nothing.
     let theirs = at(&carol.did, "forum");
+    let fresh = at(&did, "fresh");
+    let member = |key: &str, value: Json| (format!("{MEMBER_RECORD}/{key}"), value);
+    let bob_member = || {
+        member(
+            &bob.did,
+            json!({"$type": MEMBER_RECORD, "read": true, "write": true}),
+        )
+    };
+    let archived = |policy: Json, state: &[(String, Json)]| {
+        let state: Vec<(&str, Json)> = state.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        meta_archive(&fresh, policy, &state)
+    };
+    let app_with_no_fragment =
+        json!({"$type": MANAGED, "managingApp": format!("did:plc:{}", "a".repeat(24))});
     let cases: Vec<(Vec<u8>, &str, (u16, String))> = vec![
         (
             archive.clone(),
@@ -331,7 +351,7 @@ async fn a_space_goes_out_and_comes_back_as_archives() {
         (
             meta_archive(&theirs, stored.clone(), &[]),
             STAR,
-            (403, "NotAuthorized".into()),
+            refused("NotAuthorized"),
         ),
         (
             meta_archive(&meta_space(&did), stored.clone(), &[]),
@@ -339,21 +359,51 @@ async fn a_space_goes_out_and_comes_back_as_archives() {
             refused("InvalidRequest"),
         ),
         (
-            meta_archive(&forum, json!({"$type": "com.example.policy"}), &[]),
+            archived(json!({"$type": "com.example.policy"}), &[]),
             STAR,
             refused("UnsupportedPolicy"),
         ),
         (
-            meta_archive(
-                &forum,
+            archived(json!({ "publicRead": true }), &[]),
+            STAR,
+            refused("InvalidSpaceMeta"),
+        ),
+        (
+            archived(json!({"$type": MEMBER, "publicRead": 1}), &[]),
+            STAR,
+            refused("InvalidSpaceMeta"),
+        ),
+        (
+            archived(
                 stored.clone(),
-                &[(
-                    &format!("{MEMBER_RECORD}/nobody"),
+                &[member(
+                    "nobody",
                     json!({"$type": MEMBER_RECORD, "read": true, "write": true}),
                 )],
             ),
             STAR,
             refused("InvalidSpaceMeta"),
+        ),
+        (
+            archived(
+                stored.clone(),
+                &[member(&bob.did, json!({"read": true, "write": true}))],
+            ),
+            STAR,
+            refused("InvalidSpaceMeta"),
+        ),
+        (
+            archived(
+                json!({"$type": "com.example.policy"}),
+                &[member("nobody", json!({}))],
+            ),
+            STAR,
+            refused("UnsupportedPolicy"),
+        ),
+        (
+            archived(app_with_no_fragment, &[bob_member()]),
+            STAR,
+            refused("InvalidRequest"),
         ),
     ];
     for (bytes, kind, wanted) in cases {
@@ -363,6 +413,10 @@ async fn a_space_goes_out_and_comes_back_as_archives() {
             "{kind}"
         );
     }
+    assert!(h.host.store.space(&fresh).unwrap().is_none());
+    let fine = archived(stored.clone(), &[bob_member()]);
+    let said = call(&h, &app, token, import, Some((&fine, STAR))).await;
+    assert_eq!(said.0, 200, "{}", String::from_utf8_lossy(&said.2));
     let import_repo = "com.atproto.space.importRepo";
     let other = at(&did, "other");
     let cases: Vec<(Vec<u8>, &str, (u16, String))> = vec![
@@ -435,7 +489,7 @@ async fn a_space_goes_out_and_comes_back_as_archives() {
         None,
     )
     .await;
-    assert_eq!(error(&said), refused("SpaceNotFound"));
+    assert_eq!(error(&said), refused("NotAuthorized"));
 
     // Alice no longer an admin: her app reads it no more, and brings
     // nothing in.

@@ -1243,7 +1243,7 @@ async fn brings_only_what_this_host_would_keep_as_its_policy_says() {
             ),
             "InvalidRequest",
         ),
-        // A policy its own lexicon refuses.
+        // A policy its own lexicon refuses, or of no type at all: no policy.
         (
             meta_archive(
                 &forum,
@@ -1251,11 +1251,11 @@ async fn brings_only_what_this_host_would_keep_as_its_policy_says() {
                 &[],
                 &[],
             ),
-            "InvalidRequest",
+            "InvalidArchive",
         ),
         (
             meta_archive(&forum, json!({"publicRead": true}), &[], &[]),
-            "UnsupportedPolicy",
+            "InvalidArchive",
         ),
         // Members are a memberspace's alone, each a DID, reading and writing said.
         (

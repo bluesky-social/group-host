@@ -12,10 +12,9 @@
 
 use crate::Host;
 use crate::api::{Params, invalid_cursor, page, paged, param};
-use crate::group_spaces::described;
+use crate::group_spaces::{described, governs, scoped_to_manage, scoped_to_read, space_ref};
 use crate::oauth_resource::{Acting, Refusal};
 use crate::space_policy::{MEMBER, publishes_members};
-use crate::token_writes::missing;
 use crate::xrpc::internal;
 use atproto::syntax;
 use atproto_server::Error;
@@ -35,15 +34,17 @@ const LIST: &str = "com.atproto.memberspace.listMembers";
 impl Host {
     /// The group's memberspace at `uri`, as `acting` would change it:
     /// with `manage=update` in its scope, and a role that may change it.
-    /// Else `SpaceNotFound`, `ScopeMissing`, `NotAuthorized` or, for a
-    /// space under another policy, `PolicyMismatch`.
+    /// Else, in atproto's order, `ScopeMissing`, `NotAuthorized` for
+    /// another account's space, `SpaceNotFound`; then `NotAuthorized` for
+    /// a member whose roles may not, or, for a space under another
+    /// policy, `PolicyMismatch`.
     fn changing_members(&self, acting: &Acting, uri: &str) -> Result<Value, Error> {
         let (group, member) = (&acting.grant.group, &acting.grant.member);
         self.active(group)?;
-        let (space, now) = self.own(group, uri)?;
-        if !acting.permissions.manages(&space, "update") {
-            return Err(missing(format!("space:{}?manage=update", space.kind)));
-        }
+        let space = space_ref(uri)?;
+        scoped_to_manage(acting, &space, "update")?;
+        governs(group, &space)?;
+        let now = self.kept_policy(uri)?;
         let roles = self.roles(group, member).map_err(internal)?;
         let asked = (&roles[..], "space.configure", "update");
         if !self.may_manage(group, member, &now, asked)? {
@@ -149,14 +150,14 @@ pub async fn list_members(
     Query(p): Query<Params>,
     headers: HeaderMap,
 ) -> Answer {
+    let uri = param(&p, "space")?;
+    let space = space_ref(uri)?;
+    let limit = page(&p, 100, 1000)?;
     let acting = host.acting(&headers, "GET", &format!("/xrpc/{LIST}"))?;
     let (group, member) = (&acting.grant.group, &acting.grant.member);
-    let uri = param(&p, "space")?;
-    let limit = page(&p, 100, 1000)?;
-    let (space, policy) = host.own(group, uri)?;
-    if !acting.permissions.space(&space, None, "read_self") {
-        return Err(missing(format!("space:{}?action=read_self", space.kind)).into());
-    }
+    scoped_to_read(&acting, &space)?;
+    governs(group, &space)?;
+    let policy = host.kept_policy(uri)?;
     let roles = host.roles(group, member).map_err(internal)?;
     if !host.sees(group, member, &roles, &policy)? {
         return Err(not_authorized("you do not read this space").into());

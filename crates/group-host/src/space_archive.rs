@@ -16,6 +16,7 @@
 use crate::Host;
 use crate::api::{Params, invalid, param};
 use crate::group::{members_space, meta_space};
+use crate::group_spaces::{governs, scoped_to_manage, scoped_to_read, space_ref};
 use crate::import_space::{ARCHIVE_AT_MOST, star_writes};
 use crate::migration::{space_meta, star_answer};
 use crate::oauth_resource::{Acting, Refusal};
@@ -50,13 +51,13 @@ pub async fn export_space_meta(
     Query(p): Query<Params>,
     headers: HeaderMap,
 ) -> Result<Response, Refusal> {
+    let uri = param(&p, "space")?;
+    let space = space_ref(uri)?;
     let acting = host.acting(&headers, "GET", "/xrpc/com.atproto.space.exportSpaceMeta")?;
     let (group, member) = (&acting.grant.group, &acting.grant.member);
-    let uri = param(&p, "space")?;
-    let (space, policy) = host.own(group, uri)?;
-    if !acting.permissions.space(&space, None, "read_self") {
-        return Err(missing(format!("space:{}?action=read_self", space.kind)).into());
-    }
+    scoped_to_read(&acting, &space)?;
+    governs(group, &space)?;
+    let policy = host.kept_policy(uri)?;
     let roles = host.roles(group, member).map_err(internal)?;
     if !host.sees(group, member, &roles, &policy)? {
         return Err(not_authorized("you do not read this space").into());
@@ -108,14 +109,11 @@ pub async fn import_space_meta(
     let meta = read_space_meta(&bytes).map_err(|e| bad("InvalidSpaceMeta", e.to_string()))?;
     let group = &acting.grant.group;
     let space = SpaceRef::parse(&meta.space).expect("a space the archive's reader checked");
-    if space.authority != *group {
-        return Err(not_authorized("that space is not the group's").into());
-    }
-    for op in ["create", "update"] {
-        if !acting.permissions.manages(&space, op) {
-            return Err(missing(format!("space:{}?manage={op}", space.kind)).into());
-        }
-    }
+    // Making the space and setting it, each asked of the scope, the
+    // space the group's once the first is.
+    scoped_to_manage(&acting, &space, "create")?;
+    governs(group, &space)?;
+    scoped_to_manage(&acting, &space, "update")?;
     host.bringing(&acting)?;
     let uri = host.take_space_meta(group, meta, true).map_err(as_meta)?;
     let logged = host.record(
