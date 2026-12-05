@@ -919,11 +919,20 @@ async fn the_group_clears_its_records_in_a_space() {
     let events = h.host.group_records(&did, &rides, "org.atgrp.event");
     assert_eq!(events.unwrap().len(), 2);
 
-    // Cleared in one commit, the published policy kept.
+    // Cleared in one commit, the published policy kept, and the repo's log
+    // of changes starting over from it, as a PDS's does.
+    let before = h.host.store.space_head(&did, &rides).unwrap().unwrap();
     let said = method(&h, &alice, &did, &rides, "clearRecords", clear.clone()).await;
     assert_eq!((said.status, said.body), (200, json!({})));
     let events = h.host.group_records(&did, &rides, "org.atgrp.event");
     assert_eq!(events.unwrap(), vec![]);
+    let (ops, head) = h
+        .host
+        .store
+        .space_ops(&did, &rides, ("", i64::MAX), 100)
+        .unwrap();
+    assert!(ops.is_empty(), "{ops:?}");
+    assert!(head.unwrap().rev > before.rev);
     assert_eq!(
         published(&h, &did, &rides),
         Some(json!({"$type": PUBLISHED, "policy": made}))

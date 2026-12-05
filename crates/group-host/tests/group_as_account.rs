@@ -242,6 +242,16 @@ async fn the_groups_session_reads_its_own_repo_in_a_space() {
         &format!("atproto space:{forum}?action=read"),
     )
     .await;
+    // Before it is made, there is nothing of the group's there to read.
+    let never = format!("at:space/{did}/{forum}/staff");
+    let one = format!(
+        "com.atproto.space.getRecord?space={never}&repo={did}&collection={forum}.post&rkey=a"
+    );
+    let said = app.call(&h, &one, &token, None).await;
+    assert_eq!(said.error(), (400, "RecordNotFound"), "{}", said.body);
+    let ops = format!("com.atproto.space.listRepoOps?space={never}&repo={did}");
+    let said = app.call(&h, &ops, &token, None).await;
+    assert_eq!(said.error(), (400, "RepoNotFound"), "{}", said.body);
     let admins = json!({"$type": "org.atgrp.policy", "grants": [{"role": "admin", "read": true}]});
     let made = make_space(&h, &alice, &did, forum, "staff", admins).await;
     let read = format!("com.atproto.space.listRecords?space={made}&repo={did}");

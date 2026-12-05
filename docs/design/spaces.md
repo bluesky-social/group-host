@@ -64,11 +64,11 @@ A group also keeps spaces as any account on a PDS does, under the
 space alpha's three policies, so an app built for those works with a
 group too:
 
-| Policy | Who reads | Whose writes it tracks |
-| --- | --- | --- |
-| `com.atproto.personalspace.policy` | the group alone | the group alone |
-| `com.atproto.memberspace.policy` | its members with `read`, or anyone with `publicRead` | its members with `write`, or anyone not listed with `publicWrite` |
-| `com.atproto.managedspace.policy` | as its managing app answers | as its managing app answers |
+| Policy                             | Who reads                                            | Whose writes it tracks                                            |
+| ---------------------------------- | ---------------------------------------------------- | ----------------------------------------------------------------- |
+| `com.atproto.personalspace.policy` | the group alone                                      | the group alone                                                   |
+| `com.atproto.memberspace.policy`   | its members with `read`, or anyone with `publicRead` | its members with `write`, or anyone not listed with `publicWrite` |
+| `com.atproto.managedspace.policy`  | as its managing app answers                          | as its managing app answers                                       |
 
 The host keeps such a policy as given, with its defaults filled in and
 any field its lexicon lacks dropped. A memberspace's members are its
@@ -123,7 +123,7 @@ and give `read`, `write` or `publicRead` only if they have it there.
 of a space's writer set until its next allowed write. `clearRecords`
 deletes the group's own records in a space as one commit of deletes,
 each checked as any delete is, and keeps the published policy and the
-index. It refuses the meta and members spaces, which hold the group
+index; the repo's log of changes starts over from it. It refuses the meta and members spaces, which hold the group
 itself.
 
 A space also goes out and comes back as atproto carries one between

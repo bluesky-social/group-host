@@ -181,14 +181,18 @@ async fn asked(host: &Host, p: &Params, headers: &HeaderMap, nsid: &str) -> Resu
                 return Err(missing(format!("space:{}?action=read_self", space.kind)).into());
             }
             // And a member who reads it now: in its own space as the policy
-            // says; in another's, one who may act as the group anywhere.
+            // says; in another's, one who may act as the group anywhere. In
+            // a space of its own never made, there is nothing to read, and
+            // the read answers so, as on a PDS.
             let (group, member) = (&acting.grant.group, &acting.grant.member);
             let uri = space.to_string();
-            let reads = match space.authority == *group {
-                true => host
-                    .member_reads(&uri, &host.hosted_space(&uri)?, member)
-                    .map_err(internal)?,
-                false => host.may_issue(group, member)?,
+            let hosted = host.store.space(&uri).map_err(internal)?;
+            let reads = match (space.authority == *group, hosted) {
+                (true, Some(hosted)) => {
+                    host.member_reads(&uri, &hosted, member).map_err(internal)?
+                }
+                (true, None) => true,
+                (false, _) => host.may_issue(group, member)?,
             };
             if !reads {
                 return Err(not_authorized().into());

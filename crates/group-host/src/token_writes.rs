@@ -543,7 +543,8 @@ impl Host {
 impl Host {
     /// Makes `writes` in `space`, at `uri`, as `acting`, as `put` has
     /// them, each as far as its scope and its member's roles reach and as
-    /// the host would keep it: whether a commit was made.
+    /// the host would keep it: whether a commit was made. A `fresh` commit
+    /// starts the repo's op log over, as clearing it does.
     pub(crate) async fn write_as(
         &self,
         acting: &Acting,
@@ -551,6 +552,7 @@ impl Host {
         space: &SpaceRef,
         writes: &[Write],
         put: bool,
+        fresh: bool,
     ) -> Result<bool, Error> {
         let group = &acting.grant.group;
         let members = uri == members_space(group);
@@ -562,6 +564,7 @@ impl Host {
         let allow = |w: &[Write]| self.may_space(acting, uri, space, w);
         let asked = Asked {
             put,
+            fresh,
             allow: Some(&allow),
             ..Asked::default()
         };
@@ -776,7 +779,8 @@ async fn space_writes(
         return Ok((asking, made, validate));
     }
     if host.there(acting, uri, space, &writes, put)? {
-        host.write_as(acting, uri, space, &writes, put).await?;
+        host.write_as(acting, uri, space, &writes, put, false)
+            .await?;
     }
     Ok((asking, writes, validate))
 }
@@ -905,7 +909,8 @@ pub async fn space_clear_records(
             host.write_invite(acting, space, write).await?;
         }
     } else {
-        host.write_as(acting, uri, space, &writes, false).await?;
+        host.write_as(acting, uri, space, &writes, false, true)
+            .await?;
     }
     Ok(Json(json!({})))
 }

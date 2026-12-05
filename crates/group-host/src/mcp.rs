@@ -749,7 +749,7 @@ impl Host {
             },
         };
         let writes = std::slice::from_ref(&write);
-        let written = self.write_as(&acting, uri, &space, writes, true);
+        let written = self.write_as(&acting, uri, &space, writes, true, false);
         written.await?;
         let (collection, rkey) = write.path();
         let mut out = json!({"uri": format!("{uri}/{group}/{collection}/{rkey}")});
