@@ -846,6 +846,8 @@ async fn command(
             };
             shown(&done, &members)
         }
+        // A method that answers nothing, done: nothing to print.
+        _ if done.is_null() => String::new(),
         _ => format!("{}\n", serde_json::to_string_pretty(&done)?),
     })
 }

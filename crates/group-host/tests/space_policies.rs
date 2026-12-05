@@ -334,7 +334,7 @@ async fn a_memberspace_lets_in_its_members() {
         {"did": carol.did, "read": true, "write": false},
     ]));
     let said = method(&h, &alice, &did, &forum, "memberspace.putMembers", them).await;
-    assert_eq!((said.status, &said.body), (200, &json!({})));
+    assert_eq!((said.status, &said.body), (200, &Json::Null));
     let mut listed = vec![
         json!({"did": bob.did, "read": true, "write": true}),
         json!({"did": carol.did, "read": true, "write": false}),
@@ -421,7 +421,7 @@ async fn a_memberspace_lets_in_its_members() {
     // Someone never on it is left as they were.
     let gone = json!({"space": forum, "dids": [bob.did, alice.did, bob.did]});
     let said = method(&h, &alice, &did, &forum, "memberspace.removeMembers", gone).await;
-    assert_eq!((said.status, &said.body), (200, &json!({})));
+    assert_eq!((said.status, &said.body), (200, &Json::Null));
     assert_eq!(record(&h, &did, &forum, MEMBER_RECORD, &bob.did), None);
     assert_eq!(writers(&h, &did, &forum), std::slice::from_ref(&alice.did));
     let said = members(&h, &alice, &did, &forum, "").await;

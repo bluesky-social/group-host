@@ -302,7 +302,7 @@ async fn a_group_that_approves_its_members_keeps_requests() {
             json!({"group": did, "member": dave.did})
         )
         .await,
-        (200, json!({}))
+        (200, Json::Null)
     );
     assert_eq!(
         ask(&h, &dave, "getJoinRequest", &format!("group={did}"))
@@ -326,7 +326,7 @@ async fn a_group_that_approves_its_members_keeps_requests() {
     call(&h, &dave, "requestJoin", json!({"group": did})).await;
     assert_eq!(
         call(&h, &dave, "cancelJoinRequest", json!({"group": did})).await,
-        (200, json!({}))
+        (200, Json::Null)
     );
     assert_eq!(
         error(&call(&h, &dave, "cancelJoinRequest", json!({"group": did})).await),

@@ -199,7 +199,7 @@ async fn starts_shows_and_runs_a_group() {
     );
     // A request turned down is no request at all.
     h.host.store.ask(&did, bob_did, None, 0).unwrap();
-    ok(&alice, &["join", "deny", &did, bob]).await;
+    assert_eq!(ok(&alice, &["join", "deny", &did, bob]).await, "");
     let said_so = fails(&alice, &["join", "deny", &did, bob]).await;
     assert!(said_so.contains("JoinRequestNotFound"), "{said_so}");
 }

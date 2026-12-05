@@ -989,7 +989,10 @@ async fn revoke(
             .send()
             .await
             .unwrap();
-    (res.status().as_u16(), res.json().await.unwrap())
+    (
+        res.status().as_u16(),
+        res.json().await.unwrap_or(Json::Null),
+    )
 }
 
 #[tokio::test]
@@ -1136,7 +1139,7 @@ async fn reads_no_more_with_a_credential_its_authority_revoked() {
     );
     assert_eq!(
         revoke(&f, &body, &a.did, &f.group, &a.key, lxm).await,
-        (200, json!({}))
+        (200, Json::Null)
     );
     let (headers, _) = signed(&f.syncer, &f.group, &f.kem, COMMIT_MAC);
     let got = read(

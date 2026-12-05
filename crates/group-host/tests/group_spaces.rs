@@ -277,7 +277,10 @@ async fn a_space_changes_under_its_policy() {
     let body = json!({"space": rides, "policy": next});
     let said = method(&h, &alice, &did, &rides, "updateSpace", body).await;
     assert_eq!(said.status, 200, "{}", said.body);
-    assert_eq!(said.body, json!({}));
+    // A procedure with no output answers nothing: no body, nor its type.
+    assert_eq!(said.body, Json::Null);
+    assert_eq!(said.headers.get("content-type"), None);
+    assert_eq!(said.headers["content-length"], "0");
     assert_eq!(h.host.store.space(&rides).unwrap().unwrap().policy, next);
     assert_eq!(
         published(&h, &did, &rides),
@@ -670,7 +673,7 @@ async fn an_admin_ends_a_space() {
     let keeper = App::new("console");
     let kept = keeper.token_for(&h, &alice, &did, &rides).await;
     let said = method(&h, &alice, &did, &rides, "deleteSpace", gone.clone()).await;
-    assert_eq!((said.status, said.body), (200, json!({})));
+    assert_eq!((said.status, said.body), (200, Json::Null));
     assert_eq!(entry(&h, &did, &rides), None);
     assert!(h.host.store.space(&rides).unwrap().is_none());
     assert!(h.host.store.space_head(&did, &rides).unwrap().is_none());
@@ -695,7 +698,7 @@ async fn an_admin_ends_a_space() {
     let said = keeper
         .call(&h, "com.atproto.space.deleteSpace", &kept, Some(&gone))
         .await;
-    assert_eq!((said.status, said.body), (200, json!({})));
+    assert_eq!((said.status, said.body), (200, Json::Null));
     let meta = meta_space(&did);
     let said = method(&h, &alice, &did, &meta, "deleteSpace", gone.clone()).await;
     assert_eq!(said.error(), (400, "SpaceNotFound"));
@@ -729,12 +732,12 @@ async fn an_admin_ends_a_space() {
     let said = app
         .call(&h, "com.atproto.space.deleteSpace", &token, Some(&body))
         .await;
-    assert_eq!((said.status, said.body), (200, json!({})));
+    assert_eq!((said.status, said.body), (200, Json::Null));
     assert!(h.host.store.space(&hidden).unwrap().is_none());
     let said = app
         .call(&h, "com.atproto.space.deleteSpace", &token, Some(&body))
         .await;
-    assert_eq!((said.status, said.body), (200, json!({})));
+    assert_eq!((said.status, said.body), (200, Json::Null));
 }
 
 #[tokio::test]
@@ -816,7 +819,7 @@ async fn an_admin_takes_a_writer_out_of_a_space() {
     let out = json!({"space": rides, "repo": bob.did});
     for _ in 0..2 {
         let said = method(&h, &alice, &did, &rides, "removeWriter", out.clone()).await;
-        assert_eq!((said.status, said.body), (200, json!({})));
+        assert_eq!((said.status, said.body), (200, Json::Null));
         assert_eq!(writers(&h, &rides), Vec::<String>::new());
     }
     let told = syncer

@@ -34,7 +34,8 @@ case (`--display-name` for `displayName`). A yes-or-no field is
 comma-separated (`member,admin`), and anything more is JSON
 (`--access '{"grants": []}'`). A person (`<member>`, `<person>`) can be
 a handle, which the command resolves. These commands print what the host
-answered as JSON, except `group show`, which prints lines. A write
+answered as JSON, except `group show`, which prints lines, and a command
+whose method answers nothing (`join deny`), which prints nothing. A write
 replaces the record whole and drops any field not given. The exceptions
 are `profile set`, which changes only the fields given (`""` removes
 one), and `role grant`, which adds to what a role's record grants, or

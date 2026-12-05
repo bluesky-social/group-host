@@ -41,6 +41,7 @@ pub mod logs;
 pub mod mcp;
 pub mod member_writes;
 pub mod memberspace;
+pub mod methods;
 pub mod migration;
 pub mod moderation;
 pub mod move_host;
@@ -637,6 +638,7 @@ pub(crate) fn routes(host: Arc<Host>) -> Router {
         .route("/.well-known/did.json", get(api::did_json))
         .route("/.well-known/atproto-did", get(api::atproto_did))
         .layer(axum::middleware::from_fn(lexicons::check))
+        .layer(axum::middleware::from_fn(methods::shape))
         .layer(axum::middleware::from_fn_with_state(
             host.clone(),
             group_domain::serve,

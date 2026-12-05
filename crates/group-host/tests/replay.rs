@@ -664,7 +664,7 @@ async fn the_console() {
         "updateSpace",
         &write("com.atproto.space.updateSpace", policy).await,
         200,
-        json!("<object>"),
+        json!("<none>"),
     );
     let cid = blob["ref"]["$link"].as_str().unwrap();
     let heard = send(
@@ -746,7 +746,7 @@ async fn the_console() {
         )
         .await,
         200,
-        json!("<object>"),
+        json!("<none>"),
     );
     act(carol, "org.atgrp.requestJoin", Some(json!({"group": g}))).await;
     let deny = json!({"group": g, "member": carol.did});
@@ -754,7 +754,7 @@ async fn the_console() {
         "denyJoinRequest",
         &act(alice, "org.atgrp.denyJoinRequest", Some(deny)).await,
         200,
-        json!("<object>"),
+        json!("<none>"),
     );
     // Invited again, Carol turns it down.
     as_group(
@@ -2269,7 +2269,7 @@ async fn grain() {
         Some(mine.clone()),
     )
     .await;
-    expect("cancelJoinRequest", &heard, 200, json!("<object>"));
+    expect("cancelJoinRequest", &heard, 200, json!("<none>"));
     let heard = view(
         carol,
         "POST",
@@ -2328,5 +2328,5 @@ async fn grain() {
         json!({"eventId": "<string>"}),
     );
     let heard = view(bob, "POST", "org.atgrp.leaveGroup", "", Some(mine)).await;
-    expect("leaveGroup", &heard, 200, json!("<object>"));
+    expect("leaveGroup", &heard, 200, json!("<none>"));
 }

@@ -253,7 +253,7 @@ async fn a_space_goes_out_and_comes_back_as_archives() {
         Some((&archive, &format!("{STAR}; charset=binary"))),
     )
     .await;
-    assert_eq!((said.0, said.2.as_slice()), (200, &b"{}"[..]));
+    assert_eq!((said.0, said.2.as_slice()), (200, &b""[..]));
     let kept = h.host.store.space(&forum).unwrap().unwrap();
     assert_eq!(kept.policy, stored);
     assert_eq!(

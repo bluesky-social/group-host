@@ -54,7 +54,8 @@ The host makes a tool's input schema from the lexicon of what it asks or
 writes, named in the Lexicon column below. The schema leaves out the
 group and the time a record was made, which the host fills in. A tool's
 description says what it does, then what that lexicon says. A method's
-result is the method's JSON. A write's result is the record's `uri`, plus
+result is the method's JSON, or `null` for one that answers nothing
+(`join_deny`). A write's result is the record's `uri`, plus
 its `cid` for a put. Each comes as text and, for an object, as
 `structuredContent`. A call the member's roles don't allow, or that the
 host refuses, comes back `isError: true`, with the text `<error>:

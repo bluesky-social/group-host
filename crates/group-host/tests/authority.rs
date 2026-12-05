@@ -628,7 +628,7 @@ async fn keeps_the_writers_repo_hosts_tell_it_of() {
     let first = rev(0);
     let body = wrote(&x.space, &x.alice.did, &first, &[1; 32]);
     let told = notify(&x, &x.alice.key, &x.alice.did, &aud, &body).await;
-    assert_eq!(told, (200, json!({})));
+    assert_eq!(told, (200, Json::Null));
     // The group writes there too, kept as it writes.
     let commit = host
         .space_write(&x.group, &x.space, &[create(RULE, "a", rule("A"))])
@@ -697,7 +697,7 @@ async fn keeps_the_writers_repo_hosts_tell_it_of() {
     // A newer write of hers puts her back.
     let later = wrote(&x.space, &x.alice.did, &rev(1), &[5; 32]);
     let told = notify(&x, &x.alice.key, &x.alice.did, &aud, &later).await;
-    assert_eq!(told, (200, json!({})));
+    assert_eq!(told, (200, Json::Null));
     let (_, all) = list_writers(&x, "", &headers).await;
     let back = all["repos"].as_array().unwrap()[1].clone();
     assert_eq!(back["$type"], REPO_WRITE);

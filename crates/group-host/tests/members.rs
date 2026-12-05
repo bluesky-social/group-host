@@ -774,7 +774,7 @@ async fn members_leave_but_the_last_who_runs_it_stays() {
         .unwrap();
     assert_eq!(
         call(&h, &bob, "leaveGroup", json!({"group": did})).await,
-        (200, json!({}))
+        (200, Json::Null)
     );
     assert_eq!(record(&h, &did, "membership", &bob.did), None);
     // And leaves its writer set.

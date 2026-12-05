@@ -26,13 +26,10 @@ use atproto_server::Error;
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use serde_json::{Value, json};
 use std::sync::Arc;
-
-/// The type of a STAR archive.
-const STAR: &str = "application/vnd.dasl.star";
 
 fn bad(error: &'static str, message: impl Into<String>) -> Error {
     Error::new(StatusCode::BAD_REQUEST, error, message)
@@ -65,16 +62,9 @@ pub async fn export_space_meta(
     Ok(star_answer(space_meta(&host, uri, &hosted, true)?))
 }
 
-/// The body of a request that brings an archive in, once it says it is
-/// one, read whole.
-async fn archive(headers: &HeaderMap, body: Body) -> Result<axum::body::Bytes, Error> {
-    let kind = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok());
-    let kind = kind.and_then(|k| k.split(';').next()).map(str::trim);
-    if !kind.is_some_and(|k| k.eq_ignore_ascii_case(STAR)) {
-        return Err(invalid(format!("an archive comes as {STAR}")));
-    }
+/// The body of a request that brings an archive in, read whole: its type
+/// was checked against the method's lexicon before ([`crate::methods`]).
+async fn archive(body: Body) -> Result<axum::body::Bytes, Error> {
     read_body(body, ARCHIVE_AT_MOST, "PayloadTooLarge").await
 }
 
@@ -110,7 +100,7 @@ pub async fn import_space_meta(
     body: Body,
 ) -> Result<Json<Value>, Refusal> {
     let acting = host.acting(&headers, "POST", "/xrpc/com.atproto.space.importSpaceMeta")?;
-    let bytes = archive(&headers, body).await?;
+    let bytes = archive(body).await?;
     let meta = read_space_meta(&bytes).map_err(|e| bad("InvalidSpaceMeta", e.to_string()))?;
     let group = &acting.grant.group;
     let space = SpaceRef::parse(&meta.space).expect("a space the archive's reader checked");
@@ -145,7 +135,7 @@ pub async fn import_repo(
     body: Body,
 ) -> Result<Json<Value>, Refusal> {
     let acting = host.acting(&headers, "POST", "/xrpc/com.atproto.space.importRepo")?;
-    let bytes = archive(&headers, body).await?;
+    let bytes = archive(body).await?;
     let (commit, records) = read_star(&bytes).map_err(|e| bad("InvalidRepoFile", e.to_string()))?;
     let (writes, whole) = star_writes(&commit, &records);
     if !whole {
