@@ -652,6 +652,7 @@ const SPACE_CID: &str = "SELECT cid FROM space_record WHERE did = ?1 AND space =
 const SPACE_PUT: &str = "INSERT INTO space_record (did, space, path, cid, value, rev) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (did, space, path) DO UPDATE SET cid = ?4, value = ?5, rev = ?6";
 const SPACE_DELETE: &str = "DELETE FROM space_record WHERE did = ?1 AND space = ?2 AND path = ?3";
 const SPACE_OP: &str = "INSERT INTO space_op (did, space, rev, idx, path, cid, prev) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+const SPACE_OPS_FORGET: &str = "DELETE FROM space_op WHERE did = ?1 AND space = ?2";
 const SPACE_LINKED: &str =
     "SELECT cid FROM space_record_blob WHERE did = ?1 AND space = ?2 AND path = ?3";
 const SPACE_UNLINK: &str =
@@ -1502,7 +1503,9 @@ impl Store {
     /// Moves `did`'s repo in `space` from `prev` (none for its first
     /// write) to `head`, with `changes`, each kept as an op, unless another
     /// write moved it first: none then, and nothing changes. Blobs are
-    /// linked and forgotten as [`Store::commit`] does.
+    /// linked and forgotten as [`Store::commit`] does. A `fresh` commit,
+    /// an import's, starts the repo's ops over from it: none kept, its own
+    /// or before.
     pub fn space_commit(
         &self,
         did: &str,
@@ -1510,6 +1513,7 @@ impl Store {
         prev: Option<&str>,
         head: &SpaceHead,
         changes: &[Change],
+        fresh: bool,
     ) -> Result<Option<Vec<Cid>>> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
@@ -1520,13 +1524,19 @@ impl Store {
         if moved? == 0 {
             return Ok(None);
         }
+        if fresh {
+            let forgot = tx.execute(SPACE_OPS_FORGET, params![did, space]);
+            forgot?;
+        }
         let mut unlinked = Vec::new();
         for (idx, change) in changes.iter().enumerate() {
             let path = format!("{}/{}", change.collection, change.rkey);
-            let before = tx.query_row(SPACE_CID, params![did, space, path], |r| {
-                r.get::<_, String>(0)
+            // A fresh commit keeps no op, so asks nothing of what was there.
+            let found = (!fresh).then(|| {
+                let found = tx.query_row(SPACE_CID, params![did, space, path], |r| r.get(0));
+                found.optional()
             });
-            let before = before.optional()?;
+            let before: Option<String> = found.transpose()?.flatten();
             let mut q = tx.prepare(SPACE_LINKED)?;
             let links = q.query_map(params![did, space, path], |r| Ok(cid(r.get(0)?)));
             unlinked.extend(links?.collect::<rusqlite::Result<Vec<_>>>()?);
@@ -1538,7 +1548,6 @@ impl Store {
                 let kept = tx.execute(KEEP_BLOB, params![did, blob.to_string()]);
                 kept?;
             }
-            let after = change.put.as_ref().map(|(cid, _)| cid.to_string());
             let done = match &change.put {
                 Some((cid, value)) => tx.execute(
                     SPACE_PUT,
@@ -1547,11 +1556,14 @@ impl Store {
                 None => tx.execute(SPACE_DELETE, params![did, space, path]),
             };
             done?;
-            let op = tx.execute(
-                SPACE_OP,
-                params![did, space, head.rev, idx as i64, path, after, before],
-            );
-            op?;
+            if !fresh {
+                let after = change.put.as_ref().map(|(cid, _)| cid.to_string());
+                let op = tx.execute(
+                    SPACE_OP,
+                    params![did, space, head.rev, idx as i64, path, after, before],
+                );
+                op?;
+            }
         }
         let mut orphans = Vec::new();
         for cid in unlinked {

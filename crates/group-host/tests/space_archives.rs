@@ -293,6 +293,25 @@ async fn a_space_goes_out_and_comes_back_as_archives() {
         published,
         Some(json!({"$type": PUBLISHED, "policy": stored}))
     );
+    // Its log of changes starts over from the import: the policy published
+    // again since, and nothing before.
+    let ops = format!("com.atproto.space.listRepoOps?space={forum}&repo={did}");
+    let (status, _, ops) = call(&h, &app, token, &ops, None).await;
+    assert_eq!(status, 200);
+    let ops: Json = serde_json::from_slice(&ops).unwrap();
+    let paths: Vec<String> = ops["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|op| {
+            format!(
+                "{}/{}",
+                op["collection"].as_str().unwrap(),
+                op["rkey"].as_str().unwrap()
+            )
+        })
+        .collect();
+    assert_eq!(paths, [format!("{PUBLISHED}/self")]);
 
     // Refused: not an archive, or not one; one of someone else's space or
     // the group's own two; a policy of no kind the host keeps; a member
@@ -420,4 +439,54 @@ async fn a_space_goes_out_and_comes_back_as_archives() {
     assert_eq!(error(&said), (403, "NotAuthorized".into()));
     let said = call(&h, &app, token, import_repo, Some((&repo, STAR))).await;
     assert_eq!(error(&said), (403, "NotAuthorized".into()));
+}
+
+#[tokio::test]
+async fn brings_its_repo_in_another_accounts_space() {
+    let h = start_reachable(&[]).await;
+    let (did, [alice, _, carol]) = group(&h).await;
+    let app = App::loopback(&format!("atproto space:{FORUM}?authority=*&collection=*"));
+    let signed = app.sign_in(&h, &alice, &did).await;
+    let token = signed["access_token"].as_str().unwrap();
+    let import_repo = "com.atproto.space.importRepo";
+
+    // Its repo in Carol's forum, a space this host does not keep: taken as
+    // the archive has it, and no policy of the group's published there.
+    let theirs = at(&carol.did, "forum");
+    let repo = repo_archive(
+        &did,
+        &theirs,
+        &[("com.example.post/1", note("hello"))],
+        None,
+    );
+    let said = call(&h, &app, token, import_repo, Some((&repo, STAR))).await;
+    assert_eq!(said.0, 200, "{}", String::from_utf8_lossy(&said.2));
+    let kept = h.host.group_record(&did, &theirs, "com.example.post", "1");
+    assert_eq!(kept.unwrap(), Some(note("hello")));
+    let published = h.host.group_record(&did, &theirs, PUBLISHED, "self");
+    assert_eq!(published.unwrap(), None);
+
+    // Written to since, then its own archive brought back in: a commit of
+    // its own, the records as they were, and its log starting over.
+    let put = json!({"repo": did, "space": theirs, "collection": "com.example.post", "rkey": "2", "record": note("again")});
+    let said = app
+        .call(&h, "com.atproto.space.putRecord", token, Some(&put))
+        .await;
+    assert_eq!(said.status, 200, "{}", said.body);
+    let query = format!("space={theirs}&repo={did}");
+    let get = format!("com.atproto.space.getRepo?{query}");
+    let (status, kind, archive) = call(&h, &app, token, &get, None).await;
+    assert_eq!((status, kind.as_str()), (200, STAR));
+    let before = h.host.store.space_head(&did, &theirs).unwrap().unwrap();
+    let said = call(&h, &app, token, import_repo, Some((&archive, STAR))).await;
+    assert_eq!(said.0, 200, "{}", String::from_utf8_lossy(&said.2));
+    let after = h.host.store.space_head(&did, &theirs).unwrap().unwrap();
+    assert!(after.rev > before.rev);
+    assert_eq!(after.state, before.state);
+    let ops = format!("com.atproto.space.listRepoOps?{query}");
+    let (status, _, ops) = call(&h, &app, token, &ops, None).await;
+    assert_eq!(status, 200);
+    let ops: Json = serde_json::from_slice(&ops).unwrap();
+    assert_eq!(ops["ops"], json!([]));
+    assert_eq!(ops["commit"]["rev"], json!(after.rev));
 }

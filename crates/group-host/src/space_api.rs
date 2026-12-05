@@ -13,8 +13,8 @@ use crate::token_writes::missing;
 use crate::xrpc::internal;
 use atproto::service_auth::{self, Claims};
 use atproto::space::{
-    COMMIT_MAC, Commit, LtHash, MacRequest, RECORD_MAC, SpaceRef, decapsulate, mac_headers,
-    read_accept_signature, record_header, star,
+    COMMIT_MAC, Commit, LtHash, MacRequest, RECORD_MAC, SpaceRecordUri, SpaceRef, decapsulate,
+    mac_headers, read_accept_signature, record_header, star,
 };
 use atproto::space_auth::{self, CLOCK_SKEW, CREDENTIAL_MAX_AGE, Expect, Kind, TokenError};
 use atproto::{Cid, drisl, syntax};
@@ -22,7 +22,7 @@ use atproto_client::service_auth::{Error as Unverified, verify_with};
 use atproto_server::Error;
 use axum::Json;
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, HeaderName, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -209,18 +209,24 @@ fn bad_cursor(message: &str) -> Error {
 
 /// The MAC of `profile` the request's `Accept-Signature` asks for. A read
 /// with a space credential must ask for one; the account's own session
-/// may ask for none.
+/// may ask for none, and a header that asks for none of `profile`, as one
+/// tagged otherwise or empty does, asks for none.
 fn mac(headers: &HeaderMap, asked: &Asked, profile: &'static str) -> Result<Option<Mac>, Error> {
-    let header = headers
-        .get("accept-signature")
-        .and_then(|v| v.to_str().ok());
-    if asked.session && header.is_none() {
-        return Ok(None);
-    }
-    let request = read_accept_signature(header.unwrap_or_default(), profile);
-    let request = request.map_err(|e| bad_mac(e.message()))?;
-    let request = request
-        .ok_or_else(|| bad_mac(format!("a MAC must be asked for with tag \"{profile}\"")))?;
+    let request = match headers.get("accept-signature").map(|v| v.to_str()) {
+        None => None,
+        Some(Err(_)) => return Err(bad_mac("an Accept-Signature that is not a Dictionary")),
+        Some(Ok(header)) => {
+            read_accept_signature(header, profile).map_err(|e| bad_mac(e.message()))?
+        }
+    };
+    let request = match (request, asked.session) {
+        (Some(request), _) => request,
+        (None, true) => return Ok(None),
+        (None, false) => {
+            let message = format!("a MAC must be asked for with tag \"{profile}\"");
+            return Err(bad_mac(message));
+        }
+    };
     let account = &asked.account;
     // The share is a P-256 key, as reading the request checked, and so is
     // every account's KEM key.
@@ -257,6 +263,16 @@ fn private(mut res: Response, vouched: Option<(&Mac, String)>) -> Response {
         }
     }
     res
+}
+
+/// The answer of a read that may vouch for what it answers, once it is
+/// past the reader's credential: varying with `Accept-Signature`
+/// whatever it says, a refusal of the MAC asked for too.
+fn varied(answer: Result<Response, Error>) -> Answer {
+    let mut res = answer.unwrap_or_else(IntoResponse::into_response);
+    let vary = res.headers_mut().entry(header::VARY);
+    vary.or_insert(HeaderValue::from_static("accept-signature"));
+    Ok(res)
 }
 
 /// The repo's commit, from its state.
@@ -315,13 +331,18 @@ pub async fn get_record(
     headers: HeaderMap,
 ) -> Answer {
     let asked = asked(&host, &p, &headers, "com.atproto.space.getRecord").await?;
-    let mac = mac(&headers, &asked, RECORD_MAC)?;
-    let (collection, rkey) = (param(&p, "collection")?, param(&p, "rkey")?);
+    varied(record(&host, &p, &headers, &asked))
+}
+
+/// One record, vouched for by its URI and CID if a MAC is asked for.
+fn record(host: &Host, p: &Params, headers: &HeaderMap, asked: &Asked) -> Result<Response, Error> {
+    let mac = mac(headers, asked, RECORD_MAC)?;
+    let (collection, rkey) = (param(p, "collection")?, param(p, "rkey")?);
     let found = host
         .store
         .space_record(&asked.account.did, &asked.space, collection, rkey)
         .map_err(internal)?;
-    let uri = uri(&asked, collection, rkey);
+    let uri = uri(asked, collection, rkey);
     let record = found.ok_or_else(|| {
         Error::new(
             StatusCode::BAD_REQUEST,
@@ -337,6 +358,16 @@ pub async fn get_record(
     ))
 }
 
+/// Where a `listRecords` cursor, a record's URI, starts the page: the
+/// paths of this repo's records below it. A client may build one for a
+/// key, whose record need not be there; any other is refused.
+fn below<'a>(cursor: &'a str, asked: &Asked) -> Result<&'a str, Error> {
+    let repo = format!("{}/{}/", asked.space, asked.account.did);
+    let named = SpaceRecordUri::parse(cursor).ok();
+    let path = named.and(cursor.strip_prefix(&repo));
+    path.ok_or_else(|| bad_cursor("the cursor is not a record of this repo"))
+}
+
 pub async fn list_records(
     State(host): State<Arc<Host>>,
     Query(p): Query<Params>,
@@ -345,14 +376,7 @@ pub async fn list_records(
     let asked = asked(&host, &p, &headers, "com.atproto.space.listRecords").await?;
     let limit = page(&p, 50, 1000)?;
     let flag = |name: &str| p.get(name).is_some_and(|v| v == "true");
-    let prefix = format!("{}/{}/", asked.space, asked.account.did);
-    let cursor = match p.get("cursor") {
-        None => None,
-        Some(c) => Some(
-            c.strip_prefix(&prefix)
-                .ok_or_else(|| bad_cursor("the cursor is not a record of this repo"))?,
-        ),
-    };
+    let cursor = p.get("cursor").map(|c| below(c, &asked)).transpose()?;
     let collection = p.get("collection").map(String::as_str);
     let did = &asked.account.did;
     let records = host
@@ -385,13 +409,17 @@ pub async fn get_repo(
     headers: HeaderMap,
 ) -> Answer {
     let asked = asked(&host, &p, &headers, "com.atproto.space.getRepo").await?;
-    let mac = mac(&headers, &asked, COMMIT_MAC)?;
-    let head = head(&host, &asked)?;
+    varied(repo_star(&host, &headers, &asked))
+}
+
+fn repo_star(host: &Host, headers: &HeaderMap, asked: &Asked) -> Result<Response, Error> {
+    let mac = mac(headers, asked, COMMIT_MAC)?;
+    let head = head(host, asked)?;
     let records = host
         .store
         .space_records(&asked.account.did, &asked.space)
         .map_err(internal)?;
-    let commit = commit(&asked, &head);
+    let commit = commit(asked, &head);
     let res = (
         [(header::CONTENT_TYPE, "application/vnd.dasl.star")],
         star(&commit, &records),
@@ -409,8 +437,12 @@ pub async fn get_latest_commit(
     headers: HeaderMap,
 ) -> Answer {
     let asked = asked(&host, &p, &headers, "com.atproto.space.getLatestCommit").await?;
-    let mac = mac(&headers, &asked, COMMIT_MAC)?;
-    let commit = commit(&asked, &head(&host, &asked)?);
+    varied(latest_commit(&host, &headers, &asked))
+}
+
+fn latest_commit(host: &Host, headers: &HeaderMap, asked: &Asked) -> Result<Response, Error> {
+    let mac = mac(headers, asked, COMMIT_MAC)?;
+    let commit = commit(asked, &head(host, asked)?);
     let body = json!({"commit": commit_json(&commit)});
     let vouched = commit.header().map_err(internal)?;
     Ok(private(
@@ -428,8 +460,17 @@ pub async fn list_repo_ops(
     headers: HeaderMap,
 ) -> Answer {
     let asked = asked(&host, &p, &headers, "com.atproto.space.listRepoOps").await?;
-    let mac = mac(&headers, &asked, COMMIT_MAC)?;
-    let limit = page(&p, 100, 1000)?;
+    varied(repo_ops(&host, &p, &headers, &asked))
+}
+
+fn repo_ops(
+    host: &Host,
+    p: &Params,
+    headers: &HeaderMap,
+    asked: &Asked,
+) -> Result<Response, Error> {
+    let mac = mac(headers, asked, COMMIT_MAC)?;
+    let limit = page(p, 100, 1000)?;
     let after = match p.get("cursor") {
         Some(c) => c
             .split_once('/')
@@ -443,7 +484,7 @@ pub async fn list_repo_ops(
         .space_ops(&asked.account.did, &asked.space, after, limit)
         .map_err(internal)?;
     let head = head.ok_or_else(|| no_repo_in(&asked.space))?;
-    let commit = commit(&asked, &head);
+    let commit = commit(asked, &head);
     // A full page may not be the end: a cursor to go on from.
     let cursor = ops
         .last()
@@ -502,6 +543,11 @@ pub async fn get_blob(
     let headers = [
         (header::CONTENT_TYPE, blob.mime_type),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+        // A download, never shown in place.
+        (
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{cid}\""),
+        ),
         (
             header::CONTENT_SECURITY_POLICY,
             "default-src 'none'; sandbox".to_string(),

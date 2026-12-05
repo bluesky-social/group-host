@@ -117,7 +117,7 @@ impl Host {
             .space_paths(&account.did, &uri)
             .map_err(internal)?;
         let writes = resolve(writes, &paths, asked)?;
-        if asked.put && writes.is_empty() {
+        if asked.put && !asked.fresh && writes.is_empty() {
             return Ok(None);
         }
         let mut changes = Vec::new();
@@ -149,7 +149,7 @@ impl Host {
         let prev = head.as_ref().map(|h| h.rev.as_str());
         let moved = self
             .store
-            .space_commit(&account.did, &uri, prev, &new, &changes);
+            .space_commit(&account.did, &uri, prev, &new, &changes, asked.fresh);
         let raced = format!("{did}'s repo in {uri} moved under a write");
         let orphans = moved
             .and_then(|moved| moved.context(raced))

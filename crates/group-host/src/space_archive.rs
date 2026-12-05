@@ -134,10 +134,11 @@ pub async fn import_space_meta(
     Ok(Json(json!({})))
 }
 
-/// `com.atproto.space.importRepo`, as the group: its repo in a space as a
-/// STAR archive has it, once its records are what its commit says, in
-/// place of the one kept; in a space of the group's own, its policy
-/// published again as it says.
+/// `com.atproto.space.importRepo`, as the group: its repo in a space, its
+/// own or another account's, as a STAR archive has it, once its records
+/// are what its commit says, in place of the one kept, a new commit with
+/// its log starting over; in a space of the group's own, which must be
+/// here, its policy published again as it says.
 pub async fn import_repo(
     State(host): State<Arc<Host>>,
     headers: HeaderMap,
@@ -146,6 +147,14 @@ pub async fn import_repo(
     let acting = host.acting(&headers, "POST", "/xrpc/com.atproto.space.importRepo")?;
     let bytes = archive(&headers, body).await?;
     let (commit, records) = read_star(&bytes).map_err(|e| bad("InvalidRepoFile", e.to_string()))?;
+    let (writes, whole) = star_writes(&commit, &records);
+    if !whole {
+        return Err(bad(
+            "InvalidRepoFile",
+            "its records are not what its commit says",
+        )
+        .into());
+    }
     let group = &acting.grant.group;
     if commit.repo != *group {
         return Err(bad("RepoMismatch", "that repo is not the group's").into());
@@ -164,27 +173,27 @@ pub async fn import_repo(
     }
     host.bringing(&acting)?;
     let uri = commit.space.clone();
-    // Its repo in someone else's space, an inbox, no scope reaches whole.
-    let hosted = host.store.space(&uri).map_err(internal)?;
-    let hosted = hosted.filter(|_| space.authority == *group);
-    let hosted = hosted.ok_or_else(|| {
-        bad(
-            "SpaceNotFound",
-            "no space of the group's: its space comes before its repo",
-        )
-    })?;
-    let (writes, whole) = star_writes(&commit, &records);
-    if !whole {
-        return Err(bad(
-            "InvalidRepoFile",
-            "its records are not what its commit says",
-        )
-        .into());
-    }
+    // A space of the group's own comes before its repo in it, its policy
+    // published again with it; another's is the group's repo alone.
+    let policy = match space.authority == *group {
+        true => {
+            let hosted = host.store.space(&uri).map_err(internal)?;
+            let hosted = hosted.ok_or_else(|| {
+                bad(
+                    "SpaceNotFound",
+                    "no space of the group's: its space comes before its repo",
+                )
+            })?;
+            Some(hosted.policy)
+        }
+        false => None,
+    };
     let held = records.keys().map(String::as_str).collect();
     host.keep_space_repo(group, commit, (writes, &held), true)?;
-    // The policy as it says, whatever the repo held.
-    host.publish_policy(group, &uri, &hosted.policy).await?;
+    if let Some(policy) = policy {
+        // The policy as it says, whatever the repo held.
+        host.publish_policy(group, &uri, &policy).await?;
+    }
     let logged = host.record(
         group,
         &acting.grant.member,

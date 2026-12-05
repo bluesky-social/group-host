@@ -418,6 +418,8 @@ async fn serves_a_repo_to_a_syncer_vouched_for() {
         )
         .await;
         assert_eq!(got.error(), (400, "InvalidSpaceMac".into()), "{nsid}");
+        // Its answer varies with what it asked, a refusal of it too.
+        assert_eq!(got.header("vary"), Some("accept-signature"), "{nsid}");
     }
 }
 
@@ -491,6 +493,28 @@ async fn lists_a_repos_records_a_page_at_a_time() {
         )
         .await;
     assert_eq!(got.error(), (400, "InvalidCursor".into()));
+    // A cursor a client builds for a key, a record URI whose record need
+    // not be there: the records below it.
+    let built = format!("{}/{}/{RULE}/a~", f.space, f.group);
+    let below = list(&f, format!("&cursor={built}")).await;
+    assert_eq!(
+        paths(&below),
+        [format!("{RULE}/a"), "org.atgrp.rule.x/a".into()]
+    );
+    // Not a record's URI, or another repo's: refused.
+    for cursor in [
+        format!("{}/{}/nope", f.space, f.group),
+        format!("{}/did:plc:other/{RULE}/a", f.space),
+    ] {
+        let (got, _) = f
+            .get(
+                "com.atproto.space.listRecords",
+                &format!("&cursor={cursor}"),
+                COMMIT_MAC,
+            )
+            .await;
+        assert_eq!(got.error(), (400, "InvalidCursor".into()), "{cursor}");
+    }
     let (got, _) = f
         .get("com.atproto.space.listRecords", "&limit=1001", COMMIT_MAC)
         .await;
@@ -637,6 +661,11 @@ async fn serves_and_lists_a_spaces_blobs() {
     assert_eq!(got.body, b"picture");
     assert_eq!(got.headers["content-type"], "image/png");
     assert_eq!(got.headers["x-content-type-options"], "nosniff");
+    // A download, named for its CID, never shown in place.
+    assert_eq!(
+        got.headers["content-disposition"],
+        format!("attachment; filename=\"{}\"", link(&picture))
+    );
     for cid in [
         link(&elsewhere),
         "bafkreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm".into(),
@@ -1159,7 +1188,7 @@ fn a_space_write_builds_on_the_revision_it_read() {
     let changes: [Change; 0] = [];
     assert!(
         store
-            .space_commit("did:plc:a", "s", None, &head, &changes)
+            .space_commit("did:plc:a", "s", None, &head, &changes, false)
             .unwrap()
             .is_some()
     );
@@ -1167,13 +1196,20 @@ fn a_space_write_builds_on_the_revision_it_read() {
     // changes nothing.
     assert!(
         store
-            .space_commit("did:plc:a", "s", None, &head, &changes)
+            .space_commit("did:plc:a", "s", None, &head, &changes, false)
             .unwrap()
             .is_none()
     );
     assert!(
         store
-            .space_commit("did:plc:a", "s", Some("2222222222222"), &head, &changes)
+            .space_commit(
+                "did:plc:a",
+                "s",
+                Some("2222222222222"),
+                &head,
+                &changes,
+                false
+            )
             .unwrap()
             .is_none()
     );

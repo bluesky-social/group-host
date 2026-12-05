@@ -15,6 +15,7 @@ use group_host::group::members_space;
 use group_host::oauth_scope::concrete;
 use group_host::permission_sets::Sets;
 use group_host::repo::Write;
+use reqwest::header::HeaderValue;
 use serde_json::{Value as Json, json};
 use std::sync::Arc;
 
@@ -180,6 +181,44 @@ async fn the_groups_session_reads_its_own_repo_in_a_space() {
     let latest = format!("com.atproto.space.getLatestCommit?{query}");
     let said = app.call(&h, &latest, &token, None).await;
     assert_eq!(said.body["commit"]["repo"], json!(did));
+    assert!(
+        said.headers["vary"]
+            .to_str()
+            .unwrap()
+            .contains("accept-signature")
+    );
+
+    // An Accept-Signature that asks for no MAC, tagged otherwise or empty,
+    // is answered with none; one that is no Dictionary is refused. Each
+    // answer varies with it.
+    let nsid = format!("com.atproto.space.getLatestCommit?{query}");
+    let ask = |value: HeaderValue| {
+        h.http
+            .get(format!("{}/xrpc/{nsid}", h.url))
+            .header("authorization", format!("DPoP {token}"))
+            .header("dpop", app.resource_proof(&h, "GET", &nsid, &token))
+            .header("accept-signature", value)
+    };
+    let token_tag = format!(
+        "mac=(\"atproto-space-commit\";sf);keyid=\"{}\";tag=atproto-space-commit",
+        carol.key.public().did_key()
+    );
+    for (value, status) in [
+        (token_tag.as_bytes(), 200),
+        (b"".as_slice(), 200),
+        (b"((".as_slice(), 400),
+        (b"mac=\xe9".as_slice(), 400),
+    ] {
+        let shown = String::from_utf8_lossy(value);
+        let said = app.said(ask(HeaderValue::from_bytes(value).unwrap())).await;
+        assert_eq!(said.status, status, "{shown}: {}", said.body);
+        assert_eq!(said.headers.get("signature"), None, "{shown}");
+        let vary = said.headers["vary"].to_str().unwrap();
+        assert!(vary.contains("accept-signature"), "{shown}: {vary}");
+        if status == 400 {
+            assert_eq!(said.error(), (400, "InvalidSpaceMac"));
+        }
+    }
 
     // Not another account's repo; nor a space its scope does not read.
     let others = format!(

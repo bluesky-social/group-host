@@ -291,6 +291,7 @@ impl Host {
             put: true,
             off: true,
             copied: true,
+            fresh: true,
             ..Asked::default()
         };
         self.space_commit(did, &space, &writes, &copied)?;

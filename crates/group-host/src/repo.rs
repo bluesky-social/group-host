@@ -92,6 +92,10 @@ pub struct Asked<'a> {
     /// Copied whole from another server: a record may hold a file that did
     /// not come with it, as one whose file was deleted does.
     pub copied: bool,
+    /// In a space, the repo starts over from these writes, as an import's
+    /// does: a revision made though they change nothing, and its ops kept
+    /// from it on, none before.
+    pub fresh: bool,
 }
 
 /// How many locks the groups' commits are spread over.
