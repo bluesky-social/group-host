@@ -4,6 +4,50 @@ What changed in each version of the group host, its console and the
 `opensocial` command for those who run and use them, from the change
 files in `.changeset/` (see `knope.toml`).
 
+## 0.14.0 (2026-12-05)
+
+### Features
+
+#### A group works in apps built for accounts' spaces
+
+An app that asks for another app's permission set gets that set's space permissions too, as far as the signing-in member's roles reach, where before it got none. A member who may act as the group anywhere (`repo:*`) lets an app write the group's own records in other accounts' spaces and read them with `getDelegationToken`, as an account on a PDS does. And the group's own session reads its own repo in a space (`listRecords`, `getRecord`, and the rest), as a PDS lets an account's session.
+
+### Fixes
+
+#### Clearing a space's records starts its log over, and a space never made reads as empty
+
+`com.atproto.space.clearRecords` now starts the group's repo's `listRepoOps` over from the clearing commit, as a PDS does. The group's own session reading its repo in a space of its own that was never made gets `RecordNotFound` or `RepoNotFound`, as on a PDS, where it got `SpaceNotFound`.
+
+#### A procedure with no output answers nothing, and a call made the wrong way is InvalidRequest
+
+A procedure whose lexicon names no output (`updateSpace`, `deleteSpace`, `removeWriter`, `putMembers`, `removeMembers`, `importSpaceMeta`, `importRepo`, `notifyRepoUpdate`, `notifyCredentialsRevoked`, `leaveGroup`, `cancelJoinRequest`, `denyJoinRequest`) answers 200 with an empty body, where it answered `{}`, as atproto's reference PDS does. A query asked by POST, a procedure by GET, or input with no `Content-Type` or one the method does not take, is refused as 400 `InvalidRequest` with an XRPC error, where the space methods answered a bare 405 or 415.
+
+#### Space delegation tokens and notifications are checked as the reference checks them
+
+`authorizeSpaceSync` spends a delegation token the moment it verifies, so one refused afterwards (for another space, a space never made, or a reader the space doesn't let in) can't be traded again. It no longer reads a token's `iat`, and takes one whose `exp` is up to an hour ahead. An empty `delegationToken` or `clientAttestation` is as none, either one given as anything but a string is `InvalidRequest`, and so is a `credentialKey` written uncompressed. The credentials and tokens the host signs carry a 32-digit `jti`.
+
+`notifyRepoUpdate` and `notifyCredentialsRevoked` refuse a token from a service of the account (`did#fragment`) rather than the account itself, and an OAuth token, refresh token or DPoP proof (`BadJwtType`). Service auth everywhere answers the reference's error names: `MissingJwt`, `JwtExpired`, `BadJwtSignature`, `AuthenticationRequired` for a signer whose key can't be read, and 400 `InvalidToken` for an `Authorization` header that isn't two words or names an unknown scheme. A space credential sent so is refused the same way, and one signed by no DID is `BadJwt`.
+
+#### The space policy methods answer as atproto's do
+
+Another account's space is refused `NotAuthorized` (400) by `getSpace`, `updateSpace`, `removeWriter`, `putMembers`, `removeMembers`, `listMembers`, `exportSpaceMeta`, `importSpaceMeta` and `deleteSpace`, once the scope reaches it, rather than `SpaceNotFound`. Each checks in atproto's order: a query's malformed `space` is `InvalidRequest` before its token is read, and `updateSpace` reads the policy before looking for the space. `removeWriter` refuses a `repo` that is no DID. `importSpaceMeta` reads the policy before the members, names a policy with no `$type` or one its lexicon refuses `InvalidSpaceMeta`, refuses a member with no `$type`, and keeps each writer's `spaceRev` as the archive gives it. Setting a published policy or members again makes a commit, even unchanged. A managing app answering `checkAccess` with JSON under another `Content-Type` is `UpstreamFailure`.
+
+#### Space reads and imports answer as a PDS does
+
+`importRepo` takes the group's repo in another account's space, its own archive of one included, where it answered `SpaceNotFound`, and an import starts the repo's `listRepoOps` over from it, as a new commit even when nothing changed. A read of the group's own repo in a space with an `Accept-Signature` that asks for no MAC (tagged otherwise, or empty) is answered without one instead of refused, and the four reads that vouch vary with `Accept-Signature` when they refuse, too. A `listRecords` cursor must be a record's URI in the repo asked. `getBlob` in a space answers as a download, `Content-Disposition: attachment` named for the blob's CID.
+
+#### Writes in a space are answered as a PDS answers them
+
+The group's writes to its repo in a space follow atproto's PDS. Bodies are held to its sizes, 1,000,000 bytes for a write and 150 KiB for `deleteRecord` and `clearRecords` (`PayloadTooLargeError`), a record to 1 MiB of DRISL, and `importRepo` to 5 MiB (`PayloadTooLarge`). A record without a `$type` takes its collection's, and a whole number written `1e3` or `1000.0` is an integer. `validate: true` refuses a record of an unknown lexicon, and `validate: false` answers no `validationStatus`. Writing over a record fails `RecordAlreadyExists`, an update or delete of none in `applyWrites` `RecordNotFound`, a write in a space of the group's own that isn't there `SpaceNotFound`, and a write of a published policy or member record `InvalidRequest`.
+
+#### A spent delegation token stays spent
+
+A delegation token traded at `com.atproto.space.authorizeSpaceSync` is kept as spent until it lapses, so it buys one credential. It was forgotten at the next signed-in app's call, and could be traded again.
+
+#### Syncers are registered and told as atproto's reference PDS does
+
+A syncer's endpoint is asked at its origin, so one with a path or a query confirms and hears of changes where it listens, and its confirmation must answer the challenge (16 random bytes in base32) as JSON. An endpoint the host won't ask, such as `ftp://` or a DID, fails `RegistrationNotConfirmed`, not `InvalidRequest`, and a space takes 64 registrations that haven't lapsed (`TooManyRegistrations`). `listWriters` no longer names each entry's `prevSpaceRev`. A notice that failed is first retried after 30 to 60 seconds, each wait cut by up to half at random, where it was 10 seconds. And deleting a space deleted already succeeds, telling no one again.
+
 ## 0.13.0 (2026-12-04)
 
 ### Features
