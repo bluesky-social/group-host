@@ -10,6 +10,7 @@ use crate::space::NOTIFY_REPO_UPDATE;
 use crate::space_api::{credential, forbidden, now, refused, service_caller};
 use crate::space_policy::Rule;
 use crate::store::{Registration, Space};
+use crate::time::now_millis;
 use crate::xrpc::internal;
 use atproto::lexicon::is_uri;
 use atproto::space::SpaceRef;
@@ -210,11 +211,14 @@ async fn delegated(host: &Host, token: &str, space: &SpaceRef) -> Result<space_a
     let refused = |m: String| bad("InvalidDelegationToken", m);
     let checked = service_auth::verify_delegation(&host.identity, token, now()).await;
     let checked = checked.map_err(|e| refused(e.to_string()))?;
-    // Kept while it could be taken: its `exp`, and the skew past it.
-    let until = (checked.exp + CLOCK_SKEW) as i64;
+    // Kept while it could be taken: its `exp`, and the skew past it. In
+    // milliseconds, as every single-use value is kept: a spend forgets
+    // whatever lapsed by its `now`, so a token kept in seconds would be
+    // forgotten at the next DPoP proof's spend, and taken again.
+    let until = (checked.exp + CLOCK_SKEW) as i64 * 1000;
     let spent = host
         .store
-        .spend(&checked.iss, &checked.jti, until, now() as i64);
+        .spend(&checked.iss, &checked.jti, until, now_millis() as i64);
     if !spent.map_err(internal)? {
         return Err(refused("the delegation token was used already".into()));
     }

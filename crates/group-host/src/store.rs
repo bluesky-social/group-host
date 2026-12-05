@@ -2398,7 +2398,8 @@ impl Store {
     }
 
     /// Spends `iss`'s token `jti`, good until `expires_at`: `false` if it
-    /// was spent already. Those lapsed by `now` are forgotten.
+    /// was spent already. Those lapsed by `now` are forgotten; both are in
+    /// milliseconds, for every kind of token kept here.
     pub fn spend(&self, iss: &str, jti: &str, expires_at: i64, now: i64) -> Result<bool> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;

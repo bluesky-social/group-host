@@ -357,6 +357,21 @@ async fn takes_a_delegation_token_once_whatever_its_iat() {
     assert_eq!(error(&said), (400, "InvalidRequest"));
     let (status, said) = authorize(&x.h, trade(&token)).await;
     assert_eq!(status, 200, "{said}");
+
+    // Still spent once the host has spent other single-use values since,
+    // a DPoP proof's or a client assertion's, as any signed-in app's call
+    // does: an hour to live is an hour kept.
+    let hour = forged(json!({"exp": now() + 3600}));
+    let (status, said) = authorize(&x.h, trade(&hour)).await;
+    assert_eq!(status, 200, "{said}");
+    let ms = group_host::time::now_millis() as i64;
+    assert!(
+        host.store
+            .spend("dpop:proof", "a jti", ms + 1000, ms)
+            .unwrap()
+    );
+    let said = authorize(&x.h, trade(&hour)).await;
+    assert_eq!(error(&said), (400, "InvalidDelegationToken"));
 }
 
 #[tokio::test]
