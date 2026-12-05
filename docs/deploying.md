@@ -130,7 +130,8 @@ You need a wildcard DNS record for the handle domain, a certificate for each han
 
 ```
 group.example.com {
-	request_body {
+	@notfirehose not path /xrpc/com.atproto.sync.subscribeRepos*
+	request_body @notfirehose {
 		max_size 60MB
 	}
 	@host path /xrpc/* /oauth/* /.well-known/* /img/*
@@ -152,7 +153,7 @@ group.example.com {
 }
 ```
 
-`lb_try_duration` holds each request through the second or two the host is down while it restarts. The body limit sits above the upload limit. How groups are named and made is in [Groups](design/groups.md).
+`lb_try_duration` holds each request through the second or two the host is down while it restarts. The body limit sits above the upload limit. It skips the firehose, since Caddy can't upgrade a request to a websocket once `request_body` wraps it, and then relays never hear from the host. How groups are named and made is in [Groups](design/groups.md).
 
 If you'd rather not give the proxy DNS credentials, it can get each handle's certificate the first time someone asks for it. Before it does, it asks the host at `/tls/ask?domain=<name>`. The host answers 200 for the address of a group that's on, and 404 for any other name under the handle domain. So nobody can spend the proxy's certificate limits on made-up names. In place of the wildcard block above:
 
@@ -191,6 +192,29 @@ https:// {
 ```
 
 Before it serves a group at its domain, the host checks that the domain reaches it by asking `https://<domain>/xrpc/com.atproto.server.describeServer` for its own DID. If your host can't reach its own public addresses from inside, it asks `DOMAIN_CHECK_AT` instead, with the domain as the `Host`.
+
+## A site at a group's address
+
+At a group's address, the host answers its own paths (`/.well-known/` and `/xrpc/`) and sends a visitor at `/` to the group's page in the console. Any other path gets a 404. To show a site of your own there, give the address a block of its own in the Caddyfile. Caddy picks the block that names the address over the wildcard, and gets its certificate as it would for any site it names. So it needs no DNS credentials and doesn't ask `/tls/ask`.
+
+The block keeps sending the host's paths to the host, so the handle still resolves and apps still reach the group. It serves everything else from a directory on the machine:
+
+```
+hikers.groups.example.com {
+	@host path /.well-known/* /xrpc/*
+	handle @host {
+		reverse_proxy group-host:2600
+	}
+	handle {
+		root * /srv/sites/hikers
+		file_server
+	}
+}
+```
+
+Put the site's `index.html` and the files it loads in `/srv/sites/hikers`. If Caddy runs in docker, mount that directory into its container. To send visitors somewhere else, put `redir https://hikers.example.org{uri}` in the last `handle` in place of `root` and `file_server`. To run an app there, put `reverse_proxy <app>:<port>` there instead.
+
+The same block works for a group's own domain, with the domain (`riders.org`) named in place of the address. The host answers that domain's `/.well-known/atproto-did` whether or not the group is switched on there.
 
 ## Letting people start groups
 
