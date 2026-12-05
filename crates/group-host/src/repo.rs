@@ -364,7 +364,7 @@ impl Host {
         let mut blocks = BTreeMap::new();
         for write in writes {
             let Checked { path, put, blobs } =
-                self.check(&account.did, write, &paths, asked.copied)?;
+                self.check(&account.did, write, &paths, asked.copied, false)?;
             new_blobs.extend(blobs.iter().copied());
             let prev = match &put {
                 Some((cid, bytes)) => {
@@ -419,13 +419,16 @@ impl Host {
     /// `write` to `did`'s records, now at `paths`, checked: its path is a
     /// record's, a create's free and an update's or delete's taken, its
     /// record one by the data model of its collection's `$type`, and each
-    /// blob it references uploaded to `did`, or, `copied`, left out.
+    /// blob it references uploaded to `did`, or, `copied`, left out. In a
+    /// `space`, a path taken or free when it should not be is refused by
+    /// its name, as atproto's space methods name it.
     pub(crate) fn check(
         &self,
         did: &str,
         write: &Write,
         paths: &BTreeMap<String, Cid>,
         copied: bool,
+        space: bool,
     ) -> Result<Checked, Error> {
         let (collection, rkey) = write.path();
         let (value, exists) = match write {
@@ -440,12 +443,15 @@ impl Host {
         }
         let path = format!("{collection}/{rkey}");
         if paths.contains_key(&path) != exists {
-            let what = if exists {
-                "no record at"
-            } else {
-                "a record already at"
+            let (name, what) = match exists {
+                true => ("RecordNotFound", "no record at"),
+                false => ("RecordAlreadyExists", "a record already at"),
             };
-            return Err(invalid(format!("there is {what} {path}")));
+            let said = format!("there is {what} {path}");
+            return Err(match space {
+                true => Error::new(StatusCode::BAD_REQUEST, name, said),
+                false => invalid(said),
+            });
         }
         let put = value.map(|v| record(collection, v)).transpose()?;
         // A record may reference only blobs uploaded to its account.

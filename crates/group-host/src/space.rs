@@ -123,7 +123,7 @@ impl Host {
         let mut changes = Vec::new();
         for write in &writes {
             let Checked { path, put, blobs } =
-                self.check(&account.did, write, &paths, asked.copied)?;
+                self.check(&account.did, write, &paths, asked.copied, true)?;
             let (collection, rkey) = write.path();
             let prev = match &put {
                 Some((cid, _)) => paths.insert(path, *cid),

@@ -450,7 +450,8 @@ async fn the_host_alone_writes_a_policy_and_the_index() {
             json!({"$type": PUBLISHED, "policy": policy(json!([]))}),
         )
         .await;
-    assert_eq!(said.error(), (403, "ScopeMissing"));
+    // A published policy is never a record to write, whatever the scope.
+    assert_eq!(said.error(), (400, "InvalidRequest"));
     let token = app.token_for(&h, &alice, &did, &members).await;
     let index = format!("{NS}.space");
     let said = app

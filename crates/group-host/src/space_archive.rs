@@ -31,6 +31,9 @@ use axum::response::Response;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+/// The most bytes the group's repo in a space may come as, as atproto's
+/// PDS takes one by default.
+const REPO_AT_MOST: u64 = 5 * 1024 * 1024;
 fn bad(error: &'static str, message: impl Into<String>) -> Error {
     Error::new(StatusCode::BAD_REQUEST, error, message)
 }
@@ -62,10 +65,11 @@ pub async fn export_space_meta(
     Ok(star_answer(space_meta(&host, uri, &hosted, true)?))
 }
 
-/// The body of a request that brings an archive in, read whole: its type
-/// was checked against the method's lexicon before ([`crate::methods`]).
-async fn archive(body: Body) -> Result<axum::body::Bytes, Error> {
-    read_body(body, ARCHIVE_AT_MOST, "PayloadTooLarge").await
+/// The body of a request that brings an archive in, read whole up to
+/// `limit` bytes: its type was checked against the method's lexicon
+/// before ([`crate::methods`]).
+async fn archive(body: Body, limit: u64) -> Result<axum::body::Bytes, Error> {
+    read_body(body, limit, "PayloadTooLarge").await
 }
 
 impl Host {
@@ -100,7 +104,7 @@ pub async fn import_space_meta(
     body: Body,
 ) -> Result<Json<Value>, Refusal> {
     let acting = host.acting(&headers, "POST", "/xrpc/com.atproto.space.importSpaceMeta")?;
-    let bytes = archive(body).await?;
+    let bytes = archive(body, ARCHIVE_AT_MOST).await?;
     let meta = read_space_meta(&bytes).map_err(|e| bad("InvalidSpaceMeta", e.to_string()))?;
     let group = &acting.grant.group;
     let space = SpaceRef::parse(&meta.space).expect("a space the archive's reader checked");
@@ -135,7 +139,7 @@ pub async fn import_repo(
     body: Body,
 ) -> Result<Json<Value>, Refusal> {
     let acting = host.acting(&headers, "POST", "/xrpc/com.atproto.space.importRepo")?;
-    let bytes = archive(body).await?;
+    let bytes = archive(body, REPO_AT_MOST).await?;
     let (commit, records) = read_star(&bytes).map_err(|e| bad("InvalidRepoFile", e.to_string()))?;
     let (writes, whole) = star_writes(&commit, &records);
     if !whole {

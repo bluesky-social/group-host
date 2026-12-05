@@ -407,7 +407,7 @@ async fn a_memberspace_lets_in_its_members() {
     // Nobody writes the published members themselves.
     let body = json!({"repo": did, "space": forum, "collection": MEMBER_RECORD, "rkey": bob.did, "record": {"$type": MEMBER_RECORD, "read": true, "write": true}});
     let said = method(&h, &alice, &did, &forum, "space.putRecord", body).await;
-    assert_eq!(said.error(), (403, "Forbidden"));
+    assert_eq!(said.error(), (400, "InvalidRequest"));
 
     // Anyone writing, if it says so, but a member it lets write no more.
     let anyone = json!({"$type": MEMBER, "publicWrite": true, "publishMembers": true});

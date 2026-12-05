@@ -620,7 +620,10 @@ async fn writes_the_groups_spaces_within_its_scope() {
     assert_eq!(call("deleteRecord", gone).await.body, json!({}));
     // Never the record that says who reads it, nor the index.
     let policy = json!({"repo": did, "space": calendar, "collection": "com.atproto.space.policy", "rkey": "self", "record": {"$type": "com.atproto.space.policy", "policy": {"$type": format!("{NS}.policy"), "grants": []}}});
-    assert_eq!(call("putRecord", policy).await.error(), (403, "Forbidden"));
+    assert_eq!(
+        call("putRecord", policy).await.error(),
+        (400, "InvalidRequest")
+    );
 }
 
 #[tokio::test]

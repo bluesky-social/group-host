@@ -26,8 +26,9 @@ label ([moderating](https://atproto.com/guides/moderating-spaces)).
 
 Apps find a group's other spaces in members, where each one not
 `unlisted` has an `org.atgrp.space` record in the group's repo. The
-host keeps that list. Nobody writes it or a `com.atproto.space.policy`
-as a record, so both change only through the space methods. While meta
+host keeps that list. Nobody writes it, a `com.atproto.space.policy` or
+a `com.atproto.memberspace.member` as a record, so each changes only
+through the space methods. While meta
 is `publicRead`, the group's public repo holds an empty
 `org.atgrp.declaration`.
 

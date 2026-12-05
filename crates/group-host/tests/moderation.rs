@@ -737,6 +737,7 @@ async fn holds_each_label_to_the_action_it_needs() {
     }
     let mut other = write("x");
     other["collection"] = json!("com.example.event");
+    other["record"] = json!({"$type": "com.example.event"});
     let said = app.call(&h, nsid, &token, Some(&other)).await;
     assert_eq!(said.status, 403, "{}", said.body);
     let members = members_space(&did);

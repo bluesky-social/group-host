@@ -407,6 +407,15 @@ async fn a_space_goes_out_and_comes_back_as_archives() {
             "{kind}"
         );
     }
+    // An archive is read up to 5 MiB: one longer is too large, one of
+    // exactly that read, and its bytes after the end refused.
+    let mut big = repo.clone();
+    big.resize(5 * 1024 * 1024 + 1, 0);
+    let said = call(&h, &app, token, import_repo, Some((&big, STAR))).await;
+    assert_eq!(error(&said), (413, "PayloadTooLarge".into()));
+    big.pop();
+    let said = call(&h, &app, token, import_repo, Some((&big, STAR))).await;
+    assert_eq!(error(&said), refused("InvalidRepoFile"));
     // A token for another space reads and brings none of this one.
     let console = App::new("console");
     let elsewhere = console
