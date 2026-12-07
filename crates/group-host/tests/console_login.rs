@@ -508,7 +508,7 @@ async fn refuses_a_sign_in_it_cannot_trust() {
     let state = pds.pushed.lock().unwrap().last().unwrap()["state"].clone();
     let store = &h.host.store;
     let mut waiting = store.take_request(&state).unwrap().unwrap();
-    waiting.started -= atproto_client::oauth::PENDING_FOR + 1;
+    waiting.started -= atproto_client::oauth::PENDING_FOR.as_secs() + 1;
     store.put_request(&state, &waiting).unwrap();
     let back = b
         .get(location(&approved))

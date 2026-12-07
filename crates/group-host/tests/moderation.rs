@@ -1648,7 +1648,9 @@ async fn shows_a_moderator_what_was_taken_down_where_they_review_it() {
         let none = reviewed_file(&h, &alice, &did, subject, map).await;
         assert_eq!(none.error(), (400, "NotFound".into()));
     }
-    let bad = reviewed_file(&h, &alice, &did, &ride, "bafynotacid").await;
+    // A CID the lexicon takes (version 0), which no file's is.
+    let v0 = "QmbWqxBEKC3P8tqsKc98xmWNzrzDtRLMiMPL8wBuTGsMnR";
+    let bad = reviewed_file(&h, &alice, &did, &ride, v0).await;
     assert_eq!(bad.error(), (400, "InvalidRequest".into()));
     let elsewhere = "at:space/did:plc:x/a.b/c/did:plc:y/a.b/c";
     let elsewhere = reviewed_file(&h, &alice, &did, elsewhere, map).await;

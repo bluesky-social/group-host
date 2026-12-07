@@ -70,7 +70,7 @@ const OTHERS: &str = "group_host_accounts";
 const MOST: usize = 4;
 /// How long a sign-in lasts, and how long approving one may take.
 const LASTS: i64 = 30 * 86_400_000;
-const TAKES: i64 = login::PENDING_FOR as i64 * 1000;
+const TAKES: i64 = login::PENDING_FOR.as_millis() as i64;
 /// The console's key, as its client metadata names it.
 const KID: &str = "console";
 
@@ -108,7 +108,7 @@ impl Store {
     pub fn put_request(&self, state: &str, p: &login::Pending) -> anyhow::Result<()> {
         let started = i64::try_from(p.started)?;
         let conn = self.conn();
-        let lapsed = started - login::PENDING_FOR as i64;
+        let lapsed = started - login::PENDING_FOR.as_secs() as i64;
         conn.execute("DELETE FROM console_request WHERE started < ?1", [lapsed])?;
         let values = params![state, serde_json::to_string(p)?, started];
         conn.execute(PUT_REQUEST, values)?;

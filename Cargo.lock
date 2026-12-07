@@ -83,9 +83,9 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "atproto"
-version = "0.7.2"
+version = "0.8.1"
 source = "sparse+https://knotless.dev/cargo/did:plc:bcgltzqazw5tb6k2g3ttenbj/3mzr5vldibtui/"
-checksum = "a11098aa1f362020c9a50255b03a6cbe30be6fb11544ac67ee0c2a2341a928b1"
+checksum = "46a2b74da026bacda0659844e2f52895b0f1b91d6dd47709b209da69722e0ffb"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -102,9 +102,9 @@ dependencies = [
 
 [[package]]
 name = "atproto-client"
-version = "0.12.0"
+version = "0.14.0"
 source = "sparse+https://knotless.dev/cargo/did:plc:bcgltzqazw5tb6k2g3ttenbj/3mzr5vldibtui/"
-checksum = "4a22de18f140dee3df7ed097429bc8fad4d4e4e8c24be698f6b43635d7fd1379"
+checksum = "5f3a8180ecb332f7b9c81ce95d33ac9ace0d603775559321d8fd9293323b693d"
 dependencies = [
  "atproto",
  "bytes",
@@ -122,17 +122,19 @@ dependencies = [
 
 [[package]]
 name = "atproto-server"
-version = "0.4.0"
+version = "0.6.0"
 source = "sparse+https://knotless.dev/cargo/did:plc:bcgltzqazw5tb6k2g3ttenbj/3mzr5vldibtui/"
-checksum = "1f285c607fe91d7f70d24229ca80bed85e5d5d8aed31b96ccb8e03c511c9fd0c"
+checksum = "952112873b711ca3b1206246b06b23de482ebc40b34763d61b11176493d4a11c"
 dependencies = [
  "atproto",
  "atproto-client",
  "axum",
+ "futures-util",
  "http-body",
  "http-body-util",
  "serde",
  "serde_json",
+ "tower-service",
 ]
 
 [[package]]

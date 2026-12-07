@@ -277,7 +277,10 @@ async fn prepares_only_for_one_who_configures_and_exports_only_with_the_token() 
             "group={did}&token={token}&part=repo&space=at:space/{}/x.y.z/k",
             bob.did
         ),
-        format!("group={did}&token={token}&part=blob&cid=nonsense"),
+        // A CID the lexicon takes (version 0), which no blob's is.
+        format!(
+            "group={did}&token={token}&part=blob&cid=QmbWqxBEKC3P8tqsKc98xmWNzrzDtRLMiMPL8wBuTGsMnR"
+        ),
     ] {
         assert_eq!(export(q.clone()).await.0, 400, "{q}");
     }

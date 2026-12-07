@@ -163,7 +163,8 @@ async fn indexes_a_member_writing_at_another_host() {
     let got = read(
         &a,
         &lxm,
-        &format!("{query}&repo={bob}&cid=bafynotacid"),
+        // A CID the lexicon takes (version 0), which no file's is.
+        &format!("{query}&repo={bob}&cid=QmbWqxBEKC3P8tqsKc98xmWNzrzDtRLMiMPL8wBuTGsMnR"),
         &[auth(&a, &alice, &lxm)],
     )
     .await;
