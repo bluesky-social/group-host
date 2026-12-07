@@ -49,6 +49,10 @@ pub struct Config {
     /// anyone. A founder is admitted by an invite code or by an operator;
     /// `HOST_ADMINS` always are.
     pub invite_required: bool,
+    /// Labels no new group may take as its address, as its deployment
+    /// uses them for something else ([`crate::reserved`]),
+    /// `RESERVED_ADDRESSES`, comma-separated, in lower case.
+    pub reserved_addresses: Vec<String>,
     /// The relays asked to read this host's firehose, `PDS_CRAWLERS`,
     /// comma-separated.
     pub crawlers: Vec<String>,
@@ -291,6 +295,17 @@ impl Config {
             None => 50 * 1024 * 1024,
         };
         let provisioning_clients = list("PROVISIONING_CLIENTS");
+        let reserved_addresses = list("RESERVED_ADDRESSES");
+        if let Some(n) = reserved_addresses
+            .iter()
+            .find(|n| !crate::reserved::is_label(n))
+        {
+            bail!("RESERVED_ADDRESSES takes labels of letters, digits and dashes, not {n}");
+        }
+        let reserved_addresses = reserved_addresses
+            .iter()
+            .map(|n| n.to_ascii_lowercase())
+            .collect();
         let actor_search = match var("ACTOR_SEARCH") {
             Some(s) if s == "plc" || reqwest::Url::parse(&s).is_ok() => s,
             Some(s) => bail!("ACTOR_SEARCH is neither plc nor a URL: {s}"),
@@ -339,6 +354,7 @@ impl Config {
             handle_resolvers,
             dns_servers,
             invite_required,
+            reserved_addresses,
             crawlers,
             blob_upload_limit,
             console_url,

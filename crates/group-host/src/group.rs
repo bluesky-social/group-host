@@ -208,6 +208,13 @@ impl Host {
     pub async fn create_group(&self, new: &NewGroup) -> Result<Made, Error> {
         self.founding(&new.founder)?;
         let shape = shape(new)?;
+        if self.reserved_address(&new.handle) {
+            return Err(Error::new(
+                StatusCode::BAD_REQUEST,
+                "HandleTaken",
+                format!("{} is reserved", new.handle.to_ascii_lowercase()),
+            ));
+        }
         let did = self.create_account(&new.handle).await.map_err(|e| {
             if e.error == "HandleNotAvailable" {
                 Error::new(e.status, "HandleTaken", e.message)

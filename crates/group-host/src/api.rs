@@ -97,8 +97,8 @@ fn view(did: &str, r: &Record) -> Value {
 }
 
 /// Whether an address under this host's domain is free for a new group:
-/// no account's handle here, nor kept by a group as its address. Anyone
-/// may ask, as anyone may resolve a handle.
+/// no account's handle here, nor kept by a group as its address, nor
+/// reserved. Anyone may ask, as anyone may resolve a handle.
 pub async fn check_address(State(host): State<Arc<Host>>, Query(p): Query<Params>) -> Answer {
     let address = param(&p, "address")?.to_ascii_lowercase();
     let label = address.strip_suffix(&host.config.handle_domain);
@@ -109,7 +109,7 @@ pub async fn check_address(State(host): State<Arc<Host>>, Query(p): Query<Params
             host.config.handle_domain
         )));
     }
-    let available = !host.held_here(&address)?;
+    let available = !host.held_here(&address)? && !host.reserved_address(&address);
     Ok(Json(json!({ "address": address, "available": available })))
 }
 

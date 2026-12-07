@@ -3,7 +3,8 @@
 The host reads its environment when it starts (`crates/group-host/src/config.rs`).
 It refuses to start, and says which variable is wrong, on a `PORT` that
 isn't a port, a `PUBLIC_URL` that isn't an `http` or `https` origin, a
-`HANDLE_DOMAIN` without a leading dot, a `DID_WEB_SCHEME` other than
+`HANDLE_DOMAIN` without a leading dot, a `RESERVED_ADDRESSES` item that isn't
+one label of letters, digits and dashes, a `DID_WEB_SCHEME` other than
 `https` or `http`, a `BLOB_UPLOAD_LIMIT` or `LOGS_KEEP` that isn't a
 number, a `CONSOLE_URL` that isn't a URL, a `RATE_LIMITS` other than
 `on` or `off`, or any of [how it shows itself](#how-it-shows-itself)
@@ -17,6 +18,7 @@ item of spaces and a trailing `/`.
 | `PUBLIC_URL` | its origin, an `http` or `https` address with no path. On `https`, the host asks a server that someone else names (a `did:web`'s host, a handle's, the PDS or service a DID document names, an OAuth client's metadata, a syncer's endpoint, a group's own domain) only over `https`, at public addresses, and follows no redirect. On `http`, it takes itself to be on a network of test servers, and asks those over `http` too, at any address | `http://localhost:<PORT>` |
 | `SERVICE_DID` | its own DID | `did:web:` of `PUBLIC_URL`'s host, a port as `%3A` |
 | `HANDLE_DOMAIN` | the domain it makes groups' handles under, with its leading dot | `.test` |
+| `RESERVED_ADDRESSES` | labels under `HANDLE_DOMAIN` that the deployment uses for something else (`www,pds,plc`), comma-separated and in any case, which no new group may take as its address: `createGroup` and `provisionGroup` refuse one as `HandleTaken`, and `checkAddress` says it is not available. A group that has its address keeps it | none |
 | `DATA_DIR` | where it keeps its database (`host.sqlite`), blobs and keys (`host-secrets.json`), the lines it logged (`logs.sqlite`) and its usage counts (`stats.sqlite`) | `data` |
 | `PLC_URL` | the PLC directory it publishes groups' `did:plc`s to | `https://plc.directory` |
 | `DID_WEB_SCHEME` | how it reads a `did:web`'s document and a handle's `/.well-known/atproto-did` (`https`, or `http` for test servers, where it also takes any name, as `127.0.0.1:2584`, for a handle). A host whose `PUBLIC_URL` is `https` reads a `did:web`'s or a handle's own host over `https` alone, whatever this says | `https` |
