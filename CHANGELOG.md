@@ -4,6 +4,32 @@ What changed in each version of the group host, its console and the
 `opensocial` command for those who run and use them, from the change
 files in `.changeset/` (see `knope.toml`).
 
+## 0.15.0 (2026-12-08)
+
+### Features
+
+#### An operator can hold back the addresses their deployment uses
+
+`RESERVED_ADDRESSES` names labels under `HANDLE_DOMAIN` that no new group may take as its address, such as `www`, `pds` and `plc` when the deployment uses them for something else. `createGroup` and `provisionGroup` refuse one, and `checkAddress` says it is not available. A group that has its address keeps it. Compose sets it from `GROUP_HOST_RESERVED_ADDRESSES`.
+
+### Fixes
+
+#### An archive naming a space with a fragment is refused, as the reference PDS refuses it
+
+A space meta archive or a repo's STAR archive whose space carries a fragment (`at:space/<did>/<type>/<key>#/x`) failed the request in the host. `com.atproto.space.importSpaceMeta` and `com.atproto.space.importRepo` now refuse it `400 InvalidSpaceUri` once the archive is read (for a repo, once it is the group's), as the reference PDS does, and keep nothing; so does `org.atgrp.internal.importAccountSpace` as an account moves here, and a group moving between hosts.
+
+#### Records are checked as the reference PDS checks them
+
+The host is built on atproto 0.8.1, atproto-client 0.14 and atproto-server 0.6. A record of the host's own collections an app writes as a group, and a space's policy, are held to their lexicons as the reference PDS holds a write: a `cid` must be a real CID, written the way the reference writes it, and a blob ref must be the whole `{$type, ref, mimeType, size}` with a raw CID, so the legacy `{cid, mimeType}` shape and placeholder CIDs are refused (`400 InvalidRequest`). A delegation token whose issuer is no DID is refused before anything is looked up.
+
+#### A group imported or moved here takes no reserved address
+
+`importAccount`, `startAccountMove` and `migrateReceive` refuse an address in `RESERVED_ADDRESSES` as `HandleNotAvailable`, and `checkImport` answers it as refused, as `createGroup` and `provisionGroup` already refuse one.
+
+#### A crafted JSON body can no longer overflow the host's stack
+
+serde_json moves to 1.0.157 for RUSTSEC-2026-0650 and RUSTSEC-2026-0649. With its `raw_value` feature on (axum turns it on), 1.0.154 could be made to nest past its depth limit by a JSON body naming `$serde_json::private::RawValue`, overflowing the stack of the process reading it. The host reads every request's JSON body, so upgrade.
+
 ## 0.14.0 (2026-12-05)
 
 ### Features

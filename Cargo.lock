@@ -60,7 +60,7 @@ dependencies = [
 
 [[package]]
 name = "atgrp"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "atproto",
@@ -796,7 +796,7 @@ dependencies = [
 
 [[package]]
 name = "group-host"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "atproto",
@@ -822,7 +822,7 @@ dependencies = [
 
 [[package]]
 name = "group-host-mcp"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "atproto",
  "serde_json",
