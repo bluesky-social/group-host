@@ -157,8 +157,11 @@ reads the repo (`com.atproto.sync.getRepo`).
 A group's first handle is one label under `HANDLE_DOMAIN` (`.test` by
 default), such as `book-club.test`. The host keeps it as the group's
 address, which never changes while the group is here and stays
-reserved after the group takes another handle. `checkAddress` says
-whether an address is free. At its address the host serves
+reserved after the group takes another handle. An operator holds back
+the labels the deployment uses for something else, such as `pds` or
+`www`, in `RESERVED_ADDRESSES`: no group made, imported or moved here
+takes one, and one already at such an address keeps it. `checkAddress`
+says whether an address is free. At its address the host serves
 `/.well-known/` and `/xrpc/`, `/` redirects to the group's page in the
 console while the group is switched on, and anything else is a 404.
 

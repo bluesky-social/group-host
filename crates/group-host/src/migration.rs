@@ -517,6 +517,11 @@ pub async fn migrate_receive(
         .ok_or_else(|| invalid("snapshot.handle is required"))?;
     let domain = &host.config.handle_domain;
     let (handle, here) = handle_here(handle, snapshot["address"].as_str(), domain);
+    // An address the deployment uses for something else is no group's.
+    if host.reserved_address(&here) {
+        let why = format!("{here} is reserved on this host");
+        return Err(refused("HandleNotAvailable", why));
+    }
     // A domain of its own comes along only while it still names the group:
     // the snapshot's word for it is not enough.
     let handle = if handle == here || host.names(&handle, group).await {

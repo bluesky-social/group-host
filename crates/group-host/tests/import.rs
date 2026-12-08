@@ -1011,6 +1011,22 @@ async fn says_when_its_address_or_its_own_domain_is_taken_here() {
 }
 
 #[tokio::test]
+async fn takes_no_address_the_operator_holds_back() {
+    let w = world_with("harbor.old.test", &[("RESERVED_ADDRESSES", "Harbor")]).await;
+    let dana = &w.people[0];
+    let (_, said) = w.check(&format!("did={}", w.did)).await;
+    assert_eq!(said["refused"]["error"], "HandleNotAvailable");
+    let why = said["refused"]["message"].as_str().unwrap();
+    assert!(why.contains("reserved"), "{said}");
+    let said = w.start(dana, json!({})).await;
+    assert_eq!(error(&said), (400, "HandleNotAvailable"));
+    // Any other address it may have.
+    let query = format!("did={}&address=harbor-club", w.did);
+    let (_, said) = w.check(&query).await;
+    assert!(said.get("refused").is_none(), "{said}");
+}
+
+#[tokio::test]
 async fn brings_its_spaces_and_tells_them_once_it_is_switched_on() {
     let w = world().await;
     let [dana, alice, carol] = &w.people;

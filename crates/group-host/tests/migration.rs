@@ -469,6 +469,19 @@ async fn takes_in_no_group_whose_own_domain_another_has_here() {
 }
 
 #[tokio::test]
+async fn takes_in_no_group_at_an_address_held_back_here() {
+    let (a, b, did, _, [alice, ..]) = two_hosts_with(&[("RESERVED_ADDRESSES", "riders")]).await;
+    let dest = b.host.config.service_did.clone();
+    let (_, prepared) = call(&a, &alice, PREPARE, json!({"group": did, "destDid": dest})).await;
+    let receive = json!({"did": did, "serviceJwt": prepared["serviceJwt"], "snapshot": prepared["snapshot"], "exportToken": prepared["exportToken"]});
+    let said = call(&b, &alice, RECEIVE, receive).await;
+    assert_eq!(error(&said), (400, "HandleNotAvailable"), "{}", said.1);
+    let why = said.1["message"].as_str().unwrap();
+    assert!(why.contains("reserved"), "{}", said.1);
+    assert!(b.host.store.account(&did).unwrap().is_none());
+}
+
+#[tokio::test]
 async fn hands_over_only_what_names_the_destination() {
     let (a, _, did, _, [alice, ..]) = two_hosts().await;
     let creds = json!({"rotationKeys": ["did:key:x"], "verificationMethods": {"atproto": "did:key:y"}, "services": {"atproto_pds": {"endpoint": "https://b.test"}}});

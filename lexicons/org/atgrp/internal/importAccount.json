@@ -92,7 +92,8 @@
           "name": "InvalidHandle"
         },
         {
-          "name": "HandleNotAvailable"
+          "name": "HandleNotAvailable",
+          "description": "The address, or the handle the account keeps, is another account's here, or the address is one this host reserves for its deployment's own use (RESERVED_ADDRESSES)."
         },
         {
           "name": "InvalidRepo"

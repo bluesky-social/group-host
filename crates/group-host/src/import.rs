@@ -196,6 +196,11 @@ impl Host {
                 "InvalidHandle",
                 "an address of letters, digits and dashes",
             ))
+        } else if self.reserved_address(&address) {
+            Some(refused(
+                "HandleNotAvailable",
+                format!("{address} is reserved on this host"),
+            ))
         } else if self.held(&address, did)? || (keeps && self.held(&handle, did)?) {
             Some(refused(
                 "HandleNotAvailable",

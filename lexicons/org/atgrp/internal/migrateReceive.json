@@ -72,7 +72,7 @@
         },
         {
           "name": "HandleNotAvailable",
-          "description": "The group's address or handle is taken on this host."
+          "description": "The group's address or handle is taken on this host, or its address is one this host reserves for its deployment's own use (RESERVED_ADDRESSES)."
         },
         {
           "name": "SourceUnreadable",
