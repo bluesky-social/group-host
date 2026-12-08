@@ -319,11 +319,14 @@ async fn a_space_goes_out_and_comes_back_as_archives() {
     assert_eq!(paths, [format!("{PUBLISHED}/self")]);
 
     // Refused: not an archive, or not one; one of someone else's space or
-    // the group's own two; a policy of no kind the host keeps, or of none,
-    // or one its lexicon refuses; a member that is no DID, or no member.
-    // The policy is read before the members, and a refusal keeps nothing.
+    // the group's own two; one naming a space with a fragment, which the
+    // archive's reader lets through but is no space; a policy of no kind the
+    // host keeps, or of none, or one its lexicon refuses; a member that is
+    // no DID, or no member. The policy is read before the members, and a
+    // refusal keeps nothing.
     let theirs = at(&carol.did, "forum");
     let fresh = at(&did, "fresh");
+    let fragment = |space: &str| format!("{space}#/x");
     let member = |key: &str, value: Json| (format!("{MEMBER_RECORD}/{key}"), value);
     let bob_member = || {
         member(
@@ -357,6 +360,11 @@ async fn a_space_goes_out_and_comes_back_as_archives() {
             meta_archive(&meta_space(&did), stored.clone(), &[]),
             STAR,
             refused("InvalidRequest"),
+        ),
+        (
+            meta_archive(&fragment(&fresh), stored.clone(), &[]),
+            STAR,
+            refused("InvalidSpaceUri"),
         ),
         (
             archived(json!({"$type": "com.example.policy"}), &[]),
@@ -414,6 +422,7 @@ async fn a_space_goes_out_and_comes_back_as_archives() {
         );
     }
     assert!(h.host.store.space(&fresh).unwrap().is_none());
+    assert!(h.host.store.space(&fragment(&fresh)).unwrap().is_none());
     let fine = archived(stored.clone(), &[bob_member()]);
     let said = call(&h, &app, token, import, Some((&fine, STAR))).await;
     assert_eq!(said.0, 200, "{}", String::from_utf8_lossy(&said.2));
@@ -426,6 +435,22 @@ async fn a_space_goes_out_and_comes_back_as_archives() {
             repo_archive(&carol.did, &forum, &[], None),
             STAR,
             refused("RepoMismatch"),
+        ),
+        // The repo is checked before its space, as the reference checks it.
+        (
+            repo_archive(&carol.did, &fragment(&forum), &[], None),
+            STAR,
+            refused("RepoMismatch"),
+        ),
+        (
+            repo_archive(
+                &did,
+                &fragment(&forum),
+                &[("com.example.post/1", note("hi"))],
+                None,
+            ),
+            STAR,
+            refused("InvalidSpaceUri"),
         ),
         // The group's own two spaces, which hold the group itself.
         (
@@ -461,6 +486,11 @@ async fn a_space_goes_out_and_comes_back_as_archives() {
             "{kind}"
         );
     }
+    // None of those refused kept anything.
+    let kept = h.host.group_record(&did, &forum, "com.example.post", "1");
+    assert_eq!(kept.unwrap(), Some(note("hello")));
+    let head = h.host.store.space_head(&did, &fragment(&forum)).unwrap();
+    assert!(head.is_none());
     // An archive is read up to 5 MiB: one longer is too large, one of
     // exactly that read, and its bytes after the end refused.
     let mut big = repo.clone();

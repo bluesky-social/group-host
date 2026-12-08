@@ -26,6 +26,7 @@ use crate::Host;
 use crate::api::{Params, invalid, param};
 use crate::group::{members_space, meta_space, rkey_did};
 use crate::group_api::signed_in;
+use crate::group_spaces::archived_space;
 use crate::lexicons::lexicons;
 use crate::migration::create;
 use crate::rbac::{INTERNAL, POLICY};
@@ -216,7 +217,7 @@ impl Host {
         meta: SpaceMeta,
         own: bool,
     ) -> Result<String, Error> {
-        let space = SpaceRef::parse(&meta.space).expect("a space the archive's reader checked");
+        let space = archived_space(&meta.space)?;
         if space.authority != did {
             return Err(refused("NotSpaceOwner", "that space isn't the account's"));
         }
@@ -284,7 +285,7 @@ impl Host {
         if commit.repo != did {
             return Err(refused("NotSpaceOwner", "that repo isn't the account's"));
         }
-        let space = SpaceRef::parse(&commit.space).expect("a space the archive's reader checked");
+        let space = archived_space(&commit.space)?;
         let uri = commit.space;
         let governed = self.store.space(&uri).map_err(internal)?;
         if space.authority == did && governed.is_none() {

@@ -84,6 +84,13 @@ pub(crate) fn space_ref(uri: &str) -> Result<SpaceRef, Error> {
     SpaceRef::parse(uri).map_err(|e| invalid(e.to_string()))
 }
 
+/// The space an archive names: or `InvalidSpaceUri`, as the reference PDS
+/// refuses it, for one atproto's archive readers let through but that is
+/// no space, such as one with a fragment.
+pub(crate) fn archived_space(uri: &str) -> Result<SpaceRef, Error> {
+    SpaceRef::parse(uri).map_err(|e| refused("InvalidSpaceUri", e.to_string()))
+}
+
 /// Refuses `space` unless `group` is its authority: another account's
 /// space is `NotAuthorized`, as atproto's methods answer it, once the
 /// session's scope reaches it.

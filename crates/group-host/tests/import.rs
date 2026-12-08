@@ -1220,6 +1220,8 @@ async fn brings_only_what_this_host_would_keep_as_its_policy_says() {
     let is = |code: &str| (400, code.to_string());
     let (alice_key, alice_member) = member(&alice.did, true, true);
     let others = format!("at:space/{}/com.example.forum/general", alice.did);
+    // A space with a fragment, which the archive's reader lets through.
+    let fragment = format!("{forum}#/x");
     for (archive, why) in [
         (b"not an archive".to_vec(), "InvalidArchive"),
         (
@@ -1233,6 +1235,10 @@ async fn brings_only_what_this_host_would_keep_as_its_policy_says() {
         (
             meta_archive(&members_space(&w.did), personal.clone(), &[], &[]),
             "SpaceReserved",
+        ),
+        (
+            meta_archive(&fragment, personal.clone(), &[], &[]),
+            "InvalidSpaceUri",
         ),
         (
             meta_archive(
@@ -1298,6 +1304,7 @@ async fn brings_only_what_this_host_would_keep_as_its_policy_says() {
         assert_eq!(refused("meta", archive).await, is(why), "{why}");
     }
     assert!(w.h.host.store.space(&forum).unwrap().is_none());
+    assert!(w.h.host.store.space(&fragment).unwrap().is_none());
 
     let notes = [("com.example.note/1", note("one"))];
     let outside = [("note", note("one"))];
@@ -1309,6 +1316,10 @@ async fn brings_only_what_this_host_would_keep_as_its_policy_says() {
         ),
         // Its own space's repo waits for the space.
         (space_repo(&w.did, &forum, &notes, None), "NotFound"),
+        (
+            space_repo(&w.did, &fragment, &notes, None),
+            "InvalidSpaceUri",
+        ),
         (
             space_repo(&w.did, "general", &notes, None),
             "InvalidArchive",

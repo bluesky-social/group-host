@@ -52,6 +52,10 @@
           "description": "A space or repo that is not the account's."
         },
         {
+          "name": "InvalidSpaceUri",
+          "description": "An archive naming what is no space, such as a space with a fragment."
+        },
+        {
           "name": "InvalidArchive",
           "description": "An archive that is not whole, or not what its commit says; or a space's policy with no type or one its lexicon refuses, or a member that is no member of the space."
         },

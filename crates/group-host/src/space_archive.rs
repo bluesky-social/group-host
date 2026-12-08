@@ -16,13 +16,13 @@
 use crate::Host;
 use crate::api::{Params, invalid, param};
 use crate::group::{members_space, meta_space};
-use crate::group_spaces::{governs, scoped_to_manage, scoped_to_read, space_ref};
+use crate::group_spaces::{archived_space, governs, scoped_to_manage, scoped_to_read, space_ref};
 use crate::import_space::{ARCHIVE_AT_MOST, star_writes};
 use crate::migration::{space_meta, star_answer};
 use crate::oauth_resource::{Acting, Refusal};
 use crate::token_writes::missing;
 use crate::xrpc::{internal, read_body};
-use atproto::space::{SpaceRef, read_space_meta, read_star};
+use atproto::space::{read_space_meta, read_star};
 use atproto_server::Error;
 use axum::Json;
 use axum::body::Body;
@@ -108,7 +108,7 @@ pub async fn import_space_meta(
     let bytes = archive(body, ARCHIVE_AT_MOST).await?;
     let meta = read_space_meta(&bytes).map_err(|e| bad("InvalidSpaceMeta", e.to_string()))?;
     let group = &acting.grant.group;
-    let space = SpaceRef::parse(&meta.space).expect("a space the archive's reader checked");
+    let space = archived_space(&meta.space)?;
     // Making the space and setting it, each asked of the scope, the
     // space the group's once the first is.
     scoped_to_manage(&acting, &space, "create")?;
@@ -151,11 +151,11 @@ pub async fn import_repo(
     if commit.repo != *group {
         return Err(bad("RepoMismatch", "that repo is not the group's").into());
     }
+    let space = archived_space(&commit.space)?;
     // The group's own two spaces hold the group itself: never replaced whole.
     if [meta_space(group), members_space(group)].contains(&commit.space) {
         return Err(invalid(format!("{} is the group's own, made with it", commit.space)).into());
     }
-    let space = SpaceRef::parse(&commit.space).expect("a space the archive's reader checked");
     for action in ["read", "create", "update", "delete"] {
         if !acting.permissions.space(&space, Some("*"), action) {
             return Err(
