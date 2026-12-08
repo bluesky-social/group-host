@@ -60,6 +60,7 @@ pub mod proxy;
 pub mod rbac;
 pub mod recovery;
 pub mod repo;
+pub mod reserved;
 pub mod scopes;
 pub mod secrets;
 pub mod space;

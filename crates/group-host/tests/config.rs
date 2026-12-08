@@ -164,6 +164,29 @@ fn someone_signs_up_at_bluesky_unless_told() {
 }
 
 #[test]
+fn the_addresses_it_holds_back() {
+    assert!(config(&[]).unwrap().reserved_addresses.is_empty());
+    let c = config(&[("RESERVED_ADDRESSES", "Harbor, riders-club,, ")]).unwrap();
+    assert_eq!(c.reserved_addresses, ["harbor", "riders-club"]);
+    let long = "a".repeat(64);
+    for bad in [
+        "Harbor.example",
+        "-harbor",
+        "harbor-",
+        "har bor",
+        "har_bor",
+        &long,
+    ] {
+        let refused = config(&[("RESERVED_ADDRESSES", &format!("fine,{bad}"))]).unwrap_err();
+        assert!(
+            refused.to_string().starts_with("RESERVED_ADDRESSES takes"),
+            "{bad}"
+        );
+        assert!(refused.to_string().ends_with(bad), "{bad}");
+    }
+}
+
+#[test]
 fn its_admins_and_how_many_lines_it_keeps() {
     let c = config(&[]).unwrap();
     assert!(c.host_admins.is_empty());
