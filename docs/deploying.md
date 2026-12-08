@@ -83,6 +83,7 @@ Compose reads these and passes each to the host under the name the host knows:
 | `GROUP_HOST_BLOB_UPLOAD_LIMIT` | host `BLOB_UPLOAD_LIMIT` and console `BODY_SIZE_LIMIT` | `52428800` |
 | `GROUP_HOST_LOG` | `RUST_LOG` | `info` |
 | `GROUP_HOST_ADMINS` | `HOST_ADMINS`, the operators who read its logs and stats and may always start groups | none |
+| `GROUP_HOST_RESERVED_ADDRESSES` | `RESERVED_ADDRESSES`, the labels under the handle domain your deployment uses for something else, which no new group may take | none |
 | `GROUP_HOST_LOGS_KEEP` | `LOGS_KEEP` | `500000` |
 | `GROUP_HOST_RATE_LIMITS` | `RATE_LIMITS`, `on` or `off` ([limits](design/limits.md)) | `on` |
 | `GROUP_HOST_SERVICE_NAME`, `GROUP_HOST_LOGO_URL`, `GROUP_HOST_HOME_URL`, `GROUP_HOST_PRIVACY_POLICY_URL`, `GROUP_HOST_TERMS_OF_SERVICE_URL`, `GROUP_HOST_SUPPORT_URL`, `GROUP_HOST_CONTACT_EMAIL`, `GROUP_HOST_BACKGROUND_LIGHT_URL`, `GROUP_HOST_BACKGROUND_DARK_URL`, `GROUP_HOST_PRIMARY_COLOR`, `GROUP_HOST_PRIMARY_COLOR_DARK`, `GROUP_HOST_PALETTE` | the same without `GROUP_HOST_`, how the host shows itself ([config](reference/config.md#how-it-shows-itself)) | the console's own name and colours, no logo, links or backgrounds |

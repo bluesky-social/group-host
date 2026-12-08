@@ -42,6 +42,7 @@ services:
       BLOB_UPLOAD_LIMIT: ${GROUP_HOST_BLOB_UPLOAD_LIMIT:-52428800}
       RUST_LOG: ${GROUP_HOST_LOG:-info}
       HOST_ADMINS: ${GROUP_HOST_ADMINS:-}
+      RESERVED_ADDRESSES: ${GROUP_HOST_RESERVED_ADDRESSES:-}
       LOGS_KEEP: ${GROUP_HOST_LOGS_KEEP:-500000}
       RATE_LIMITS: ${GROUP_HOST_RATE_LIMITS:-on}
       # How the host shows itself; empty, the console's own name and no
