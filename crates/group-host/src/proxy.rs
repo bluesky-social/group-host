@@ -16,20 +16,23 @@
 //! the method as `lxm`, and lapses in a minute.
 
 use crate::Host;
-use crate::api::{Params, invalid, param};
+use crate::api::invalid;
 use crate::app_passwords::SOURCE as APP_PASSWORD;
-use crate::oauth_resource::{Acting, Refusal};
+use crate::oauth_resource::Acting;
+use crate::schema::com::atproto::server::get_service_auth;
 use crate::time::now_millis;
 use crate::xrpc::read_body;
 use atproto::did;
+use atproto::format::Nsid;
 use atproto::service_auth::{self, Claims};
 use atproto::syntax::is_did;
 use atproto_server::Error;
-use axum::Json;
+use atproto_server::lexicon::Params;
 use axum::body::Body;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
@@ -217,15 +220,15 @@ pub async fn proxy(
     uri: Uri,
     headers: HeaderMap,
     body: Body,
-) -> Result<Response, Refusal> {
+) -> Result<Response, Error> {
     let Some(to) = headers.get("atproto-proxy") else {
-        return Err(Error::of(StatusCode::NOT_IMPLEMENTED).into());
+        return Err(Error::of(StatusCode::NOT_IMPLEMENTED));
     };
     let to = to
         .to_str()
         .map_err(|_| invalid("invalid proxy header format"))?;
     if protected(&nsid) {
-        return Err(bad_method().into());
+        return Err(bad_method());
     }
     let acting = host.acting(&headers, method.as_str(), &format!("/xrpc/{nsid}"))?;
     let (did, service) = proxy_target(to)?;
@@ -316,13 +319,11 @@ async fn answer(res: reqwest::Response) -> Response {
 /// method, and a minute from now unless asked.
 pub async fn get_service_auth(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, Refusal> {
-    let nsid = "com.atproto.server.getServiceAuth";
-    let acting = host.acting(&headers, "GET", &format!("/xrpc/{nsid}"))?;
-    let aud = param(&p, "aud")?;
-    let lxm = p.get("lxm").map(String::as_str);
+    Extension(acting): Extension<Acting>,
+    Params(p): Params<get_service_auth::Params>,
+) -> Result<get_service_auth::Output, Error> {
+    let aud = p.aud.as_str();
+    let lxm = p.lxm.as_ref().map(Nsid::as_str);
     let insufficient = || {
         let lxm = lxm.unwrap_or_default();
         invalid(format!(
@@ -335,34 +336,29 @@ pub async fn get_service_auth(
         .map_or((aud, None), |(d, s)| (d, Some(s)));
     if !is_did(bare) || service.is_some_and(|s| s.is_empty() || s.contains('#')) {
         let said = "aud must be a valid atproto DID or did#serviceId reference";
-        return Err(invalid(said).into());
+        return Err(invalid(said));
     }
     let now = now_millis() / 1000;
-    let exp = match p.get("exp") {
-        Some(e) => e
-            .parse::<i64>()
-            .map_err(|_| invalid("exp is a number of seconds"))?,
-        None => now + MINUTE,
-    };
+    let exp = p.exp.unwrap_or(now + MINUTE);
     let bad = |said: &str| Error::new(StatusCode::BAD_REQUEST, "BadExpiration", said);
     if exp < now {
-        return Err(bad("expiration is in past").into());
+        return Err(bad("expiration is in past"));
     }
     if exp - now > HOUR {
         let said = "cannot request a token with an expiration more than an hour in the future";
-        return Err(bad(said).into());
+        return Err(bad(said));
     }
     if lxm.is_none() && exp - now > MINUTE {
         let said = "cannot request a method-less token with an expiration more than a minute in the future";
-        return Err(bad(said).into());
+        return Err(bad(said));
     }
     if let Some(lxm) = lxm.filter(|l| protected(l)) {
         let said = format!(
             "cannot request a service auth token for the following protected method: {lxm}"
         );
-        return Err(invalid(said).into());
+        return Err(invalid(said));
     }
     let token = host.service_jwt(&acting.grant.group, aud, lxm, exp);
     tracing::info!(aud, lxm, "gave service auth");
-    Ok(Json(json!({ "token": token })))
+    Ok(get_service_auth::Output::new(token))
 }

@@ -87,6 +87,42 @@ async fn serves_a_blob_once_a_record_references_it() {
     );
 }
 
+/// A file kept with a type that is an extension, or none, as one copied
+/// from another server may be, is served as the reference serves it: the
+/// extension's type, or bytes of no known type.
+#[tokio::test]
+async fn serves_a_blob_kept_with_a_bare_type_as_the_reference_does() {
+    let h = start(&[], false).await;
+    // A type as a file copied from elsewhere may come with it: an
+    // extension, read as one (`png` is `image/png`); and none at all, kept
+    // as bytes of no known type. Each in a group of its own, which has
+    // one about record.
+    for (handle, sent, kept, served, bytes) in [
+        (RIDERS, "png", "png", "image/png", &b"a picture"[..]),
+        (
+            "club.groups.test",
+            "",
+            "application/octet-stream",
+            "application/octet-stream",
+            &b"some bytes"[..],
+        ),
+    ] {
+        let did = h.host.create_account(handle).await.unwrap();
+        let r = h.host.upload_blob(&did, bytes, sent).unwrap();
+        assert_eq!(r["mimeType"], kept);
+        // The record names it as the records it came with do: a ref of
+        // no type is no ref.
+        let mut held = r.clone();
+        held["mimeType"] = json!("image/png");
+        h.host.write(&did, &[about("self", &held)]).unwrap();
+        let (status, headers, body) = blob(&h, &did, &link(&r)).await;
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+        assert_eq!(body, bytes);
+        assert_eq!(headers["content-type"], served, "{sent}");
+        assert_eq!(headers["x-content-type-options"], "nosniff");
+    }
+}
+
 #[tokio::test]
 async fn keeps_a_blob_while_any_record_references_it() {
     let h = start(&[], false).await;
@@ -163,7 +199,10 @@ async fn lists_blobs_a_page_at_a_time_and_since_a_rev() {
             &format!("did={did}&limit=1001"),
         )
         .await;
-    assert_eq!(refused["message"], "limit is 1 to 1000");
+    assert_eq!(
+        refused["message"],
+        "Error: limit can not be greater than 1000"
+    );
     let (_, since) = h
         .get(
             "com.atproto.sync.listBlobs",
@@ -202,12 +241,15 @@ async fn refuses_what_it_cannot_keep_or_find() {
     for (nsid, query, error) in [
         (
             "com.atproto.sync.getBlob",
-            "did=did:plc:nobody&cid=x",
+            // A CID of no blob, so the repo is what's asked after.
+            "did=did:plc:nobody&cid=bafkreie5737gdxlw5i64vzichcalba3z2v5n6icifvx5xytvske7mr3hpm",
             "RepoNotFound",
         ),
         (
             "com.atproto.sync.getBlob",
-            &format!("did={did}&cid=x") as &str,
+            // A CID of version 0, which the lexicon's format takes and no
+            // blob's is.
+            &format!("did={did}&cid=QmbWqxBEKC3P8tqsKc98xmWNzrzDtRLMiMPL8wBuTGsMnR") as &str,
             "InvalidRequest",
         ),
         (

@@ -12,28 +12,24 @@
 
 use crate::Host;
 use crate::group::{did_rkey, members_space};
-use crate::group_api::{group_of, signed_in};
+use crate::group_api::{Member, group_of};
 use crate::group_config::put_in;
 use crate::rbac::{Grant, NS, actions_for, actions_of, roles_of};
 use crate::repo::Write;
+use crate::schema::org::atgrp::leave_group;
 use crate::time::{iso, now_millis};
 use crate::xrpc::internal;
 use atproto_server::Error;
-use axum::Json;
+use atproto_server::methods::Sent;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
+use axum::{Extension, Json};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-type Answer = Result<Json<Value>, Error>;
-
 fn bad(error: &'static str, message: impl Into<String>) -> Error {
     Error::new(StatusCode::BAD_REQUEST, error, message)
-}
-
-fn forbidden(message: impl Into<String>) -> Error {
-    Error::new(StatusCode::FORBIDDEN, "Forbidden", message)
 }
 
 /// A group's members space, its roles' grants, and its records there.
@@ -158,28 +154,6 @@ impl<'a> Members<'a> {
     }
 }
 
-/// The group a body names and its members space, once the caller of
-/// `lxm` may do `action` in it; and the caller's roles.
-pub(crate) async fn acting<'a>(
-    host: &'a Host,
-    headers: &HeaderMap,
-    body: &Value,
-    lxm: &str,
-    action: Option<&str>,
-) -> Result<(Members<'a>, String, Vec<String>), Error> {
-    let me = signed_in(host, headers, lxm).await?;
-    let group = body["group"].as_str().expect("its lexicon requires it");
-    group_of(host, group)?;
-    let members = Members::of(host, group)?;
-    let roles = members.membership(&me)?.unwrap_or_default();
-    if let Some(action) = action
-        && !members.can(&roles, action)
-    {
-        return Err(forbidden(format!("missing {action}")));
-    }
-    Ok((members, me, roles))
-}
-
 impl Host {
     /// Ends what `member` holds of `group`: the credentials they hold are
     /// revoked, the apps they signed in as the group end, with what those
@@ -189,6 +163,7 @@ impl Host {
         revoked.map_err(internal)?;
         let ended = self.store.revoke_member_grants(group, member);
         ended.map_err(internal)?;
+        self.end_mcp_connections(group, member).await?;
         let bought = self.end_grant_reads(group).await;
         bought.map_err(internal)?;
         let dropped = self.store.drop_members_app_passwords(group, member);
@@ -226,15 +201,16 @@ impl Host {
 /// could run it again.
 pub async fn leave_group(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let (members, me, _) =
-        acting(&host, &headers, &body, &format!("{NS}.leaveGroup"), None).await?;
+    Extension(Member(me)): Extension<Member>,
+    Sent(input): Sent<leave_group::Input>,
+) -> Result<(), Error> {
+    let group = input.group.as_str();
+    group_of(&host, group)?;
+    let members = Members::of(&host, group)?;
     if members.membership(&me)?.is_none() {
         return Err(bad("NotAMember", "you are not a member"));
     }
     members.keeps_a_configurer(&me)?;
     host.put_out(&members.group, &me).await?;
-    Ok(Json(json!({})))
+    Ok(())
 }

@@ -251,6 +251,23 @@ async fn only_its_operators_admit_founders_and_make_codes() {
     // Redeeming needs someone signed in.
     let said = post(&h, REDEEM, &json!({ "code": "x" }), &[]).await;
     assert_eq!(error(&said), (401, "AuthMissing"));
+    // Who calls is checked before what they sent, as the reference
+    // checks: input the lexicon refuses, from no one, from someone with a
+    // token for another service, or from someone who is no operator, is
+    // refused for who sent it.
+    let elsewhere = |lxm| vec![auth_for(&bob, "did:web:elsewhere", lxm)];
+    for (lxm, bad) in [
+        (CREATE_CODE, json!({ "useCount": 0 })),
+        (REDEEM, json!({ "code": 7 })),
+    ] {
+        let said = post(&h, lxm, &bad, &[]).await;
+        assert_eq!(error(&said), (401, "AuthMissing"), "{lxm}");
+        let said = post(&h, lxm, &bad, &elsewhere(lxm)).await;
+        assert_eq!(error(&said), (401, "BadJwtAudience"), "{lxm}");
+    }
+    forbidden(call(&h, &bob, CREATE_CODE, json!({ "useCount": 0 })).await);
+    let said = get(&h, LIST_FOUNDERS, "limit=0", &[]).await;
+    assert_eq!(error(&said), (401, "AuthMissing"));
 }
 
 #[tokio::test]

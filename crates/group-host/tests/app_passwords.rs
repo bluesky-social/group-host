@@ -100,6 +100,21 @@ async fn xrpc(h: &Running, nsid: &str, bearer: Option<&str>, body: Option<Json>)
     )
 }
 
+/// Calls the procedure `nsid`, whose lexicon takes no input, with no body,
+/// as atproto's own client calls one: the reference refuses one sent a
+/// body, `{}` too.
+async fn procedure(h: &Running, nsid: &str, bearer: Option<&str>) -> (u16, Json) {
+    let mut req = h.http.post(format!("{}/xrpc/{nsid}", h.url));
+    if let Some(token) = bearer {
+        req = req.header("authorization", format!("Bearer {token}"));
+    }
+    let res = req.send().await.unwrap();
+    (
+        res.status().as_u16(),
+        res.json().await.unwrap_or(Json::Null),
+    )
+}
+
 async fn sign_in(h: &Running, identifier: &str, password: &str) -> (u16, Json) {
     let body = json!({"identifier": identifier, "password": password});
     xrpc(h, "com.atproto.server.createSession", None, Some(body)).await
@@ -344,23 +359,11 @@ async fn refreshes_and_signs_out() {
     let password = make(&h, &alice, &did, "Phone").await;
     let (_, session) = sign_in(&h, RIDERS, &password).await;
     let refresh = session["refreshJwt"].as_str().unwrap();
-    let (status, fresh) = xrpc(
-        &h,
-        "com.atproto.server.refreshSession",
-        Some(refresh),
-        Some(json!({})),
-    )
-    .await;
+    let (status, fresh) = procedure(&h, "com.atproto.server.refreshSession", Some(refresh)).await;
     assert_eq!(status, 200, "{fresh}");
     assert_ne!(fresh["refreshJwt"], session["refreshJwt"]);
     assert_eq!(fresh["did"], did.as_str());
-    let old = xrpc(
-        &h,
-        "com.atproto.server.refreshSession",
-        Some(refresh),
-        Some(json!({})),
-    )
-    .await;
+    let old = procedure(&h, "com.atproto.server.refreshSession", Some(refresh)).await;
     assert_eq!(
         (old.0, old.1["error"].clone()),
         (401, json!("InvalidToken"))
@@ -373,24 +376,28 @@ async fn refreshes_and_signs_out() {
     )
     .await;
     assert_eq!(said.0, 401);
-    let none = xrpc(
-        &h,
-        "com.atproto.server.refreshSession",
-        None,
-        Some(json!({})),
-    )
-    .await;
+    let none = procedure(&h, "com.atproto.server.refreshSession", None).await;
     assert_eq!(none.1["error"], "AuthMissing");
+    // Who calls is checked before what they sent, as the reference
+    // checks: a body the lexicon takes none of, sent with no refresh
+    // token or one spent, is refused for the token.
+    for nsid in [
+        "com.atproto.server.refreshSession",
+        "com.atproto.server.deleteSession",
+    ] {
+        for (bearer, error) in [(None, "AuthMissing"), (Some(refresh), "InvalidToken")] {
+            let said = xrpc(&h, nsid, bearer, Some(json!({}))).await;
+            assert_eq!(
+                (said.0, said.1["error"].as_str()),
+                (401, Some(error)),
+                "{nsid}"
+            );
+        }
+    }
 
     let access = fresh["accessJwt"].as_str().unwrap();
     let refresh = fresh["refreshJwt"].as_str().unwrap();
-    let out = xrpc(
-        &h,
-        "com.atproto.server.deleteSession",
-        Some(refresh),
-        Some(json!({})),
-    )
-    .await;
+    let out = procedure(&h, "com.atproto.server.deleteSession", Some(refresh)).await;
     assert_eq!(out.0, 200, "{}", out.1);
     assert_eq!(
         xrpc(&h, "com.atproto.server.getSession", Some(access), None)
@@ -403,13 +410,7 @@ async fn refreshes_and_signs_out() {
     let (_, session) = sign_in(&h, RIDERS, &password).await;
     call(&h, &alice, "deactivateGroup", json!({"group": did})).await;
     let refresh = session["refreshJwt"].as_str().unwrap();
-    let (_, fresh) = xrpc(
-        &h,
-        "com.atproto.server.refreshSession",
-        Some(refresh),
-        Some(json!({})),
-    )
-    .await;
+    let (_, fresh) = procedure(&h, "com.atproto.server.refreshSession", Some(refresh)).await;
     assert_eq!(
         (fresh["active"].clone(), fresh["status"].clone()),
         (json!(false), json!("deactivated"))
@@ -440,17 +441,8 @@ async fn ends_once_its_maker_could_no_longer_make_it() {
     put_membership(&h, &did, &bob.did, &["member"]).await;
     // Its refresh is refused, and that ends every session of his.
     let refresh = second["refreshJwt"].as_str().unwrap();
-    assert_eq!(
-        xrpc(
-            &h,
-            "com.atproto.server.refreshSession",
-            Some(refresh),
-            Some(json!({}))
-        )
-        .await
-        .0,
-        401
-    );
+    let refreshed = procedure(&h, "com.atproto.server.refreshSession", Some(refresh)).await;
+    assert_eq!(refreshed.0, 401);
     assert_eq!(sign_in(&h, RIDERS, &password).await.0, 401);
     let said = xrpc(
         &h,

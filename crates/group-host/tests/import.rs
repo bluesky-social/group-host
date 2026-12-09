@@ -915,8 +915,13 @@ async fn checks_what_a_move_would_make_of_it_before_anything_moves() {
     assert!(w.h.host.store.account(&w.did).unwrap().is_none());
     let (_, said) = w.check(&format!("did={}&address=Riders", w.did)).await;
     assert_eq!(said["address"], "riders.groups.test");
-    let (_, said) = w.check(&format!("did={}&address=-", w.did)).await;
+    // One that gives no label names no handle, address or label.
+    let (status, said) = w.check(&format!("did={}&address=-", w.did)).await;
+    assert_eq!(status, 200, "{said}");
     assert_eq!(said["refused"]["error"], "InvalidHandle");
+    for absent in ["handle", "address", "label"] {
+        assert!(said.get(absent).is_none(), "{said}");
+    }
     // As importAccount would refuse it.
     let said = w.start(&w.people[0], json!({"address": "-"})).await;
     assert_eq!(error(&said), (400, "InvalidHandle"));

@@ -134,6 +134,10 @@ async fn bodies_are_held_to_their_methods_limits() {
     // A body that is not JSON is no input.
     let said = raw(&h, &app, &token, "createRecord", "{").await;
     assert_eq!(said.error(), (400, "InvalidRequest"));
+    // Who calls is checked before what they sent: that body, with a token
+    // the host never gave, is refused for the token.
+    let said = raw(&h, &app, "never", "createRecord", "{").await;
+    assert_eq!(said.error(), (401, "invalid_token"), "{}", said.body);
 }
 
 #[tokio::test]
@@ -223,6 +227,12 @@ async fn a_record_takes_its_collections_type_and_whole_numbers() {
     }
     let delete = with("rkey", json!("no/key"));
     let said = write(&h, &app, &token, "deleteRecord", delete).await;
+    assert_eq!(said.error(), (400, "InvalidRequest"));
+    // A space with a fragment, which the lexicon's format takes and no
+    // space is.
+    let mut fragment = with("rkey", json!("k"));
+    fragment["space"] = json!(format!("{space}#/x"));
+    let said = write(&h, &app, &token, "deleteRecord", fragment).await;
     assert_eq!(said.error(), (400, "InvalidRequest"));
     let apply = json!({"space": space, "repo": did, "writes": [
         {"$type": format!("{SP}.applyWrites#create"), "collection": NOTE, "value": {"$type": "com.example.other"}},

@@ -2,15 +2,18 @@
 //! the server answers each message an MCP client sends.
 
 use group_host_mcp::{
-    Action, Key, LABEL, PROTOCOL_VERSIONS, Plan, Tool, answer, camel, edited, label_record,
-    label_space, labels, plan, regrant, snake, tools,
+    Action, Key, LABEL, Message, PROTOCOL_VERSIONS, Plan, Tool, answered, camel, edited,
+    label_record, label_space, labels, plan, read, regrant, snake, tools,
 };
 use serde_json::{Value, json};
 
-/// What the server answers `message`, each tool answering as `said` says.
-async fn ask(message: Value, said: Result<Value, String>) -> Option<Value> {
-    let tools = tools();
-    answer(&message, &tools, |_: Tool, _: Value| async move { said }).await
+/// What the server answers `message`, one that asks nothing of the
+/// tools: none for a notification.
+fn ask(message: Value) -> Option<Value> {
+    match read(&message) {
+        Message::Answered(said) => said,
+        asked => panic!("{asked:?} is the tools' to answer"),
+    }
 }
 
 fn tool(name: &str) -> Tool {
@@ -650,13 +653,12 @@ fn edits_a_record_keeping_what_is_not_given() {
         Some(json!({"$type": "org.atgrp.config", "joinPolicy": "approval"}))
     );
 }
-#[tokio::test]
-async fn answers_initialize_ping_and_the_list() {
+
+#[test]
+fn answers_initialize_and_ping() {
     let said = ask(
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}),
-        Ok(json!({})),
     )
-    .await
     .unwrap();
     assert_eq!(said["id"], 1);
     assert_eq!(said["result"]["protocolVersion"], "2025-03-26");
@@ -668,125 +670,89 @@ async fn answers_initialize_ping_and_the_list() {
     // One it does not speak: the latest it does.
     let said = ask(
         json!({"jsonrpc": "2.0", "id": "a", "method": "initialize", "params": {"protocolVersion": "1999-01-01"}}),
-        Ok(json!({})),
     )
-    .await
     .unwrap();
     assert_eq!(said["result"]["protocolVersion"], PROTOCOL_VERSIONS[0]);
 
-    let said = ask(
-        json!({"jsonrpc": "2.0", "id": 2, "method": "ping"}),
-        Ok(json!({})),
-    )
-    .await;
+    let said = ask(json!({"jsonrpc": "2.0", "id": 2, "method": "ping"}));
     assert_eq!(said.unwrap()["result"], json!({}));
-    let said = ask(
-        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}),
-        Ok(json!({})),
-    )
-    .await;
-    let listed = said.unwrap()["result"]["tools"].clone();
-    assert_eq!(listed.as_array().unwrap().len(), tools().len());
-    assert!(listed[0]["inputSchema"]["type"] == "object");
+    assert_eq!(
+        answered(&json!(2), json!({})),
+        json!({"jsonrpc": "2.0", "id": 2, "result": {}})
+    );
 
     // A notification is answered by nothing.
-    let said = ask(
-        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-        Ok(json!({})),
-    )
-    .await;
+    let said = ask(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
     assert!(said.is_none());
 }
 
-#[tokio::test]
-async fn calls_a_tool_and_says_what_it_did_or_why_not() {
-    let call = |args: Value| json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "group_show", "arguments": args}});
-    let said = ask(
-        call(Value::Null),
-        Ok(json!({"group": {"did": "did:plc:x"}})),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        said["result"]["structuredContent"]["group"]["did"],
-        "did:plc:x"
-    );
-    let text = said["result"]["content"][0]["text"].as_str().unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(text).unwrap()["group"]["did"],
-        "did:plc:x"
-    );
-    assert!(said["result"].get("isError").is_none());
-
-    let said = ask(call(json!({})), Ok(json!([1, 2]))).await.unwrap();
-    assert!(said["result"].get("structuredContent").is_none());
-    assert_eq!(said["result"]["content"][0]["text"], "[1,2]");
-
-    let said = ask(call(json!({})), Err("Forbidden: missing invite".into()))
-        .await
-        .unwrap();
-    assert_eq!(said["result"]["isError"], true);
-    assert_eq!(
-        said["result"]["content"][0]["text"],
-        "Forbidden: missing invite"
-    );
-
-    // The arguments it was given, to the call.
-    let tools = tools();
-    let message = call(json!({"x": 1}));
-    let said = answer(&message, &tools, |t: Tool, args: Value| async move {
-        Ok(json!({"tool": t.name, "args": args}))
-    })
-    .await
-    .unwrap();
-    assert_eq!(
-        said["result"]["structuredContent"],
-        json!({"tool": "group_show", "args": {"x": 1}})
-    );
+#[test]
+fn leaves_the_tools_list_and_calls_to_the_tools() {
+    let list = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"});
+    assert_eq!(read(&list), Message::List(&json!(3)));
+    // The call's params, as they are, arguments of none or an object.
+    for arguments in [Value::Null, json!({"x": 1})] {
+        let params = json!({"name": "group_show", "arguments": arguments});
+        let call = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": params});
+        assert_eq!(read(&call), Message::Call(&json!(7), &params));
+    }
 }
 
-#[tokio::test]
-async fn refuses_what_is_not_a_request_it_knows() {
+#[test]
+fn lists_each_tool_with_what_it_changes() {
+    let hints = |name: &str| {
+        let listed = tool(name).listed().to_json();
+        let a = &listed["annotations"];
+        [
+            &a["readOnlyHint"],
+            &a["destructiveHint"],
+            &a["idempotentHint"],
+        ]
+        .map(|h| h.as_bool().unwrap())
+    };
+    for t in tools() {
+        let listed = t.listed().to_json();
+        assert_eq!(
+            (&listed["name"], &listed["inputSchema"]),
+            (&json!(t.name), &t.input_schema)
+        );
+        assert_eq!(listed["description"], t.description.as_str());
+        // Each acts on the host's own data alone.
+        assert_eq!(listed["annotations"]["openWorldHint"], false, "{}", t.name);
+    }
+    // A query reads; a procedure may change anything.
+    assert_eq!(hints("group_show"), [true, false, true]);
+    assert_eq!(hints("join_deny"), [false, true, false]);
+    // A record put, edited, deleted or granted to, the same again does
+    // nothing more.
+    for name in ["rule_set", "profile_set", "rule_delete", "role_grant"] {
+        assert_eq!(hints(name), [false, true, true], "{name}");
+    }
+    // A space made destroys nothing.
+    assert_eq!(hints("space_create"), [false, false, false]);
+    for name in ["invite_send", "mod_label"] {
+        assert_eq!(hints(name), [false, true, false], "{name}");
+    }
+}
+
+#[test]
+fn refuses_what_is_not_a_request_it_knows() {
     let error = |said: Option<Value>| said.unwrap()["error"]["code"].as_i64().unwrap();
-    assert_eq!(error(ask(json!([1]), Ok(json!({}))).await), -32600);
+    assert_eq!(error(ask(json!([1]))), -32600);
     assert_eq!(
-        error(
-            ask(
-                json!({"jsonrpc": "1.0", "id": 1, "method": "ping"}),
-                Ok(json!({}))
-            )
-            .await
-        ),
+        error(ask(json!({"jsonrpc": "1.0", "id": 1, "method": "ping"}))),
         -32600
     );
     assert_eq!(
-        error(
-            ask(
-                json!({"jsonrpc": "2.0", "id": 1, "method": "resources/list"}),
-                Ok(json!({}))
-            )
-            .await
-        ),
+        error(ask(
+            json!({"jsonrpc": "2.0", "id": 1, "method": "resources/list"})
+        )),
         -32601
     );
     assert_eq!(
-        error(
-            ask(
-                json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "nothing"}}),
-                Ok(json!({}))
-            )
-            .await
-        ),
-        -32602
-    );
-    assert_eq!(
-        error(
-            ask(
-                json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "group_show", "arguments": [1]}}),
-                Ok(json!({}))
-            )
-            .await
-        ),
+        error(ask(
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "group_show", "arguments": [1]}})
+        )),
         -32602
     );
 }

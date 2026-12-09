@@ -24,17 +24,18 @@
 //! while the move is pending.
 
 use crate::Host;
-use crate::api::{ANSWER_AT_MOST, Params, REPO_AT_MOST, invalid, param};
+use crate::api::{ANSWER_AT_MOST, REPO_AT_MOST, invalid};
 use crate::group::NewGroup;
-use crate::group_api::{for_host, signed_in};
+use crate::group_api::{Member, for_host};
 use crate::import_space::keeps;
 use crate::migration::{creds, repo_writes, take_in};
-use crate::rbac::INTERNAL;
 use crate::repo::{Asked, Write};
+use crate::schema::org::atgrp::internal::{check_import, complete_import, import_account};
 use crate::store::Store;
 use crate::time::now_millis;
 use crate::xrpc::internal;
 use anyhow::Result;
+use atproto::lex::typed;
 use atproto::plc::Signed;
 use atproto::service_auth;
 use atproto::{Cid, PublicKey, did};
@@ -42,16 +43,16 @@ use atproto_client::service_auth::{Error as Unverified, verify_with};
 use atproto_client::sync;
 use atproto_client::xrpc::{Error as Call, Xrpc};
 use atproto_server::Error;
-use axum::Json;
-use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use atproto_server::lexicon::Params;
+use atproto_server::methods::Sent;
+use axum::Extension;
+use axum::extract::State;
+use axum::http::StatusCode;
 use futures::StreamExt;
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::fmt::Display;
 use std::sync::Arc;
-
-type Answer = Result<Json<Value>, Error>;
 
 /// The method an account's token for moving here is for.
 const CREATE_ACCOUNT: &str = "com.atproto.server.createAccount";
@@ -382,24 +383,25 @@ async fn proof(host: &Host, jwt: &str) -> Result<String, Error> {
 }
 
 /// What moving an account here would make of it, before anything moves.
+/// One refused for an address that gives no label names no handle,
+/// address or label: none would be one.
 pub async fn check_import(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
-    headers: HeaderMap,
-) -> Answer {
-    let me = signed_in(&host, &headers, &format!("{INTERNAL}.checkImport")).await?;
-    let did = param(&p, "did")?;
-    let plan = host
-        .plan_import(did, p.get("address").map(String::as_str))
-        .await?;
+    Extension(Member(me)): Extension<Member>,
+    Params(p): Params<check_import::Params>,
+) -> Result<check_import::Output, Error> {
+    let did = p.did.as_str();
+    let plan = host.plan_import(did, p.address.as_deref()).await?;
     let mut out = json!({
         "did": did,
-        "handle": plan.handle,
-        "address": plan.address,
-        "label": plan.label,
         "keeps": plan.keeps,
         "pds": plan.pds,
     });
+    if !plan.label.is_empty() {
+        out["handle"] = json!(plan.handle);
+        out["address"] = json!(plan.address);
+        out["label"] = json!(plan.label);
+    }
     // What its operation should name, again, for whoever is moving it.
     let pending = host.store.pending_import(did).map_err(internal)?;
     if pending.is_some_and(|p| p.founder == me) {
@@ -412,7 +414,7 @@ pub async fn check_import(
     if let Some(e) = &plan.refused {
         out["refused"] = json!({"error": e.error, "message": e.message});
     }
-    Ok(Json(out))
+    Ok(typed(out)?)
 }
 
 /// Starts moving an account here: its token checked, the account made
@@ -420,14 +422,12 @@ pub async fn check_import(
 /// Started again by whoever started it, what the first start copied goes.
 pub async fn import_account(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let me = signed_in(&host, &headers, &format!("{INTERNAL}.importAccount")).await?;
-    let jwt = body["serviceJwt"].as_str();
-    let jwt = jwt.expect("its lexicon requires it");
-    let started = host.import_as(&me, jwt, body["address"].as_str()).await?;
-    Ok(Json(started))
+    Extension(Member(me)): Extension<Member>,
+    Sent(input): Sent<import_account::Input>,
+) -> Result<import_account::Output, Error> {
+    let address = input.address.as_deref();
+    let started = host.import_as(&me, &input.service_jwt, address).await?;
+    Ok(typed(started)?)
 }
 
 impl Host {
@@ -529,16 +529,13 @@ fn gives_here(host: &Host, account: &crate::store::Account, signed: &Signed) -> 
 /// run by whoever moved it.
 pub async fn complete_import(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let me = signed_in(&host, &headers, &format!("{INTERNAL}.completeImport")).await?;
-    let did = body["did"].as_str();
-    let did = did.expect("its lexicon requires it");
-    let done = host
-        .complete_import_as(&me, did, &body["operation"])
-        .await?;
-    Ok(Json(done))
+    Extension(Member(me)): Extension<Member>,
+    Sent(input): Sent<complete_import::Input>,
+) -> Result<complete_import::Output, Error> {
+    let did = input.did.as_str();
+    let done = host.complete_import_as(&me, did, &input.operation);
+    let done = done.await?;
+    Ok(typed(done)?)
 }
 
 impl Host {

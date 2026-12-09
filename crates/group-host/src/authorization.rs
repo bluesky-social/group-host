@@ -5,25 +5,28 @@
 //! guess, and the grant is theirs: it ends when they are put out.
 
 use crate::Host;
-use crate::api::{Params, param};
 use crate::group::{did_rkey, meta_space};
-use crate::group_api::{group_of, signed_in};
+use crate::group_api::{Member, group_of};
 use crate::mcp;
 use crate::oauth_scope::{SpaceScope, concrete, set_of};
 use crate::oauth_store::Request;
 use crate::permission_sets::Sets;
 use crate::rbac::{INTERNAL, NS};
+use crate::schema::org::atgrp::internal::{
+    approve_authorization, decline_authorization, get_authorization,
+};
 use crate::time::now_millis;
 use crate::xrpc::internal;
+use atproto::lex::{kept, typed};
 use atproto_server::Error;
-use axum::Json;
-use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use atproto_server::lexicon::Params;
+use atproto_server::methods::Sent;
+use axum::Extension;
+use axum::extract::State;
+use axum::http::StatusCode;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::sync::Arc;
-
-type Answer = Result<Json<Value>, Error>;
 
 fn expired() -> Error {
     Error::new(
@@ -91,7 +94,7 @@ impl Host {
         member: &str,
         requested: &[String],
         sets: &Sets,
-    ) -> Answer {
+    ) -> Result<Value, Error> {
         let handle = group_of(self, group)?;
         let roles = self.roles(group, member).map_err(internal)?;
         let granted = match roles.is_empty() {
@@ -131,7 +134,7 @@ impl Host {
                 view["avatar"] = json!(url.expect("the public URL is a URL").as_str());
             }
         }
-        Ok(Json(view))
+        Ok(view)
     }
 }
 
@@ -171,13 +174,13 @@ async fn spaces(host: &Host, scopes: &[&str]) -> Value {
 /// what their roles there would let it do.
 pub async fn get_authorization(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
-    headers: HeaderMap,
-) -> Answer {
-    let me = signed_in(&host, &headers, &format!("{INTERNAL}.getAuthorization")).await?;
-    let uri = param(&p, "requestUri")?;
+    Extension(Member(me)): Extension<Member>,
+    Params(p): Params<get_authorization::Params>,
+) -> Result<get_authorization::Output, Error> {
+    let uri = p.request_uri.as_str();
     if uri.starts_with(mcp::PREFIX) {
-        return Ok(Json(mcp::mcp_view(&host, uri, &me)?));
+        let view = mcp::mcp_view(&host, uri, &me)?;
+        return Ok(typed(view)?);
     }
     let request = pending(&host, uri)?;
     let requested = requested(&request);
@@ -191,7 +194,7 @@ pub async fn get_authorization(
     let sets = host.permission_sets(&requested).await;
     let mut offered = Vec::new();
     for group in &groups {
-        offered.push(host.offered(group, &me, &requested, &sets)?.0);
+        offered.push(host.offered(group, &me, &requested, &sets)?);
     }
     // Each set asked for, and any within it a group would give in its
     // place.
@@ -213,24 +216,20 @@ pub async fn get_authorization(
     if let Some(hint) = request.parameters.get("login_hint") {
         out["loginHint"] = hint.clone();
     }
-    Ok(Json(out))
+    Ok(typed(out)?)
 }
 
 /// Approves an app's pending request to sign in as a group: it gets what
 /// the caller's roles there allow, and the grant is theirs.
 pub async fn approve_authorization(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let me = signed_in(&host, &headers, &format!("{INTERNAL}.approveAuthorization")).await?;
-    let uri = body["requestUri"].as_str();
-    let uri = uri.expect("its lexicon requires it");
-    let group = body["group"].as_str();
-    let group = group.expect("its lexicon requires it");
+    Extension(Member(me)): Extension<Member>,
+    Sent(input): Sent<approve_authorization::Input>,
+) -> Result<approve_authorization::Output, Error> {
+    let (uri, group) = (input.request_uri.as_str(), input.group.as_str());
     if uri.starts_with(mcp::PREFIX) {
-        let redirect = mcp::approve(&host, uri, &me, group)?;
-        return Ok(Json(json!({ "redirectUrl": redirect })));
+        let redirect = mcp::approve(&host, uri, &me, group).await?;
+        return Ok(approve_authorization::Output::new(kept(&redirect)?));
     }
     let request = pending(&host, uri)?;
     group_of(&host, group)?;
@@ -257,25 +256,23 @@ pub async fn approve_authorization(
         scope,
         "approved"
     );
-    Ok(Json(json!({ "redirectUrl": redirect })))
+    Ok(approve_authorization::Output::new(kept(&redirect)?))
 }
 
 /// Declines an app's pending request: the browser goes back to it with
 /// access_denied.
 pub async fn decline_authorization(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    signed_in(&host, &headers, &format!("{INTERNAL}.declineAuthorization")).await?;
-    let uri = body["requestUri"].as_str();
-    let uri = uri.expect("its lexicon requires it");
+    Extension(_): Extension<Member>,
+    Sent(input): Sent<decline_authorization::Input>,
+) -> Result<decline_authorization::Output, Error> {
+    let uri = input.request_uri.as_str();
     if uri.starts_with(mcp::PREFIX) {
         let redirect = mcp::decline(&host, uri)?;
-        return Ok(Json(json!({ "redirectUrl": redirect })));
+        return Ok(decline_authorization::Output::new(kept(&redirect)?));
     }
     let request = pending(&host, uri)?;
     let declined = host.decline_request(&request);
     let redirect = declined.map_err(internal)?.ok_or_else(expired)?;
-    Ok(Json(json!({ "redirectUrl": redirect })))
+    Ok(decline_authorization::Output::new(kept(&redirect)?))
 }

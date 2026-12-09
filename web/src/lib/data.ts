@@ -3,6 +3,7 @@
 
 import { error, fail } from '@sveltejs/kit';
 import type { InferInput, InferMethodOutputBody, Query } from '@atproto/lex';
+import type * as describeServer from '#lib/lexicons/com/atproto/server/describeServer.ts';
 import { refusal, type Failure } from '#lib/errors.ts';
 
 type Load = { fetch: typeof fetch };
@@ -54,6 +55,16 @@ export async function xrpc<Q extends Query>(
     error(status, refusal(failure, res.status));
   }
   return res.json();
+}
+
+/** The domain this host names its groups under, as it describes itself. */
+export async function domainOf(load: Load): Promise<string> {
+  const described = await xrpc<typeof describeServer.main>(
+    load,
+    'com.atproto.server.describeServer',
+    {}
+  );
+  return described.availableUserDomains[0];
 }
 
 /**

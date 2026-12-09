@@ -7,12 +7,14 @@
 //! members, roles, invites, spaces and moderation.
 //!
 //! This crate is the protocol and the tools: what an MCP client may call, made
-//! from the lexicons; what each call comes to (`plan`), which the host and
-//! the command both carry out; and the answer to each message an MCP client
-//! sends (JSON-RPC, over MCP's Streamable HTTP, each answered on its own).
-//! The host serves it at `/mcp`, signs MCP clients in, and makes each call: as
-//! the member, in the one group they connected the MCP client to, which is why
-//! no tool asks which group.
+//! from the lexicons, and as MCP lists it (`Tool::listed`); what each call
+//! comes to (`plan`), which the host and the command both carry out; and what
+//! each message an MCP client sends asks (`read`: JSON-RPC, over MCP's
+//! Streamable HTTP, each answered on its own), answered here but for the
+//! tools' own, which the host lists and calls through atproto-server's MCP
+//! tools. The host serves it at `/mcp`, signs MCP clients in, and makes each
+//! call: as the member, in the one group they connected the MCP client to,
+//! which is why no tool asks which group.
 
 use atproto::AtUri;
 use atproto::space::{SpaceRecordUri, SpaceRef};
@@ -176,6 +178,24 @@ impl Tool {
     /// Its command's words: `member assign`.
     pub fn command(&self) -> String {
         self.name.replacen('_', " ", 1).replace('_', "-")
+    }
+
+    /// It as MCP lists it (`atproto::mcp`), with its hints: what it
+    /// changes, if anything, of the host's own data alone.
+    pub fn listed(&self) -> atproto::mcp::Tool {
+        let listed =
+            atproto::mcp::Tool::new(&self.name, &self.description, self.input_schema.clone());
+        let listed = listed.open_world(false);
+        match self.action {
+            Action::Method {
+                procedure: false, ..
+            } => listed.read_only(true).destructive(false).idempotent(true),
+            Action::Put { .. } | Action::Edit { .. } | Action::Delete { .. } | Action::Grant => {
+                listed.idempotent(true)
+            }
+            Action::Space => listed.destructive(false),
+            Action::Method { .. } | Action::Invite | Action::Label => listed,
+        }
     }
 }
 
@@ -1076,22 +1096,33 @@ pub fn not_json() -> Value {
     error(&Value::Null, -32700, "a JSON-RPC message is JSON")
 }
 
-/// The answer to `message`, an MCP client's JSON-RPC message, or none for
-/// a notification: each tool called through `call`, with its arguments,
-/// which answers what the method did, or why it did not.
-pub async fn answer<F, Fut>(message: &Value, tools: &[Tool], call: F) -> Option<Value>
-where
-    F: FnOnce(Tool, Value) -> Fut,
-    Fut: Future<Output = Result<Value, String>>,
-{
+/// What an MCP client's JSON-RPC message asks: of the tools, for the
+/// server that holds them to answer (the host, through atproto-server's
+/// MCP tools); or anything else, answered here.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Message<'a> {
+    /// `tools/list`, of the request's id.
+    List(&'a Value),
+    /// `tools/call`, of the request's id, with its params: the tool's
+    /// name, and its arguments, an object or none.
+    Call(&'a Value, &'a Value),
+    /// Answered here: the answer, or none for a notification.
+    Answered(Option<Value>),
+}
+
+/// What `message`, an MCP client's JSON-RPC message, asks
+/// ([`Message`]): `initialize`, `ping` and every refusal answered here.
+pub fn read(message: &Value) -> Message<'_> {
     if !message.is_object() || message["jsonrpc"] != "2.0" {
         let said = "a JSON-RPC 2.0 message is an object";
-        return Some(error(&Value::Null, -32600, said));
+        return Message::Answered(Some(error(&Value::Null, -32600, said)));
     }
     // A notification, with no id, is answered by nothing.
-    let id = message.get("id")?;
+    let Some(id) = message.get("id") else {
+        return Message::Answered(None);
+    };
     let params = &message["params"];
-    let answered = match message["method"].as_str().unwrap_or_default() {
+    let result = match message["method"].as_str().unwrap_or_default() {
         "initialize" => {
             let asked = params["protocolVersion"].as_str().unwrap_or_default();
             let known = PROTOCOL_VERSIONS.into_iter().find(|v| *v == asked);
@@ -1103,35 +1134,23 @@ where
             })
         }
         "ping" => json!({}),
-        "tools/list" => {
-            let listed = tools.iter().map(|t| {
-                json!({"name": t.name, "description": t.description, "inputSchema": t.input_schema})
-            });
-            json!({ "tools": listed.collect::<Vec<_>>() })
-        }
+        "tools/list" => return Message::List(id),
         "tools/call" => {
-            let name = params["name"].as_str().unwrap_or_default();
-            let Some(tool) = tools.iter().find(|t| t.name == name) else {
-                return Some(error(id, -32602, &format!("no tool {name}")));
-            };
-            let arguments = match &params["arguments"] {
-                Value::Null => json!({}),
-                given @ Value::Object(_) => given.clone(),
-                _ => return Some(error(id, -32602, "a tool's arguments are an object")),
-            };
-            match call(tool.clone(), arguments).await {
-                Ok(done) => {
-                    let text = done.to_string();
-                    let mut out = json!({"content": [{"type": "text", "text": text}]});
-                    if done.is_object() {
-                        out["structuredContent"] = done;
-                    }
-                    out
-                }
-                Err(why) => json!({"content": [{"type": "text", "text": why}], "isError": true}),
+            if !matches!(params["arguments"], Value::Null | Value::Object(_)) {
+                let said = "a tool's arguments are an object";
+                return Message::Answered(Some(error(id, -32602, said)));
             }
+            return Message::Call(id, params);
         }
-        other => return Some(error(id, -32601, &format!("no method {other}"))),
+        other => {
+            let said = format!("no method {other}");
+            return Message::Answered(Some(error(id, -32601, &said)));
+        }
     };
-    Some(json!({"jsonrpc": "2.0", "id": id, "result": answered}))
+    Message::Answered(Some(answered(id, result)))
+}
+
+/// The answer to the request of `id`: `result`.
+pub fn answered(id: &Value, result: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "result": result})
 }

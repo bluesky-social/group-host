@@ -13,6 +13,7 @@ use atproto::plc::{Op, Service};
 use atproto::service_auth::{self, Claims};
 use atproto::space::{Commit as SpaceCommit, LtHash, element, star, write_star};
 use atproto::{Cid, Commit, Curve, Keypair, car, drisl, jose};
+use atproto_client::oauth::{SessionStore, StateStore};
 use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -705,7 +706,7 @@ async fn refreshes_a_token_about_to_lapse_and_says_what_its_server_refused() {
     let nothing = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     kept.pds = format!("http://{}", nothing.local_addr().unwrap());
     drop(nothing);
-    assert!(store.keep_oauth_session(&kept.did, &kept).unwrap());
+    store.stores().sessions().put(&kept.did, &kept).unwrap();
     let unreachable = w.call("startAccountMove", Some(json!({}))).await;
     assert_eq!(error(&unreachable), (502, "UpstreamFailure"));
     // Forgotten before it started, it leaves nothing to discard.
@@ -723,6 +724,10 @@ async fn signs_in_to_move_only_for_someone_signed_in_to_the_console() {
             .unwrap()
             .contains("sign in to the console first")
     );
+    // Signed in, but naming no account to move.
+    let res = through(&w.h, "/console/move/login", " ", Some(&w.cookie)).await;
+    assert_eq!(res.status(), 400);
+    assert!(res.text().await.unwrap().contains("say who you are"));
     // Signed out between starting and coming back, it is refused.
     let b = browser();
     let url = reqwest::Url::parse_with_params(
@@ -918,6 +923,51 @@ async fn a_console_sign_in_coming_back_to_the_move_callback_is_refused() {
     }
 }
 
+#[tokio::test]
+async fn a_move_sign_in_coming_back_to_the_console_callback_is_refused() {
+    let w = world().await;
+    let b = browser();
+    let url = reqwest::Url::parse_with_params(
+        &format!("{}/console/move/login", w.h.url),
+        &[("handle", w.did.as_str())],
+    )
+    .unwrap();
+    // Approved, then refused: either way, at the console's callback it is
+    // a sign-in this browser did not start there, and no one signs in.
+    for refusal in [None, Some("access_denied")] {
+        let started = b
+            .get(url.clone())
+            .header("cookie", &w.cookie)
+            .send()
+            .await
+            .unwrap();
+        let login = set_cookie(&started, "group_host_login").unwrap();
+        let approved = b.get(location(&started)).send().await.unwrap();
+        let mut back = reqwest::Url::parse(&location(&approved)).unwrap();
+        back.set_path("/console/callback");
+        if let Some(error) = refusal {
+            let state = back
+                .query_pairs()
+                .find(|(k, _)| k == "state")
+                .unwrap()
+                .1
+                .into_owned();
+            back.query_pairs_mut()
+                .clear()
+                .append_pair("error", error)
+                .append_pair("state", &state)
+                .append_pair("iss", &w.old.base());
+        }
+        let cookies = format!("{login}; {}", w.cookie);
+        let res = b.get(back).header("cookie", cookies).send().await.unwrap();
+        assert_eq!(res.status(), 400);
+        assert_eq!(set_cookie(&res, "group_host_session"), None);
+        let said = res.text().await.unwrap();
+        assert!(said.contains("did not start that sign-in"), "{said}");
+        assert_eq!(w.call("getAccountMove", None).await, (200, json!({})));
+    }
+}
+
 #[test]
 fn a_database_from_before_lets_its_sign_ins_under_way_go() {
     use group_host::store::{MIGRATIONS, Store};
@@ -939,7 +989,7 @@ fn a_database_from_before_lets_its_sign_ins_under_way_go() {
     drop(conn);
     // Opened, it lets them go, and keeps what comes after.
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.take_request("s").unwrap(), None);
+    assert_eq!(store.stores().states().take("s").unwrap(), None);
     assert!(store.move_of("did:plc:m", 2).unwrap().is_none());
     assert_eq!(store.keep_move("did:plc:m", "did:plc:a", 2).unwrap(), None);
     assert_eq!(store.sweep_moves(2).unwrap(), ["did:plc:a"]);

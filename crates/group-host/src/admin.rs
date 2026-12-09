@@ -4,21 +4,19 @@
 //! serves. Who they admit as founders is `founders`.
 
 use crate::Host;
-use crate::group_api::signed_in;
+use crate::group_api::Member;
 use crate::logs::Asked;
-use crate::rbac::INTERNAL;
+use crate::schema::org::atgrp::internal::{get_logs, get_stats};
 use crate::space_api::forbidden;
 use crate::xrpc::internal;
+use atproto::lex::typed;
 use atproto_server::Error;
-use axum::Json;
-use axum::extract::{Query, State};
-use axum::http::HeaderMap;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use atproto_server::lexicon::Params;
+use axum::Extension;
+use axum::extract::{FromRequestParts, State};
+use axum::http::request::Parts;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-type Answer = Result<Json<Value>, Error>;
 
 /// How often the lines logged and the counts are written.
 pub const FLUSH: Duration = Duration::from_secs(1);
@@ -26,52 +24,61 @@ pub const FLUSH: Duration = Duration::from_secs(1);
 /// How often the oldest lines are let go.
 const PRUNE: Duration = Duration::from_secs(60);
 
-/// The caller of `lxm`, who must be one of the host's operators.
-pub(crate) async fn operator(host: &Host, headers: &HeaderMap, lxm: &str) -> Result<String, Error> {
-    let who = signed_in(host, headers, lxm).await?;
-    if !host.config.host_admins.contains(&who) {
-        return Err(forbidden("only this host's operators may do this"));
+/// Who calls, who must be one of the host's operators: a [`Member`] that
+/// `HOST_ADMINS` names, found first as `Member` is, then taken by the
+/// handler as `Extension<Operator>`.
+#[derive(Clone)]
+pub struct Operator(pub String);
+
+impl FromRequestParts<Arc<Host>> for Operator {
+    type Rejection = Error;
+
+    async fn from_request_parts(parts: &mut Parts, host: &Arc<Host>) -> Result<Self, Error> {
+        let Member(who) = Member::from_request_parts(parts, host).await?;
+        if !host.config.host_admins.contains(&who) {
+            return Err(forbidden("only this host's operators may do this"));
+        }
+        Ok(Operator(who))
     }
-    Ok(who)
 }
 
-/// The lines `asked` names, oldest first. The read is itself logged,
-/// `logs read`, with who asked and for what.
+/// The lines `p` names, oldest first. The read is itself logged, `logs
+/// read`, with who asked and for what.
 pub async fn get_logs(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Query(asked): Query<Asked>,
-) -> Answer {
-    let did = operator(&host, &headers, &format!("{INTERNAL}.getLogs")).await?;
+    Extension(Operator(did)): Extension<Operator>,
+    Params(p): Params<get_logs::Params>,
+) -> Result<get_logs::Output, Error> {
+    let asked = Asked {
+        trace: p.trace,
+        message: p.message,
+        level: p.level,
+        min_ms: p.min_ms,
+        limit: p
+            .limit
+            .map(|n| u32::try_from(n).expect("the lexicon bounds it")),
+    };
     tracing::info!(did, asked = asked.said(), "logs read");
     // What was logged up to now, this read's own line with it.
     let read = host.logs.flush().and_then(|()| host.logs.read(&asked));
     let lines = read.map_err(internal)?;
-    let lines: Vec<Value> = lines
-        .into_iter()
-        .map(|line| json!({"line": line}))
-        .collect();
-    Ok(Json(json!({ "lines": lines })))
-}
-
-#[derive(Deserialize)]
-pub struct StatsAsked {
-    days: Option<u32>,
+    let lines = lines.into_iter().map(get_logs::Line::new).collect();
+    Ok(get_logs::Output::new(lines))
 }
 
 /// How the host was used over the last `days` days (7 unless asked),
 /// and what it holds.
 pub async fn get_stats(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Query(asked): Query<StatsAsked>,
-) -> Answer {
-    operator(&host, &headers, &format!("{INTERNAL}.getStats")).await?;
+    Extension(_): Extension<Operator>,
+    Params(p): Params<get_stats::Params>,
+) -> Result<get_stats::Output, Error> {
     let counted = host.stats.flush().map_err(anyhow::Error::from);
-    let days = asked.days.unwrap_or(7);
+    let days = u32::try_from(p.days).expect("the lexicon bounds it");
     let now = crate::time::now_millis();
     let report = counted.and_then(|()| host.stats.report(&host.store, days, now));
-    Ok(Json(report.map_err(internal)?))
+    let report = report.map_err(internal)?;
+    Ok(typed(report)?)
 }
 
 /// Writes the lines logged and the counts every `every`, and lets go of

@@ -4,32 +4,30 @@
 //! the changes to the writer set.
 
 use crate::Host;
-use crate::api::{Params, invalid, page, param};
+use crate::api::invalid;
 use crate::authority::{Access, repo_removed, repo_write};
-use crate::space::NOTIFY_REPO_UPDATE;
-use crate::space_api::{credential, forbidden, now, refused, service_caller};
+use crate::schema::com::atproto::space::{authorize_space_sync, list_writers, notify_repo_update};
+use crate::space_api::{ServiceCaller, SpaceCredential, forbidden, now, refused, space_of};
 use crate::space_policy::Rule;
-use crate::store::{Registration, Space};
+use crate::store::Registration;
 use crate::time::now_millis;
 use crate::xrpc::internal;
-use atproto::lexicon::is_uri;
+use atproto::lex::{kept, typed};
 use atproto::space::SpaceRef;
 use atproto::space_auth::{self, CLOCK_SKEW, Kind, Make, space_host_aud};
-use atproto::{PublicKey, Value as Drisl, syntax, tid};
+use atproto::{PublicKey, tid};
 use atproto_client::service_auth;
 use atproto_server::Error;
-use axum::Json;
-use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode};
-use serde_json::{Value, json};
+use atproto_server::lexicon::Params;
+use atproto_server::methods::Sent;
+use axum::Extension;
+use axum::extract::State;
+use axum::http::StatusCode;
+use serde_json::Value;
 use std::sync::Arc;
 
 /// How far ahead of the host's clock a revision may be.
 const FUTURE_REV: u64 = 5 * 60;
-/// The longest token a syncer registers with, in bytes.
-const TOKEN_AT_MOST: usize = 512;
-
-type Answer = Result<Json<Value>, Error>;
 
 fn bad(error: &'static str, message: impl Into<String>) -> Error {
     Error::new(StatusCode::BAD_REQUEST, error, message)
@@ -39,46 +37,9 @@ fn not_found() -> Error {
     bad("SpaceNotFound", "space not found")
 }
 
-/// The space `uri` names, written as a space is.
-fn space_ref(uri: &str) -> Result<SpaceRef, Error> {
-    SpaceRef::parse(uri).map_err(|e| invalid(e.to_string()))
-}
-
-fn text<'a>(body: &'a Value, name: &str) -> Result<&'a str, Error> {
-    body[name]
-        .as_str()
-        .ok_or_else(|| invalid(format!("{name} is required")))
-}
-
-/// The body's `name`, a string if it is given at all; the empty string is
-/// as none.
-fn optional<'a>(body: &'a Value, name: &str) -> Result<Option<&'a str>, Error> {
-    match body.get(name) {
-        None => Ok(None),
-        Some(Value::String(s)) => Ok(Some(s.as_str()).filter(|s| !s.is_empty())),
-        Some(_) => Err(invalid(format!("{name} is a string"))),
-    }
-}
-
-/// The endpoint and token a body's `notify` registers, if it has one: a
-/// URI, and a token of at most 512 bytes. Whether the endpoint is one the
-/// host asks is for confirming it to find out.
-fn notify_of(body: &Value) -> Result<Option<Registration>, Error> {
-    let notify = &body["notify"];
-    if notify.is_null() {
-        return Ok(None);
-    }
-    let (endpoint, token) = (text(notify, "endpoint")?, text(notify, "token")?);
-    if !is_uri(endpoint) {
-        return Err(invalid("notify's endpoint is a URI"));
-    }
-    if token.len() > TOKEN_AT_MOST {
-        return Err(invalid("notify's token is at most 512 bytes"));
-    }
-    Ok(Some(Registration {
-        endpoint: endpoint.into(),
-        token: token.into(),
-    }))
+/// `text`, a string if given; the empty string is as none.
+fn optional(text: &Option<String>) -> Option<&str> {
+    text.as_deref().filter(|s| !s.is_empty())
 }
 
 /// A space credential for the body's `credentialKey`, a P-256 key of the
@@ -92,19 +53,24 @@ fn notify_of(body: &Value) -> Result<Option<Registration>, Error> {
 /// while the credential lasts, once it confirms it asked to be.
 pub async fn authorize_space_sync(
     State(host): State<Arc<Host>>,
-    Json(body): Json<Value>,
-) -> Answer {
-    let uri = text(&body, "space")?;
-    let space = space_ref(uri)?;
-    let key = text(&body, "credentialKey")?;
-    let token = optional(&body, "delegationToken")?;
-    let attestation = optional(&body, "clientAttestation")?;
+    Sent(input): Sent<authorize_space_sync::Input>,
+) -> Result<authorize_space_sync::Output, Error> {
+    let space = space_of(&input.space)?;
+    let uri = input.space.as_str();
+    let key = input.credential_key.as_str();
+    let token = optional(&input.delegation_token);
+    let attestation = optional(&input.client_attestation);
     // A P-256 did:key, its point compressed, as `from_did_key` reads one.
     let p256 = PublicKey::from_did_key(key).ok();
     if !p256.is_some_and(|k| matches!(k, PublicKey::P256(_))) {
         return Err(invalid("credentialKey is a P-256 did:key"));
     }
-    let notify = notify_of(&body)?;
+    // Whether the endpoint is one the host asks is for confirming it to
+    // find out.
+    let notify = input.notify.map(|n| Registration {
+        endpoint: n.endpoint.into(),
+        token: n.token,
+    });
     let authority = host.store.account(&space.authority).map_err(internal)?;
     let authority = authority
         .filter(|a| a.did == space.authority)
@@ -122,7 +88,7 @@ pub async fn authorize_space_sync(
         return Err(bad("SpaceDeleted", "the space was deleted"));
     }
     let delegation = match token {
-        Some(token) => Some(delegated(&host, token, &space).await?),
+        Some(token) => Some(delegated(&host, token, space).await?),
         None => None,
     };
     let client = match attestation {
@@ -197,11 +163,9 @@ pub async fn authorize_space_sync(
     }
     // Read once registered, so that any change after it is told.
     let space_rev = host.store.space_rev(uri).map_err(internal)?;
-    let mut answer = json!({ "credential": credential });
-    if let Some(rev) = space_rev {
-        answer["spaceRev"] = json!(rev);
-    }
-    Ok(Json(answer))
+    let mut out = authorize_space_sync::Output::new(credential);
+    out.space_rev = space_rev.as_deref().map(kept).transpose()?;
+    Ok(out)
 }
 
 /// What a delegation token says, once it is signed by the user it names,
@@ -233,25 +197,15 @@ async fn delegated(host: &Host, token: &str, space: &SpaceRef) -> Result<space_a
 /// account write, and told to the space's syncers. The token is checked
 /// first, then the input, then that its issuer, as written, is the repo
 /// and its audience the space's authority.
-pub async fn notify_repo_update(
+pub(crate) async fn notify_repo_update(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let called = service_caller(&host, &headers, NOTIFY_REPO_UPDATE, |_| Ok(())).await?;
-    let uri = text(&body, "space")?;
-    let space = space_ref(uri)?;
-    let (repo, rev) = (text(&body, "repo")?, text(&body, "repoRev")?);
-    if !syntax::is_did(repo) {
-        return Err(invalid("repo is a DID"));
-    }
-    if !syntax::is_tid(rev) {
-        return Err(invalid("repoRev is a TID"));
-    }
-    let data = Drisl::from_json(&body["data"]);
-    let Ok(Drisl::Bytes(data)) = data else {
-        return Err(invalid("data is bytes"));
-    };
+    Extension(ServiceCaller(called)): Extension<ServiceCaller>,
+    Sent(input): Sent<notify_repo_update::Input>,
+) -> Result<(), Error> {
+    let space = space_of(&input.space)?;
+    let uri = input.space.as_str();
+    let (repo, rev) = (input.repo.as_str(), input.repo_rev.as_str());
+    let data = &input.data.0;
     // A repo host speaks for its own accounts alone, as `iss` names one: a
     // service of the account's (`did#fragment`) is not the account.
     if called.iss != repo {
@@ -277,35 +231,30 @@ pub async fn notify_repo_update(
     if !may.await? {
         return Err(forbidden("the repo may not write in this space"));
     }
-    let kept = host.record_writer(uri, repo, rev, &data);
+    let kept = host.record_writer(uri, repo, rev, data);
     kept.map_err(internal)?;
-    Ok(Json(json!({})))
-}
-
-/// The space a credential to it names, if its authority is here: the
-/// credential for the authority, not a repo.
-async fn as_authority(host: &Host, headers: &HeaderMap, uri: &str) -> Result<Space, Error> {
-    let space = space_ref(uri)?;
-    credential(host, headers, uri, &space.authority).await?;
-    host.hosted_space(uri)
+    Ok(())
 }
 
 /// The changes to a space's writer set, in its order: the last for each
 /// repo, a write or its removal, without the revision before it, which
-/// only a syncer told of each change needs. Who syncs it reads each repo
-/// written from its host.
+/// only a syncer told of each change needs, to a credential for the
+/// space's authority, not a repo. Who syncs it reads each repo written
+/// from its host.
 pub async fn list_writers(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
-    headers: HeaderMap,
-) -> Answer {
-    let uri = param(&p, "space")?;
-    as_authority(&host, &headers, uri).await?;
-    let limit = page(&p, 100, 1000)?;
-    let cursor = p.get("cursor").map(String::as_str);
+    Extension(credential): Extension<SpaceCredential>,
+    Params(p): Params<list_writers::Params>,
+) -> Result<list_writers::Output, Error> {
+    let space = space_of(&p.space)?;
+    let uri = p.space.as_str();
+    credential.holds(uri, &space.authority)?;
+    host.hosted_space(uri)?;
+    // 1 to 1000, as its lexicon holds it.
+    let limit = p.limit as u32;
     let changes = host
         .store
-        .writer_log(uri, cursor, limit)
+        .writer_log(uri, p.cursor.as_deref(), limit)
         .map_err(internal)?;
     let repos: Vec<Value> = changes
         .iter()
@@ -317,9 +266,7 @@ pub async fn list_writers(
             }
         })
         .collect();
-    let mut answer = json!({ "repos": repos });
-    if let Some(last) = changes.last() {
-        answer["cursor"] = json!(last.writer.space_rev);
-    }
-    Ok(Json(answer))
+    let mut out = list_writers::Output::new(typed(Value::Array(repos))?);
+    out.cursor = changes.last().map(|last| last.writer.space_rev.clone());
+    Ok(out)
 }

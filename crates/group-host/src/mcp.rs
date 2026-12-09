@@ -1,82 +1,86 @@
 //! The MCP server: an MCP client, as an AI app is, acting as a member in
 //! one of their groups, with what the member's roles there allow and
 //! nothing more. Its tools are `group_host_mcp`'s, each carried out here
-//! as the member.
+//! as the member, listed and called through atproto-server's MCP tools
+//! ([`Tools`]).
 //!
 //! The host is the client's MCP server, at `/mcp`, and the OAuth server
-//! it signs in at, as MCP's authorization spec has it: OAuth 2.1 with PKCE,
-//! Bearer tokens for that one resource, the server found from the
-//! resource's metadata (RFC 9728) and named by its own (RFC 8414, at the
-//! issuer `<PUBLIC_URL>/mcp`). An MCP client names itself by a client ID
-//! metadata document, its client ID the URL of one, or registers itself
-//! (RFC 7591). This is not the host's atproto OAuth server, where apps
-//! sign in *as* a group, and their tokens are not each other's.
+//! it signs in at, as MCP's authorization spec has it: atproto-server's
+//! MCP issuer ([`Issuer`]), its connections, spent DPoP proofs and the
+//! requests waiting on the console in atproto-sqlite's stores, beside the
+//! host's own tables. Its issuer is `<PUBLIC_URL>/mcp`, its metadata at
+//! `/.well-known/oauth-authorization-server/mcp`, since the host's origin
+//! is the issuer of its atproto OAuth server, where apps sign in *as* a
+//! group; their tokens are not each other's. An MCP client names itself
+//! by a client ID metadata document, or registers itself (RFC 7591), kept
+//! in the host's table of them ([`McpClients`]).
 //!
 //! Where the member says yes is the console's approval page, signed in as
-//! themselves: the MCP client's request is one more the page reads with
-//! `getAuthorization`, and the member picks the group. Each tool call is
-//! then the member's own, in that group, as the console's are: the host
-//! asks itself, as them. Put out of the group, they and their MCP clients
-//! can do nothing there, and its grants end.
+//! themselves: the MCP client's request is parked, one more the page
+//! reads with `getAuthorization`, and the member picks the group, which
+//! the connection keeps (`Connection::app`). A connection keeps no session
+//! at the member's PDS: each tool call is the member's own, in that
+//! group, as the console's are, the host asking itself as them. Put out
+//! of the group, they and their MCP clients can do nothing there, and its
+//! connections end.
 
 use crate::Host;
-use crate::api::{Params, invalid, param};
+use crate::api::invalid;
+use crate::config::Config;
 use crate::group::space_uri;
-use crate::group_api::{group_of, signed_in};
+use crate::group_api::{Member, group_of};
 use crate::oauth_resource::Acting;
 use crate::oauth_store::Grant;
-use crate::rbac::{INTERNAL, NS};
+use crate::rbac::NS;
 use crate::repo::{Write, record_cid};
+use crate::schema::org::atgrp::internal::{list_connected_apps, revoke_connected_app};
 use crate::scopes::Permissions;
 use crate::store::Store;
 use crate::time::{iso, now_millis};
 use crate::xrpc::internal;
 use anyhow::Result;
+use atproto::format::Datetime;
+use atproto::jose;
 use atproto::space::SpaceRef;
-use atproto::{dpop, jose};
+use atproto_client::oauth::StoreError;
 use atproto_server::Error;
-use axum::body::Body;
-use axum::extract::{Query, State};
-use axum::http::{HeaderMap, Request, StatusCode, header};
+use atproto_server::lexicon::Params;
+use atproto_server::mcp_auth::{
+    self, Client, Connected, Connection, Issuer, NotAuthorized, Paths, Registrations,
+};
+use atproto_server::mcp_tools::{Policy, ToolError, Tools};
+use atproto_server::methods::Sent;
+use atproto_server::sign_in::{Keep, SignIn, Site};
+use axum::body::{Body, Bytes};
+use axum::extract::{RawQuery, State};
+use axum::http::request::Parts;
+use axum::http::{Request, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::{Form, Json};
-use group_host_mcp::{Plan, Tool};
-use rusqlite::{OptionalExtension, Row, params};
+use axum::routing::{get, post};
+use axum::{Extension, Json, Router};
+use group_host_mcp::{Message, Plan, Tool};
+use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
-use std::collections::HashMap;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
+use std::time::Duration;
 use tower::ServiceExt;
 
 /// What a request an MCP client made is named by, on the approval page.
 pub const PREFIX: &str = "urn:group-host:mcp:";
 /// How long an MCP client's request waits to be approved, and its code to
 /// be exchanged.
-const REQUEST_FOR: i64 = 10 * 60_000;
-/// How long its access token lasts, and its refresh token unused.
-const ACCESS_FOR: i64 = 60 * 60_000;
-const REFRESH_FOR: i64 = 30 * 24 * 60 * 60_000;
+const REQUEST_FOR: Duration = Duration::from_secs(10 * 60);
+/// How long its access token lasts, and a connection from its last
+/// refresh.
+const ACCESS_FOR: Duration = Duration::from_secs(60 * 60);
+const REFRESH_FOR: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// How long a registered client that never connected is kept.
 const UNUSED_FOR: i64 = 24 * 60 * 60_000;
+/// What a client that registered with no name is called.
+const UNNAMED: &str = "An AI app";
 
-/// The tools, made once.
-static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(group_host_mcp::tools);
-
-/// An MCP client's request to act as a member: who it is, where to send
-/// the browser back to, and once approved, the group and member.
-#[derive(Debug, Clone, PartialEq)]
-pub struct McpRequest {
-    pub id: String,
-    pub client_id: String,
-    pub client_name: String,
-    pub redirect_uri: String,
-    pub state: Option<String>,
-    pub code_challenge: String,
-    pub expires_at: i64,
-    pub group: Option<String>,
-    pub member: Option<String>,
-}
-
-/// An MCP client connected: the member it acts as, in the group, and when.
+/// Who an MCP client acts as: the member, in the group they connected it
+/// to, and when.
 #[derive(Debug, Clone, PartialEq)]
 pub struct McpGrant {
     pub id: String,
@@ -88,35 +92,20 @@ pub struct McpGrant {
     pub used_at: i64,
 }
 
-fn asked(r: &Row) -> rusqlite::Result<McpRequest> {
-    Ok(McpRequest {
-        id: r.get(0)?,
-        client_id: r.get(1)?,
-        client_name: r.get(2)?,
-        redirect_uri: r.get(3)?,
-        state: r.get(4)?,
-        code_challenge: r.get(5)?,
-        expires_at: r.get(6)?,
-        group: r.get(7)?,
-        member: r.get(8)?,
-    })
+impl McpGrant {
+    /// Who `c` acts as.
+    fn of(c: &Connection) -> McpGrant {
+        McpGrant {
+            id: c.id.clone(),
+            group: c.app["group"].as_str().unwrap_or_default().to_string(),
+            member: c.did.clone(),
+            client_id: c.client_id.clone(),
+            client_name: c.client_name.clone().unwrap_or(c.client_id.clone()),
+            created_at: c.created_at,
+            used_at: c.used_at,
+        }
+    }
 }
-
-fn connected(r: &Row) -> rusqlite::Result<McpGrant> {
-    Ok(McpGrant {
-        id: r.get(0)?,
-        group: r.get(1)?,
-        member: r.get(2)?,
-        client_id: r.get(3)?,
-        client_name: r.get(4)?,
-        created_at: r.get(5)?,
-        used_at: r.get(6)?,
-    })
-}
-
-const ASKED: &str = "SELECT id, client_id, client_name, redirect_uri, state, code_challenge, expires_at, grp, member FROM mcp_request";
-const CONNECTED: &str =
-    "SELECT id, grp, member, client_id, client_name, created_at, used_at FROM mcp_grant";
 
 impl Store {
     /// Keeps a client that registered itself: its name, and where it
@@ -129,12 +118,9 @@ impl Store {
         now: i64,
     ) -> Result<()> {
         // Registering is anyone's: one never connected goes after a day.
-        // One a member connected stays, to connect again; its connections
-        // go once their refresh tokens lapse.
+        // One a member connected stays, to connect again.
         let stale = "DELETE FROM mcp_client WHERE created_at < ?1 AND connected = 0";
         self.conn().execute(stale, [now - UNUSED_FOR])?;
-        let lapsed = "DELETE FROM mcp_grant WHERE expires_at <= ?1";
-        self.conn().execute(lapsed, [now])?;
         let sql =
             "INSERT INTO mcp_client (id, name, redirect_uris, created_at) VALUES (?1, ?2, ?3, ?4)";
         let redirects = serde_json::to_string(redirects)?;
@@ -153,374 +139,170 @@ impl Store {
         Ok(found.map(|(name, uris)| (name, serde_json::from_str(&uris).unwrap_or_default())))
     }
 
-    /// Keeps an MCP client's request, until it is answered or lapses.
-    pub fn keep_mcp_request(&self, a: &McpRequest) -> Result<()> {
-        let sql = "INSERT INTO mcp_request (id, client_id, client_name, redirect_uri, state, code_challenge, expires_at)
-                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
-        let row = params![
-            a.id,
-            a.client_id,
-            a.client_name,
-            a.redirect_uri,
-            a.state,
-            a.code_challenge,
-            a.expires_at
-        ];
-        self.conn().execute(sql, row)?;
+    /// Marks a registered client as one a member connected: kept, to
+    /// connect again.
+    fn connected_mcp_client(&self, id: &str) -> Result<()> {
+        let sql = "UPDATE mcp_client SET connected = 1 WHERE id = ?1";
+        self.conn().execute(sql, [id])?;
         Ok(())
-    }
-
-    /// An MCP client's request, unanswered and unlapsed at `now`.
-    pub fn mcp_request(&self, id: &str, now: i64) -> Result<Option<McpRequest>> {
-        let sql = format!("{ASKED} WHERE id = ?1 AND expires_at > ?2 AND grp IS NULL");
-        let found = self.conn().query_row(&sql, params![id, now], asked);
-        Ok(found.optional()?)
-    }
-
-    /// Approves an MCP client's request for `member` in `group`, its code
-    /// kept by its hash: the request, if it was there to approve.
-    pub fn approve_mcp_request(
-        &self,
-        id: &str,
-        group: &str,
-        member: &str,
-        code: &str,
-        now: i64,
-    ) -> Result<Option<McpRequest>> {
-        let sql = "UPDATE mcp_request SET grp = ?2, member = ?3, code_hash = ?4
-                   WHERE id = ?1 AND grp IS NULL AND expires_at > ?5
-                   RETURNING id, client_id, client_name, redirect_uri, state, code_challenge, expires_at, grp, member";
-        let row = params![id, group, member, code, now];
-        Ok(self.conn().query_row(sql, row, asked).optional()?)
-    }
-
-    /// An MCP client's request, gone: whether it was there.
-    pub fn drop_mcp_request(&self, id: &str) -> Result<bool> {
-        let sql = "DELETE FROM mcp_request WHERE id = ?1";
-        Ok(self.conn().execute(sql, [id])? == 1)
-    }
-
-    /// The approved request whose code hashes to `code`, once: it is gone
-    /// as it is taken.
-    pub fn redeem_mcp_code(&self, code: &str, now: i64) -> Result<Option<McpRequest>> {
-        let mut conn = self.conn();
-        let tx = conn.transaction()?;
-        let sql = format!("{ASKED} WHERE code_hash = ?1 AND expires_at > ?2 AND grp IS NOT NULL");
-        let found = tx.query_row(&sql, params![code, now], asked).optional()?;
-        tx.execute("DELETE FROM mcp_request WHERE code_hash = ?1", [code])?;
-        tx.commit()?;
-        Ok(found)
-    }
-
-    /// Keeps an MCP client connected, its tokens by their hashes.
-    pub fn connect_mcp_client(
-        &self,
-        c: &McpGrant,
-        access: &str,
-        refresh: &str,
-        now: i64,
-    ) -> Result<()> {
-        let sql = "INSERT INTO mcp_grant (id, grp, member, client_id, client_name, access_hash, access_expires, refresh_hash, expires_at, created_at, used_at)
-                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)";
-        let row = params![
-            c.id,
-            c.group,
-            c.member,
-            c.client_id,
-            c.client_name,
-            access,
-            now + ACCESS_FOR,
-            refresh,
-            now + REFRESH_FOR,
-            now
-        ];
-        self.conn().execute(sql, row)?;
-        let connected = "UPDATE mcp_client SET connected = 1 WHERE id = ?1";
-        self.conn().execute(connected, [&c.client_id])?;
-        Ok(())
-    }
-
-    /// The connection whose access token hashes to `access`, unlapsed,
-    /// marked as used `now`.
-    pub fn mcp_grant_by_access(&self, access: &str, now: i64) -> Result<Option<McpGrant>> {
-        let sql = format!("{CONNECTED} WHERE access_hash = ?1 AND access_expires > ?2");
-        let found = self
-            .conn()
-            .query_row(&sql, params![access, now], connected)
-            .optional()?;
-        if let Some(c) = &found {
-            let sql = "UPDATE mcp_grant SET used_at = ?2 WHERE id = ?1";
-            self.conn().execute(sql, params![c.id, now])?;
-        }
-        Ok(found)
-    }
-
-    /// `client`'s connection whose refresh token hashes to `refresh`, its
-    /// tokens changed to `access` and `next`: none if there is none, or it
-    /// lapsed.
-    pub fn refresh_mcp_grant(
-        &self,
-        client: &str,
-        refresh: &str,
-        access: &str,
-        next: &str,
-        now: i64,
-    ) -> Result<Option<McpGrant>> {
-        let sql = "UPDATE mcp_grant SET access_hash = ?3, access_expires = ?4, refresh_hash = ?5, expires_at = ?6
-                   WHERE refresh_hash = ?1 AND client_id = ?2 AND expires_at > ?7";
-        let row = params![
-            refresh,
-            client,
-            access,
-            now + ACCESS_FOR,
-            next,
-            now + REFRESH_FOR,
-            now
-        ];
-        if self.conn().execute(sql, row)? == 0 {
-            return Ok(None);
-        }
-        let sql = format!("{CONNECTED} WHERE refresh_hash = ?1");
-        Ok(self.conn().query_row(&sql, [next], connected).optional()?)
-    }
-
-    /// The MCP clients `member` connected to `group`, the most lately used
-    /// first.
-    pub fn mcp_clients_of(&self, group: &str, member: &str, now: i64) -> Result<Vec<McpGrant>> {
-        let sql = format!(
-            "{CONNECTED} WHERE grp = ?1 AND member = ?2 AND expires_at > ?3 ORDER BY used_at DESC, id"
-        );
-        let conn = self.conn();
-        let mut q = conn.prepare(&sql)?;
-        let rows = q.query_map(params![group, member, now], connected)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
-    /// `member`'s connections of `client` in `group`, ended: how many.
-    pub fn disconnect_mcp_client(&self, group: &str, member: &str, client: &str) -> Result<usize> {
-        let sql = "DELETE FROM mcp_grant WHERE grp = ?1 AND member = ?2 AND client_id = ?3";
-        Ok(self.conn().execute(sql, params![group, member, client])?)
     }
 }
 
-/// An OAuth error, as its endpoints answer one.
-fn oauth_error(status: StatusCode, error: &str, description: &str) -> Response {
-    let body = json!({"error": error, "error_description": description});
-    (status, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
+/// The clients registered here, in the host's table of them: each given
+/// refresh tokens.
+struct McpClients(Store);
+
+impl Registrations for McpClients {
+    fn register(&self, client: &Client) -> Result<String, StoreError> {
+        let id = jose::random(16);
+        let name = client.name.as_deref().unwrap_or(UNNAMED);
+        let kept = self
+            .0
+            .register_mcp_client(&id, name, &client.redirect_uris, now_millis());
+        kept.map_err(StoreError::failed)?;
+        Ok(id)
+    }
+
+    fn get(&self, id: &str) -> Result<Option<Client>, StoreError> {
+        let found = self.0.registered_mcp_client(id);
+        let found = found.map_err(StoreError::failed)?;
+        Ok(found.map(|(name, redirect_uris)| Client {
+            id: id.to_string(),
+            name: Some(name),
+            redirect_uris,
+            refresh: true,
+            registered: true,
+        }))
+    }
 }
 
-fn bad(error: &str, description: &str) -> Response {
-    oauth_error(StatusCode::BAD_REQUEST, error, description)
+/// The MCP server's OAuth server, for `/mcp` on `PUBLIC_URL`, over the
+/// console's OAuth client, signing nobody in at their PDS: each
+/// connection is approved on the console, and keeps no session there.
+/// As the host's own server was: its issuer `<PUBLIC_URL>/mcp`, every
+/// client given refresh tokens, a request and its code waiting
+/// [`REQUEST_FOR`], an access token lasting [`ACCESS_FOR`], a connection
+/// [`REFRESH_FOR`] from its last refresh, and no limit on requests.
+/// Fails for a `PUBLIC_URL` that is no site's.
+pub(crate) fn issuer(config: &Config, console: &SignIn, store: &Store) -> Result<Issuer> {
+    let site = Site::new(&config.public_url)?;
+    let sign_in = SignIn::new(site, console.oauth().clone()).keep(Keep::Nothing);
+    let paths = Paths {
+        issuer: "/mcp".into(),
+        ..Paths::default()
+    };
+    let stores = store.stores();
+    let issuer = Issuer::new(sign_in, "/mcp")?
+        .paths(paths)?
+        .named("Your groups")
+        .registrations(Arc::new(McpClients(store.clone())))
+        .connections(stores.connections())
+        .proofs(stores.proofs())
+        .requests(stores.requests())
+        .parking_prefix(PREFIX)
+        .parked_for(REQUEST_FOR)
+        .code_for(REQUEST_FOR)
+        .access_for(ACCESS_FOR)
+        .lasting(REFRESH_FOR)
+        .always_refresh(true)
+        .per_minute(None);
+    Ok(issuer)
+}
+
+/// The MCP server's routes: its metadata, and its OAuth server's (the
+/// issuer's, but for the approval page, which is the console's). The
+/// console's methods for a member's MCP clients are routed with the
+/// host's other methods ([`crate::methods`]).
+pub(crate) fn routes(issuer: &Issuer) -> Router<Arc<Host>> {
+    let served: Router = issuer.routes_without_page().with_state(issuer.clone());
+    let paths = Paths::default();
+    let mut router = Router::new()
+        .route("/mcp", post(mcp))
+        .route(&paths.authorize, get(authorize));
+    for path in [
+        "/.well-known/oauth-protected-resource/mcp",
+        "/.well-known/oauth-authorization-server/mcp",
+        paths.token.as_str(),
+        paths.register.as_str(),
+        paths.revoke.as_str(),
+    ] {
+        router = router.route_service(path, served.clone());
+    }
+    router
 }
 
 impl Host {
-    /// The MCP server's address, and the issuer of its tokens.
-    fn mcp_url(&self) -> String {
-        format!("{}/mcp", self.config.public_url)
+    /// The MCP clients `member` connected to `group`, the most lately used
+    /// first.
+    fn mcp_clients_of(&self, group: &str, member: &str) -> Result<Vec<McpGrant>, Error> {
+        let kept = self.mcp.connections_of(member)?;
+        let of_group = kept.iter().filter(|c| c.app["group"] == group);
+        let mut out: Vec<McpGrant> = of_group.map(McpGrant::of).collect();
+        out.sort_by(|a, b| b.used_at.cmp(&a.used_at).then(a.id.cmp(&b.id)));
+        Ok(out)
     }
 
-    /// Where an MCP client finds out how to sign in.
-    fn resource_metadata_url(&self) -> String {
-        format!(
-            "{}/.well-known/oauth-protected-resource/mcp",
-            self.config.public_url
-        )
+    /// `member`'s connections of `client` in `group`, ended.
+    async fn disconnect_mcp_client(
+        &self,
+        group: &str,
+        member: &str,
+        client: &str,
+    ) -> Result<(), Error> {
+        let of = |c: &Connection| c.app["group"] == group && c.client_id == client;
+        self.mcp.end_where(member, of).await.map(drop)
     }
 
-    /// A client's name, and the redirect URIs it may use: by its metadata
-    /// document if its ID is the URL of one, or as it registered.
-    async fn mcp_client(&self, client_id: &str) -> Option<(String, Vec<String>)> {
-        // Over https, or http for a host on http, as on a dev network.
-        let on_http = self.config.public_url.starts_with("http://");
-        if client_id.starts_with("https://") || (on_http && client_id.starts_with("http://")) {
-            let doc = self.public_json(client_id, "its client metadata").await;
-            let doc = doc.ok()?;
-            if doc["client_id"] != client_id {
-                return None;
-            }
-            let name = doc["client_name"].as_str().unwrap_or(client_id).to_string();
-            let uris = doc["redirect_uris"].as_array()?;
-            let uris: Vec<String> = uris
-                .iter()
-                .filter_map(|u| u.as_str().map(String::from))
-                .collect();
-            // Held to what a registered client is: one URI it may not be
-            // sent back to, and it is no client.
-            return redirects_ok(&uris).then_some((name, uris));
-        }
-        self.store.registered_mcp_client(client_id).ok().flatten()
+    /// `member`'s MCP clients in `group`, disconnected: they act as them
+    /// there no more.
+    pub(crate) async fn end_mcp_connections(&self, group: &str, member: &str) -> Result<(), Error> {
+        let of = |c: &Connection| c.app["group"] == group;
+        self.mcp.end_where(member, of).await.map(drop)
     }
-}
 
-/// The MCP server's resource metadata (RFC 9728).
-pub async fn resource_metadata(State(host): State<Arc<Host>>) -> Json<Value> {
-    Json(json!({
-        "resource": host.mcp_url(),
-        "authorization_servers": [host.mcp_url()],
-        "bearer_methods_supported": ["header"],
-        "resource_name": "Your groups",
-    }))
-}
-
-/// Its authorization server's metadata (RFC 8414).
-pub async fn server_metadata(State(host): State<Arc<Host>>) -> Json<Value> {
-    let at = host.mcp_url();
-    Json(json!({
-        "issuer": at,
-        "authorization_endpoint": format!("{at}/authorize"),
-        "token_endpoint": format!("{at}/token"),
-        "registration_endpoint": format!("{at}/register"),
-        "response_types_supported": ["code"],
-        "grant_types_supported": ["authorization_code", "refresh_token"],
-        "code_challenge_methods_supported": ["S256"],
-        "token_endpoint_auth_methods_supported": ["none"],
-        "client_id_metadata_document_supported": true,
-        "authorization_response_iss_parameter_supported": true,
-    }))
-}
-
-/// Whether an MCP client may be sent back to `uri`: over https, to a
-/// loopback address over http, or to an app's own scheme; never with a
-/// fragment (RFC 6749 §3.1.2).
-fn may_return_to(uri: &str) -> bool {
-    let Some(url) = reqwest::Url::parse(uri)
-        .ok()
-        .filter(|u| u.fragment().is_none())
-    else {
-        return false;
-    };
-    let loopback = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-    match url.scheme() {
-        "https" => true,
-        "http" => loopback,
-        "javascript" | "data" | "file" | "vbscript" => false,
-        _ => true,
+    /// The request `uri` names, parked as the console's approval page
+    /// shows it, or taken as it is `answered`.
+    fn mcp_request(&self, uri: &str, answered: bool) -> Result<mcp_auth::Request, Error> {
+        let parked = match answered {
+            true => self.mcp.unpark(uri)?,
+            false => self.mcp.parked(uri)?,
+        };
+        parked.ok_or_else(expired)
     }
 }
 
-/// The most redirect URIs a client names, and the longest one.
-const REDIRECTS_MAX: usize = 10;
-const REDIRECT_MAX: usize = 2048;
-
-/// Whether `uris` are a client's to be sent back to: a few, none long,
-/// each one it may be.
-fn redirects_ok(uris: &[String]) -> bool {
-    let few = (1..=REDIRECTS_MAX).contains(&uris.len());
-    few && uris
-        .iter()
-        .all(|u| u.len() <= REDIRECT_MAX && may_return_to(u))
-}
-
-/// Registers an MCP client (RFC 7591): a public client, by its name and
-/// where it may be sent back to.
-pub async fn register(
+/// An MCP client's authorization request: checked, parked, and the
+/// browser sent to the console to say yes to it. A client asks for no
+/// scope: what it may do is what the member's roles allow.
+async fn authorize(
     State(host): State<Arc<Host>>,
-    Json(body): Json<Value>,
+    RawQuery(query): RawQuery,
 ) -> Result<Response, Error> {
-    let uris: Vec<String> = body["redirect_uris"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|u| u.as_str().map(String::from))
-        .collect();
-    if !redirects_ok(&uris) {
-        let said = "redirect_uris are https, http to a loopback address, or an app's own scheme";
-        return Ok(bad("invalid_redirect_uri", said));
-    }
-    let name = body["client_name"].as_str().unwrap_or("An AI app");
-    let name: String = name.chars().take(100).collect();
-    let id = jose::random(16);
-    let kept = host
-        .store
-        .register_mcp_client(&id, &name, &uris, now_millis());
-    kept.map_err(internal)?;
-    let out = json!({
-        "client_id": id,
-        "client_name": name,
-        "redirect_uris": uris,
-        "token_endpoint_auth_method": "none",
-        "grant_types": ["authorization_code", "refresh_token"],
-        "response_types": ["code"],
-    });
-    Ok((StatusCode::CREATED, Json(out)).into_response())
-}
-
-/// `uri` with `query` added.
-fn with_query(uri: &str, query: &[(&str, &str)]) -> String {
-    let mut url = reqwest::Url::parse(uri).expect("a redirect URI checked as a URL");
-    url.query_pairs_mut().extend_pairs(query);
-    url.to_string()
-}
-
-/// An MCP client's authorization request: checked, kept, and the browser
-/// sent to the console to say yes to it.
-pub async fn authorize(
-    State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
-) -> Result<Response, Error> {
-    let refused = |why: &'static str| Ok((StatusCode::BAD_REQUEST, why).into_response());
-    let (Some(client_id), Some(redirect_uri)) = (p.get("client_id"), p.get("redirect_uri")) else {
-        return refused("client_id and redirect_uri are required");
+    let request = match host.mcp.request(&query.unwrap_or_default()).await {
+        Ok(request) => request,
+        Err(NotAuthorized::Page(refused)) => return Ok(refused.into_response()),
+        Err(NotAuthorized::Redirect(back)) => return Ok(Redirect::to(&back).into_response()),
     };
-    let Some((name, uris)) = host.mcp_client(client_id).await else {
-        return refused("no client by that client_id");
-    };
-    if !uris.contains(redirect_uri) {
-        return refused("redirect_uri is not the client's");
-    }
-    let state = p.get("state").cloned();
-    let iss = host.mcp_url();
-    // Once the client is known, it hears why by its redirect URI.
-    let back = |error: &str| {
-        let mut query = vec![("error", error), ("iss", iss.as_str())];
-        query.extend(state.as_deref().map(|s| ("state", s)));
-        Ok(Redirect::to(&with_query(redirect_uri, &query)).into_response())
-    };
-    let challenge = p
-        .get("code_challenge")
-        .map(String::as_str)
-        .unwrap_or_default();
-    let s256 = p.get("code_challenge_method").map(String::as_str) == Some("S256");
-    let resource = p.get("resource").is_none_or(|r| *r == iss);
-    if p.get("response_type").map(String::as_str) != Some("code") {
-        return back("unsupported_response_type");
-    }
-    if !s256 || !dpop::pkce_well_formed(challenge) || !resource {
-        return back("invalid_request");
-    }
-    let request = McpRequest {
-        id: format!("{PREFIX}{}", jose::random(24)),
-        client_id: client_id.clone(),
-        client_name: name,
-        redirect_uri: redirect_uri.clone(),
-        state: state.clone(),
-        code_challenge: challenge.into(),
-        expires_at: now_millis() + REQUEST_FOR,
-        group: None,
-        member: None,
-    };
-    let kept = host.store.keep_mcp_request(&request);
-    kept.map_err(internal)?;
+    let id = host.mcp.park(&request)?;
     let console = &host.config.console_url;
-    let approve = with_query(
-        &format!("{console}/authorize"),
-        &[("request_uri", &request.id)],
-    );
-    Ok(Redirect::to(&approve).into_response())
+    let mut approve = reqwest::Url::parse(&format!("{console}/authorize")).expect("a URL");
+    approve.query_pairs_mut().append_pair("request_uri", &id);
+    Ok(Redirect::to(approve.as_str()).into_response())
 }
 
 /// The pending request `uri` names, for the console: the client, and the
 /// groups the member could connect it to.
 pub(crate) fn mcp_view(host: &Host, uri: &str, me: &str) -> Result<Value, Error> {
-    let request = host.store.mcp_request(uri, now_millis());
-    let request = request.map_err(internal)?.ok_or_else(expired)?;
+    let request = host.mcp_request(uri, false)?;
     let mut groups = Vec::new();
     // It asks for no scope: it does what the member's roles allow.
     for group in host.groups_of(me)? {
-        groups.push(host.offered(&group, me, &[], &Default::default())?.0);
+        groups.push(host.offered(&group, me, &[], &Default::default())?);
     }
+    let client = &request.client;
+    let name = client.name.as_deref().unwrap_or(&client.id);
     Ok(json!({
-        "client": {"clientId": request.client_id, "name": request.client_name},
+        "client": {"clientId": client.id, "name": name},
         "requested": [],
         "labels": [],
         "groups": groups,
@@ -528,7 +310,7 @@ pub(crate) fn mcp_view(host: &Host, uri: &str, me: &str) -> Result<Value, Error>
     }))
 }
 
-pub(crate) fn expired() -> Error {
+fn expired() -> Error {
     Error::new(
         StatusCode::BAD_REQUEST,
         "ExpiredRequest",
@@ -538,7 +320,12 @@ pub(crate) fn expired() -> Error {
 
 /// Approves an MCP client's request for `me` in `group`: where to send the
 /// browser back to, with its code.
-pub(crate) fn approve(host: &Host, uri: &str, me: &str, group: &str) -> Result<String, Error> {
+pub(crate) async fn approve(
+    host: &Host,
+    uri: &str,
+    me: &str,
+    group: &str,
+) -> Result<String, Error> {
     group_of(host, group)?;
     host.active(group)?;
     let roles = host.roles(group, me).map_err(internal)?;
@@ -546,132 +333,23 @@ pub(crate) fn approve(host: &Host, uri: &str, me: &str, group: &str) -> Result<S
         let said = "you hold no role in this group";
         return Err(Error::new(StatusCode::FORBIDDEN, "Forbidden", said));
     }
-    let code = jose::random(32);
-    let hash = jose::sha256(&code);
-    let approved = host
-        .store
-        .approve_mcp_request(uri, group, me, &hash, now_millis());
-    let request = approved.map_err(internal)?.ok_or_else(expired)?;
-    tracing::info!(
-        member = me,
-        client = request.client_id,
-        group,
-        "an MCP client connected"
-    );
-    let iss = host.mcp_url();
-    let mut query = vec![("code", code.as_str()), ("iss", iss.as_str())];
-    if let Some(s) = &request.state {
-        query.push(("state", s));
-    }
-    Ok(with_query(&request.redirect_uri, &query))
+    let request = host.mcp_request(uri, true)?;
+    let grant = mcp_auth::Grant {
+        did: me.to_string(),
+        app: json!({ "group": group }),
+        ..mcp_auth::Grant::default()
+    };
+    let back = host.mcp.approve(&request, grant).await?;
+    let client = &request.client.id;
+    host.store.connected_mcp_client(client).map_err(internal)?;
+    tracing::info!(member = me, client, group, "an MCP client connected");
+    Ok(back)
 }
 
 /// Declines an MCP client's request: where to send the browser back to.
 pub(crate) fn decline(host: &Host, uri: &str) -> Result<String, Error> {
-    let request = host.store.mcp_request(uri, now_millis());
-    let request = request.map_err(internal)?.ok_or_else(expired)?;
-    host.store.drop_mcp_request(uri).map_err(internal)?;
-    let iss = host.mcp_url();
-    let mut query = vec![("error", "access_denied"), ("iss", iss.as_str())];
-    if let Some(s) = &request.state {
-        query.push(("state", s));
-    }
-    Ok(with_query(&request.redirect_uri, &query))
-}
-
-/// Two new tokens, and their hashes.
-fn tokens() -> ((String, String), (String, String)) {
-    let (access, refresh) = (jose::random(32), jose::random(32));
-    let hashes = (jose::sha256(&access), jose::sha256(&refresh));
-    ((access, refresh), hashes)
-}
-
-fn issued(access: &str, refresh: &str) -> Response {
-    let body = json!({
-        "access_token": access,
-        "token_type": "Bearer",
-        "expires_in": ACCESS_FOR / 1000,
-        "refresh_token": refresh,
-    });
-    ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
-}
-
-/// The token endpoint: a code exchanged, its PKCE verifier checked, or a
-/// refresh token for new ones.
-pub async fn token(
-    State(host): State<Arc<Host>>,
-    Form(f): Form<HashMap<String, String>>,
-) -> Result<Response, Error> {
-    let field = |k: &str| f.get(k).map(String::as_str).unwrap_or_default();
-    let now = now_millis();
-    let ((access, refresh), (access_hash, refresh_hash)) = tokens();
-    match field("grant_type") {
-        "authorization_code" => {
-            let redeemed = host
-                .store
-                .redeem_mcp_code(&jose::sha256(field("code")), now);
-            let Some(request) = redeemed.map_err(internal)? else {
-                return Ok(bad("invalid_grant", "an unknown or used code"));
-            };
-            let verifier = field("code_verifier");
-            let proved = dpop::pkce_proves(verifier, &request.code_challenge);
-            if request.client_id != field("client_id")
-                || request.redirect_uri != field("redirect_uri")
-                || !proved
-            {
-                let said = "the code is not this client's, or not for this verifier";
-                return Ok(bad("invalid_grant", said));
-            }
-            let connection = McpGrant {
-                id: jose::random(16),
-                group: request.group.unwrap_or_default(),
-                member: request.member.unwrap_or_default(),
-                client_id: request.client_id,
-                client_name: request.client_name,
-                created_at: now,
-                used_at: now,
-            };
-            let kept = host
-                .store
-                .connect_mcp_client(&connection, &access_hash, &refresh_hash, now);
-            kept.map_err(internal)?;
-            Ok(issued(&access, &refresh))
-        }
-        "refresh_token" => {
-            let old = jose::sha256(field("refresh_token"));
-            let client = field("client_id");
-            let rotated =
-                host.store
-                    .refresh_mcp_grant(client, &old, &access_hash, &refresh_hash, now);
-            match rotated.map_err(internal)? {
-                Some(_) => Ok(issued(&access, &refresh)),
-                None => Ok(bad(
-                    "invalid_grant",
-                    "an unknown, used or lapsed refresh token",
-                )),
-            }
-        }
-        _ => Ok(bad(
-            "unsupported_grant_type",
-            "authorization_code or refresh_token",
-        )),
-    }
-}
-
-/// The challenge an MCP client without a current token is answered with.
-fn challenge(host: &Host, error: Option<&str>) -> Response {
-    let meta = host.resource_metadata_url();
-    let said = match error {
-        Some(e) => format!(r#"Bearer error="{e}", resource_metadata="{meta}""#),
-        None => format!(r#"Bearer resource_metadata="{meta}""#),
-    };
-    let headers = [(header::WWW_AUTHENTICATE, said)];
-    (
-        StatusCode::UNAUTHORIZED,
-        headers,
-        "an MCP client's token is required",
-    )
-        .into_response()
+    let request = host.mcp_request(uri, true)?;
+    Ok(host.mcp.decline(&request))
 }
 
 /// A tool's arguments as a query's parameters: each value as text, a
@@ -890,8 +568,8 @@ impl Host {
     ) -> Result<Value, Error> {
         let uri = space_uri(&who.group, kind, skey);
         let (acting, _) = self.session_for(who, &uri)?;
-        let body = json!({"spaceType": kind, "skey": skey, "policy": policy});
-        let made = self.create_space_as(&acting, &body).await?;
+        let made = self.create_space_as(&acting, (kind, Some(skey)), &policy);
+        let made = made.await?;
         Ok(json!({ "space": made }))
     }
 
@@ -961,74 +639,87 @@ impl Host {
     }
 }
 
+/// What a tool's failure tells the model: the host's own words, as it
+/// gives them, with the error's name where the host refused.
+pub(crate) struct Words;
+
+impl Policy for Words {
+    fn words(&self, _tool: &atproto::mcp::Tool, error: &Error) -> String {
+        error.message.clone()
+    }
+}
+
+/// The tools, made once from `group_host_mcp`'s, each carried out by the
+/// host it is handed, as the member a call's connection acts as.
+pub(crate) fn tools() -> Tools<Words, Arc<Host>> {
+    let tools = Tools::new().policy(Words);
+    group_host_mcp::tools()
+        .into_iter()
+        .fold(tools, |tools, ours| {
+            let listed = ours.listed();
+            tools.own(listed, move |host: Arc<Host>, caller: Connected, args| {
+                let ours = ours.clone();
+                async move {
+                    let who = McpGrant::of(&caller.connection);
+                    let done = host.call_as(&who, ours, args).await;
+                    done.map_err(|why| ToolError::Error(Error::invalid_request(why)))
+                }
+            })
+        })
+}
+
 /// The MCP server: each message an MCP client sends, answered as the
-/// member it acts as, in their group.
-pub async fn mcp(
-    State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    body: axum::body::Bytes,
-) -> Result<Response, Error> {
-    let token = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|a| a.strip_prefix("Bearer "));
-    let Some(token) = token else {
-        return Ok(challenge(&host, None));
-    };
-    let found = host
-        .store
-        .mcp_grant_by_access(&jose::sha256(token), now_millis());
-    let Some(who) = found.map_err(internal)? else {
-        return Ok(challenge(&host, Some("invalid_token")));
+/// member its connection acts as, in their group. Its tools' messages are
+/// the kit's to answer, the rest of MCP `group_host_mcp`'s.
+async fn mcp(State(host): State<Arc<Host>>, parts: Parts, body: Bytes) -> Response {
+    let caller = match host.mcp.caller(&parts).await {
+        Ok(caller) => caller,
+        Err(denied) => return denied.into_response(),
     };
     let Ok(message) = serde_json::from_slice::<Value>(&body) else {
         let said = Json(group_host_mcp::not_json());
-        return Ok((StatusCode::BAD_REQUEST, said).into_response());
+        return (StatusCode::BAD_REQUEST, said).into_response();
     };
-    let call = |tool: Tool, args: Value| async move { host.call_as(&who, tool, args).await };
-    Ok(match group_host_mcp::answer(&message, &TOOLS, call).await {
-        Some(answer) => Json(answer).into_response(),
-        None => StatusCode::ACCEPTED.into_response(),
-    })
+    let (id, result) = match group_host_mcp::read(&message) {
+        Message::Answered(Some(answer)) => return Json(answer).into_response(),
+        Message::Answered(None) => return StatusCode::ACCEPTED.into_response(),
+        Message::List(id) => (id, host.mcp_tools.list(&caller)),
+        Message::Call(id, params) => match host.mcp_tools.call(&host, &caller, params).await {
+            Ok(result) => (id, result),
+            Err(fault) => return fault.answer(id),
+        },
+    };
+    Json(group_host_mcp::answered(id, result)).into_response()
 }
 
 /// The MCP clients the caller connected to a group.
-pub async fn list_connected_apps(
+pub(crate) async fn list_connected_apps(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, Error> {
-    let me = signed_in(&host, &headers, &format!("{INTERNAL}.listConnectedApps")).await?;
-    let group = param(&p, "group")?;
+    Extension(Member(me)): Extension<Member>,
+    Params(p): Params<list_connected_apps::Params>,
+) -> Result<list_connected_apps::Output, Error> {
+    let group = p.group.as_str();
     group_of(&host, group)?;
-    let connected = host.store.mcp_clients_of(group, &me, now_millis());
-    let apps: Vec<Value> = connected
-        .map_err(internal)?
-        .iter()
-        .map(|c| {
-            json!({
-                "clientId": c.client_id,
-                "name": c.client_name,
-                "connectedAt": iso(c.created_at),
-                "usedAt": iso(c.used_at),
-            })
-        })
-        .collect();
-    Ok(Json(json!({ "apps": apps })))
+    let apps = host.mcp_clients_of(group, &me)?.into_iter().map(|c| {
+        list_connected_apps::AppView::new(
+            c.client_id,
+            c.client_name,
+            Datetime::from_millis(c.created_at),
+            Datetime::from_millis(c.used_at),
+        )
+    });
+    Ok(list_connected_apps::Output::new(apps.collect()))
 }
 
 /// Disconnects an MCP client the caller connected to a group.
-pub async fn revoke_connected_app(
+pub(crate) async fn revoke_connected_app(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, Error> {
-    let me = signed_in(&host, &headers, &format!("{INTERNAL}.revokeConnectedApp")).await?;
-    let group = body["group"].as_str().expect("its lexicon requires it");
-    let client = body["clientId"].as_str();
-    let client = client.expect("its lexicon requires it");
+    Extension(Member(me)): Extension<Member>,
+    Sent(input): Sent<revoke_connected_app::Input>,
+) -> Result<revoke_connected_app::Output, Error> {
+    let group = input.group.as_str();
     group_of(&host, group)?;
-    let ended = host.store.disconnect_mcp_client(group, &me, client);
-    ended.map_err(internal)?;
-    Ok(Json(json!({})))
+    let disconnected = host.disconnect_mcp_client(group, &me, &input.client_id);
+    disconnected.await?;
+    Ok(revoke_connected_app::Output::new())
 }

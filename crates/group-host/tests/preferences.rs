@@ -224,26 +224,30 @@ async fn takes_only_bluesky_preferences_an_app_may_set() {
     assert_eq!(said.status, 200, "{}", said.body);
 
     let details = "app.bsky.actor.defs#personalDetailsPref";
+    // A preference with no `$type` is refused by the lexicon's check, as
+    // the reference PDS refuses it; the rest by the host, as the
+    // reference's own handler refuses them.
+    let untyped = |i: usize| {
+        format!("Input/preferences/{i} must be an object which includes the \"$type\" property")
+    };
     for (preferences, message) in [
-        (
-            json!([feeds(), {"enabled": true}]),
-            "Preference is missing a $type",
-        ),
-        (json!(["feeds"]), "Preference is missing a $type"),
-        (json!([{"$type": 7}]), "Preference is missing a $type"),
+        (json!([feeds(), {"enabled": true}]), untyped(1)),
+        (json!(["feeds"]), untyped(0)),
+        (json!([{"$type": 7}]), untyped(0)),
         (
             json!([{"$type": "com.example.pref"}]),
-            "Some preferences are not in the app.bsky namespace",
+            "Some preferences are not in the app.bsky namespace".into(),
         ),
         (
             json!([{"$type": "app.bskyish.pref"}]),
-            "Some preferences are not in the app.bsky namespace",
+            "Some preferences are not in the app.bsky namespace".into(),
         ),
         // A birth date is set only by a session with full access, which
         // none acting as a group has.
         (
             json!([{"$type": details, "birthDate": "2000-01-01T00:00:00Z"}]),
-            "Do not have authorization to set preferences: app.bsky.actor.defs#personalDetailsPref",
+            "Do not have authorization to set preferences: app.bsky.actor.defs#personalDetailsPref"
+                .into(),
         ),
     ] {
         let said = put(&h, &app, &token, preferences.clone()).await;
@@ -251,8 +255,11 @@ async fn takes_only_bluesky_preferences_an_app_may_set() {
         assert_eq!(said.body["message"], message, "{preferences}");
     }
     for (body, message) in [
-        (json!({}), "preferences is required"),
-        (json!({"preferences": {"a": 1}}), "preferences is required"),
+        (json!({}), "Input must have the property \"preferences\""),
+        (
+            json!({"preferences": {"a": 1}}),
+            "Input/preferences must be an array",
+        ),
     ] {
         let bytes = serde_json::to_vec(&body).unwrap();
         let said = send(&h, &app, &token, PUT, &[], Some(bytes)).await;
@@ -261,10 +268,11 @@ async fn takes_only_bluesky_preferences_an_app_may_set() {
     }
     let said = send(&h, &app, &token, PUT, &[], Some(b"{nope".to_vec())).await;
     assert_eq!(said.error(), (400, "InvalidRequest"), "{}", said.body);
-    // As much as the reference PDS takes, and no more.
+    // As much as the reference PDS takes, and no more: refused as its
+    // body-parser refuses a JSON body past its limit.
     let long = json!({"$type": "app.bsky.actor.defs#mutedWordsPref", "items": [{"value": "x".repeat(150 * 1024)}]});
     let said = put(&h, &app, &token, json!([long])).await;
-    assert_eq!(said.error(), (413, "PayloadTooLarge"), "{}", said.body);
+    assert_eq!(said.error(), (413, "PayloadTooLargeError"), "{}", said.body);
     // None of those changed what was kept.
     assert_eq!(
         read(&h, &app, &token, &[]).await,
@@ -290,6 +298,11 @@ async fn need_a_token_that_may_call_them_from_a_member_who_still_may() {
 
     // A token for the group's own records calls no AppView's methods.
     let (app, token) = signed_in(&h, &alice, &did, "atproto repo:app.bsky.feed.post").await;
+    // Who calls is checked before what they sent: a body without the
+    // preferences its lexicon requires, with a token the host never gave,
+    // is refused for the token.
+    let said = send(&h, &app, "never", PUT, &[], Some(b"{}".to_vec())).await;
+    assert_eq!(said.error(), (401, "invalid_token"), "{}", said.body);
     let body = serde_json::to_vec(&json!({"preferences": []})).unwrap();
     for (nsid, body) in [(GET, None), (PUT, Some(body.clone()))] {
         let said = send(&h, &app, &token, nsid, &[], body).await;

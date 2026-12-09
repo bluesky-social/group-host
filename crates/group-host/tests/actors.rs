@@ -276,6 +276,13 @@ async fn names_a_person_the_host_shows() {
     assert_eq!(said.1["error"], "ActorNotFound");
     let said = get(&h, &lxm, &format!("actor={}", bob.did), &[]).await;
     assert_eq!(said.0, 401);
+    // Who calls is checked before what they sent: an actor that is no
+    // DID, asked by no one or with a token for another service, is
+    // refused for who asks.
+    for headers in [vec![], vec![auth_for(&alice, "did:web:elsewhere", &lxm)]] {
+        let said = get(&h, &lxm, "actor=nobody", &headers).await;
+        assert_eq!(said.0, 401, "{}", said.1);
+    }
 
     let closed = start(&[("INVITE_REQUIRED", "true")], false).await;
     let [dana, ..] = people(&closed).await;

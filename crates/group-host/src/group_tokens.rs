@@ -14,25 +14,32 @@
 //! change to a space as what it did. `revokeGroupToken` ends one.
 
 use crate::Host;
-use crate::api::{Params, invalid, param};
+use crate::api::invalid;
 use crate::group::{members_space, meta_space};
-use crate::group_api::{group_of, signed_in};
+use crate::group_api::{Member, group_of};
 use crate::group_invites::{inviting_scope, is_inbox};
 use crate::member_writes::own_scopes;
-use crate::oauth_resource::Refusal;
 use crate::oauth_scope::{may_write, with_labels};
 use crate::oauth_store::{Grant, Tokens};
-use crate::rbac::{INTERNAL, LABEL, NS, Policy, label_writes, meta_writes};
-use crate::time::{iso, now_millis};
+use crate::rbac::{LABEL, NS, Policy, label_writes, meta_writes};
+use crate::schema::org::atgrp::internal::defs::CollectionRef;
+use crate::schema::org::atgrp::internal::list_group_tokens::{
+    ActivityView, ClientView, SessionView, SpaceView, WriteView,
+};
+use crate::schema::org::atgrp::internal::{get_group_auth, list_group_tokens, revoke_group_token};
+use crate::time::now_millis;
 use crate::xrpc::internal;
+use atproto::format::Datetime;
 use atproto::jose;
+use atproto::lex::{self, kept};
 use atproto::space::SpaceRef;
-use atproto::syntax::is_nsid;
 use atproto_server::Error;
-use axum::Json;
-use axum::extract::{Query, State};
+use atproto_server::lexicon::Params;
+use atproto_server::methods::Sent;
+use axum::Extension;
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -49,14 +56,7 @@ fn forbidden(message: impl Into<String>) -> Error {
 
 /// A group token's scope, and the kinds of record it writes in its space
 /// and in the group's repo.
-type Authed = Result<(String, Vec<String>, Vec<String>), Refusal>;
-
-fn objects(field: &str, items: impl IntoIterator<Item = impl Into<String>>) -> Value {
-    items
-        .into_iter()
-        .map(|i| json!({ field: i.into() }))
-        .collect()
-}
+type Authed = Result<(String, Vec<String>, Vec<String>), Error>;
 
 impl Host {
     /// The kinds of record a holder of `roles` may write as the group in
@@ -93,7 +93,7 @@ impl Host {
     /// the invites they may write there as the group, if they may invite.
     fn inbox_auth(&self, group: &str, member: &str, inbox: &SpaceRef) -> Authed {
         if !self.may_do(group, member, "invite")? {
-            return Err(forbidden("no role of yours may invite").into());
+            return Err(forbidden("no role of yours may invite"));
         }
         let invites = vec![format!("{NS}.invite")];
         Ok((inviting_scope(inbox), invites, Vec::new()))
@@ -220,17 +220,19 @@ impl Host {
 /// DPoP key, as far as their roles there let them write.
 pub async fn get_group_auth(
     State(host): State<Arc<Host>>,
+    Extension(Member(me)): Extension<Member>,
     headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, Refusal> {
-    let nsid = format!("{INTERNAL}.getGroupAuth");
-    let me = signed_in(&host, &headers, &nsid).await?;
-    let group = body["group"].as_str().expect("its lexicon requires it");
-    let uri = body["space"].as_str().expect("its lexicon requires it");
+    Sent(input): Sent<get_group_auth::Input>,
+) -> Result<get_group_auth::Output, Error> {
+    let nsid = get_group_auth::NSID;
+    let group = input.group.as_str();
+    let uri = input.space.as_str();
     group_of(&host, group)?;
     host.active(group)?;
-    let parsed = SpaceRef::parse(uri).ok();
-    let inbox = parsed.clone().filter(is_inbox);
+    // A space with a `#fragment`, which the lexicon's format takes, is none.
+    let whole = input.space.fragment().is_none();
+    let parsed = whole.then_some(input.space.space());
+    let inbox = parsed.filter(|s| is_inbox(s));
     let space = parsed.filter(|s| s.authority == group || inbox.is_some());
     let space = space.ok_or_else(|| invalid("not one of this group's spaces"))?;
     let now = now_millis();
@@ -238,8 +240,8 @@ pub async fn get_group_auth(
     let proof = proof.map_err(|e| host.refuse(e.error, e.description))?;
     let proof = proof.ok_or_else(|| host.refuse("invalid_dpop_proof", "DPoP proof required"))?;
     let (scope, collections, published) = match inbox {
-        Some(inbox) => host.inbox_auth(group, &me, &inbox)?,
-        None => host.space_auth(group, &me, &space)?,
+        Some(inbox) => host.inbox_auth(group, &me, inbox)?,
+        None => host.space_auth(group, &me, space)?,
     };
     let access_token = jose::random(32);
     let tokens = Tokens {
@@ -267,15 +269,19 @@ pub async fn get_group_auth(
     let took = format!("took a token for {uri}");
     host.record(group, &me, Some(GROUP_AUTH_CLIENT), &took)
         .map_err(internal)?;
-    Ok(Json(json!({
-        "did": group,
-        "accessJwt": access_token,
-        "pds": host.config.public_url,
-        "collections": objects("collection", collections),
-        "repoCollections": objects("collection", published),
-        "scope": scope,
-        "expiresAt": iso(tokens.expires_at),
-    })))
+    let refs = |names: Vec<String>| names.into_iter().map(CollectionRef::new).collect();
+    let pds = kept(&host.config.public_url).map_err(Error::from)?;
+    let expires_at = Datetime::from_millis(tokens.expires_at);
+    let mut out = get_group_auth::Output::new(
+        input.group,
+        access_token,
+        pds,
+        refs(collections),
+        expires_at,
+    );
+    out.repo_collections = Some(refs(published));
+    out.scope = Some(scope);
+    Ok(out)
 }
 
 /// What a write in the group's log was, as its words say it (`created
@@ -284,7 +290,7 @@ pub async fn get_group_auth(
 /// it is about, if any: a record kept under someone's DID (a
 /// membership), or one written in their inbox (an invite). Nothing, for
 /// what was not a write, a change to a space among it.
-fn write_of(action: &str) -> Option<(Value, Option<String>)> {
+fn write_of(action: &str) -> Option<(WriteView, Option<String>)> {
     let (done, rest) = action.split_once(' ')?;
     let at = ["created", "updated", "deleted"]
         .iter()
@@ -292,19 +298,14 @@ fn write_of(action: &str) -> Option<(Value, Option<String>)> {
     let (path, space) = rest
         .split_once(" in ")
         .map_or((rest, None), |(p, s)| (p, Some(s)));
-    let (collection, rkey) = path.split_once('/').filter(|(c, _)| is_nsid(c))?;
+    let (collection, rkey) = path.split_once('/')?;
+    let collection = collection.parse().ok()?;
     let inbox = space.and_then(|s| SpaceRef::parse(s).ok()).filter(is_inbox);
     let about = rkey.starts_with("did:").then(|| rkey.to_string());
     let about = about.or(inbox.map(|s| s.authority));
     let operation = ["create", "update", "delete"][at];
-    let mut write = json!({
-        "operation": operation,
-        "collection": collection,
-        "rkey": rkey,
-    });
-    if let Some(space) = space {
-        write["space"] = json!(space);
-    }
+    let mut write = WriteView::new(operation.into(), collection, rkey.into());
+    write.space = space.map(String::from);
     Some((write, about))
 }
 
@@ -323,13 +324,11 @@ const SPACE_CHANGES: [(&str, &str, Option<bool>); 5] = [
 /// words say it (`opened space <uri>`): the space, the operation, and
 /// whether anyone may read it now, where that changed. Nothing, for what
 /// was not one.
-fn space_of(action: &str) -> Option<Value> {
+fn space_of(action: &str) -> Option<SpaceView> {
     let (done, uri) = action.split_once(" space ")?;
     let (_, operation, public_read) = SPACE_CHANGES.iter().find(|(d, ..)| *d == done)?;
-    let mut view = json!({"space": uri, "operation": operation});
-    if let Some(public_read) = public_read {
-        view["publicRead"] = json!(public_read);
-    }
+    let mut view = SpaceView::new(uri.into(), (*operation).into());
+    view.public_read = *public_read;
     Some(view)
 }
 
@@ -339,15 +338,16 @@ impl Host {
     async fn client_views<'a>(
         &self,
         ids: impl Iterator<Item = &'a str>,
-    ) -> HashMap<&'a str, Value> {
+    ) -> HashMap<&'a str, ClientView> {
         let now = now_millis();
         let ids: BTreeSet<&str> = ids.collect();
         let read = ids
             .into_iter()
             .map(async |id| (id, self.client_view(id, now).await));
         let read = futures::future::join_all(read).await;
+        // An app's view, as `getAuthorization` and the others show it too.
         read.into_iter()
-            .filter_map(|(id, v)| Some((id, v?)))
+            .filter_map(|(id, v)| Some((id, lex::typed(v?).ok()?)))
             .collect()
     }
 
@@ -372,11 +372,10 @@ impl Host {
 /// one who configures it.
 pub async fn list_group_tokens(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, Error> {
-    let me = signed_in(&host, &headers, &format!("{INTERNAL}.listGroupTokens")).await?;
-    let group = param(&p, "group")?;
+    Extension(Member(me)): Extension<Member>,
+    Params(p): Params<list_group_tokens::Params>,
+) -> Result<list_group_tokens::Output, Error> {
+    let group = p.group.as_str();
     host.configures(group, &me)?;
     let grants = host
         .store
@@ -401,74 +400,50 @@ pub async fn list_group_tokens(
     let ids = ids.chain(log.iter().filter_map(|a| a.client_id.as_deref()));
     let clients = host.client_views(ids).await;
     let collections = writes.iter().flatten();
-    let collections = collections.filter_map(|(w, _)| w["collection"].as_str());
+    let collections = collections.map(|(w, _)| w.collection.as_str());
     let descriptions = host.descriptions(collections).await;
-    let sessions: Vec<Value> = grants
-        .iter()
-        .map(|g| {
-            let mut view = json!({
-                "tokenId": g.id,
-                "clientId": g.client_id,
-                "member": g.member,
-                "actor": actors[&g.member],
-                "source": g.source,
-                "scope": g.scope,
-                "grantedAt": iso(g.created_at),
-                "expiresAt": iso(g.expires_at),
-            });
-            if let Some(used) = g.used_at {
-                view["lastUsedAt"] = json!(iso(used));
-            }
-            if let Some(client) = clients.get(g.client_id.as_str()) {
-                view["client"] = client.clone();
-            }
-            view
-        })
-        .collect();
-    let activity: Vec<Value> = log
-        .iter()
-        .zip(writes)
-        .map(|(a, write)| {
-            let actor = &actors[&a.member];
-            let mut view =
-                json!({"member": a.member, "actor": actor, "action": a.action, "at": iso(a.at)});
-            if let Some(client) = &a.client_id {
-                view["clientId"] = json!(client);
-                if let Some(app) = clients.get(client.as_str()) {
-                    view["client"] = app.clone();
-                }
-            }
-            // A write, said as its parts, with what its kind of record
-            // is, and whom it is about.
-            if let Some((mut write, about)) = write {
-                let kind = write["collection"].as_str();
-                if let Some(said) = kind.and_then(|c| descriptions.get(c)) {
-                    write["description"] = json!(said);
-                }
-                view["write"] = write;
-                if let Some(about) = about {
-                    view["subject"] = actors[&about].clone();
-                }
-            }
-            // A change to one of the group's spaces.
-            if let Some(space) = space_of(&a.action) {
-                view["space"] = space;
-            }
-            view
-        })
-        .collect();
-    Ok(Json(json!({"sessions": sessions, "activity": activity})))
+    let at = Datetime::from_millis;
+    let mut sessions = Vec::new();
+    for g in &grants {
+        let (id, client, member) = (g.id.clone(), g.client_id.clone(), kept(&g.member)?);
+        let mut view = SessionView::new(id, client, member, g.source.clone(), at(g.created_at));
+        view.actor = actors.get(&g.member).cloned();
+        view.scope = Some(g.scope.clone());
+        view.expires_at = Some(at(g.expires_at));
+        view.last_used_at = g.used_at.map(at);
+        view.client = clients.get(g.client_id.as_str()).cloned();
+        sessions.push(view);
+    }
+    let mut activity = Vec::new();
+    for (a, write) in log.iter().zip(writes) {
+        let mut view = ActivityView::new(kept(&a.member)?, a.action.clone(), at(a.at));
+        view.actor = actors.get(&a.member).cloned();
+        if let Some(client) = &a.client_id {
+            view.client_id = Some(client.clone());
+            view.client = clients.get(client.as_str()).cloned();
+        }
+        // A write, said as its parts, with what its kind of record is,
+        // and whom it is about.
+        if let Some((mut write, about)) = write {
+            write.description = descriptions.get(write.collection.as_str()).cloned();
+            view.write = Some(write);
+            view.subject = about.and_then(|about| actors.get(&about).cloned());
+        }
+        // A change to one of the group's spaces.
+        view.space = space_of(&a.action);
+        activity.push(view);
+    }
+    Ok(list_group_tokens::Output::new(sessions, activity))
 }
 
 /// Ends one grant that acts as the group, for one who configures it.
 pub async fn revoke_group_token(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, Error> {
-    let me = signed_in(&host, &headers, &format!("{INTERNAL}.revokeGroupToken")).await?;
-    let group = body["group"].as_str().expect("its lexicon requires it");
-    let id = body["tokenId"].as_str().expect("its lexicon requires it");
+    Extension(Member(me)): Extension<Member>,
+    Sent(input): Sent<revoke_group_token::Input>,
+) -> Result<revoke_group_token::Output, Error> {
+    let group = input.group.as_str();
+    let id = input.token_id.as_str();
     host.configures(group, &me)?;
     let grant = host.store.grant_by_id(id).map_err(internal)?;
     let Some(grant) = grant.filter(|g| g.group == group) else {
@@ -485,5 +460,5 @@ pub async fn revoke_group_token(
     let ended = format!("revoked {}'s grant to {}", grant.member, grant.client_id);
     host.record(group, &me, Some(&grant.client_id), &ended)
         .map_err(internal)?;
-    Ok(Json(json!({})))
+    Ok(revoke_group_token::Output::new())
 }

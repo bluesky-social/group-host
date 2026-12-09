@@ -36,33 +36,39 @@
 //! invites in are listed for a member who may invite.
 
 use crate::Host;
-use crate::api::{Params, invalid, invalid_cursor, page, paged, param};
+use crate::api::{invalid, invalid_cursor};
 use crate::group::{did_rkey, members_space, meta_space};
 use crate::group_invites::is_inbox;
-use crate::lexicons::lexicons;
 use crate::member_writes::{can_assign, held};
-use crate::oauth_resource::{Acting, Refusal};
+use crate::oauth_resource::Acting;
 use crate::oauth_scope::SpaceScope;
 use crate::rbac::{Grant, NS, POLICY, Policy, PolicyGrant, assigns};
 use crate::repo::{Asked, Write};
+use crate::schema::com::atproto::space::{
+    create_space, delete_space, get_delegation_token, get_space, list_spaces, remove_writer,
+    update_space,
+};
+use crate::schema::lexicons;
 use crate::scopes::covers;
-use crate::space_api::now;
+use crate::space_api::{now, space_of};
 use crate::space_policy::{self, MEMBER_RECORD, publishes_members};
 use crate::time::{iso, now_millis};
-use crate::token_writes::{missing, text};
+use crate::token_writes::missing;
 use crate::xrpc::internal;
+use atproto::drisl::Bytes;
+use atproto::format::SpaceRefString;
+use atproto::lex::{kept, typed};
 use atproto::space::{LtHash, SpaceRef};
 use atproto::space_auth::{self, Kind, Make, space_host_aud};
-use atproto::syntax;
 use atproto_server::Error;
-use axum::Json;
-use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use atproto_server::lexicon::Params;
+use atproto_server::methods::Sent;
+use axum::Extension;
+use axum::extract::State;
+use axum::http::StatusCode;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::sync::Arc;
-
-type Answer = Result<Json<Value>, Refusal>;
 
 /// The record a space's policy is published as, in the group's repo there.
 pub const PUBLISHED: &str = "com.atproto.space.policy";
@@ -79,18 +85,12 @@ fn not_found() -> Error {
     refused("SpaceNotFound", "the group has no such space")
 }
 
-/// The space `uri` names: or `InvalidRequest`.
-pub(crate) fn space_ref(uri: &str) -> Result<SpaceRef, Error> {
-    SpaceRef::parse(uri).map_err(|e| invalid(e.to_string()))
-}
-
 /// The space an archive names: or `InvalidSpaceUri`, as the reference PDS
 /// refuses it, for one atproto's archive readers let through but that is
 /// no space, such as one with a fragment.
 pub(crate) fn archived_space(uri: &str) -> Result<SpaceRef, Error> {
     SpaceRef::parse(uri).map_err(|e| refused("InvalidSpaceUri", e.to_string()))
 }
-
 /// Refuses `space` unless `group` is its authority: another account's
 /// space is `NotAuthorized`, as atproto's methods answer it, once the
 /// session's scope reaches it.
@@ -130,12 +130,6 @@ fn index() -> String {
 /// Whether `kind` is one of the two space types every group has.
 fn reserved(kind: &str) -> bool {
     kind == format!("{NS}.meta") || kind == format!("{NS}.members")
-}
-
-/// Refuses `input` to `nsid` unless its lexicon describes it.
-pub(crate) fn described(nsid: &str, input: &Value) -> Result<(), Error> {
-    let checked = lexicons().validate_input(nsid, input);
-    checked.map_err(|e| invalid(e.to_string()))
 }
 
 /// The policy `policy` asks for, as kept: one of atproto's, as
@@ -291,19 +285,19 @@ impl Host {
         Ok(())
     }
 
-    /// Makes the space `body` asks for (`com.atproto.space.createSpace`)
-    /// as `acting`, for a member whose roles may make spaces: kept under
-    /// its policy, published, and listed unless unlisted. Its URI.
+    /// Makes a space of `kind` (`com.atproto.space.createSpace`), at
+    /// `skey` or a key of the host's, under `policy`, as `acting`, for a
+    /// member whose roles may make spaces: kept under its policy,
+    /// published, and listed unless unlisted. Its URI.
     pub(crate) async fn create_space_as(
         &self,
         acting: &Acting,
-        body: &Value,
+        (kind, skey): (&str, Option<&str>),
+        policy: &Value,
     ) -> Result<String, Error> {
-        described("com.atproto.space.createSpace", body)?;
         let (group, member) = (&acting.grant.group, &acting.grant.member);
         self.active(group)?;
-        let kind = body["spaceType"].as_str().expect("its lexicon requires it");
-        let skey = match body["skey"].as_str() {
+        let skey = match skey {
             Some(skey) => skey.to_string(),
             None => self.clock.next(),
         };
@@ -321,7 +315,7 @@ impl Host {
         if !self.may_do(group, member, "space.create")? {
             return Err(not_authorized("no role of yours may make spaces"));
         }
-        let policy = checked_policy(self, group, &body["policy"])?;
+        let policy = checked_policy(self, group, policy)?;
         let uri = self.create_space(group, kind, &skey, &policy)?;
         // A space whose policy is not published could not be read for what
         // it is: it is made whole or not at all.
@@ -340,12 +334,16 @@ impl Host {
     }
 
     /// The space `uri` names, `group`'s, as kept: `InvalidRequest` for no
-    /// space, `NotAuthorized` for another account's, and `SpaceNotFound`
-    /// for one not kept.
-    pub(crate) fn own(&self, group: &str, uri: &str) -> Result<(SpaceRef, Policy), Error> {
-        let space = space_ref(uri)?;
-        governs(group, &space)?;
-        Ok((space, self.kept_policy(uri)?))
+    /// space ([`space_of`]), `NotAuthorized` for another account's, and
+    /// `SpaceNotFound` for one not kept.
+    pub(crate) fn own<'a>(
+        &self,
+        group: &str,
+        uri: &'a SpaceRefString,
+    ) -> Result<(&'a SpaceRef, Policy), Error> {
+        let space = space_of(uri)?;
+        governs(group, space)?;
+        Ok((space, self.kept_policy(uri.as_str())?))
     }
 
     /// The policy of the group's space at `uri`, as kept: or
@@ -381,22 +379,26 @@ impl Host {
         Ok(policy.can_read(roles) || self.may_manage(group, member, policy, asked)?)
     }
 
-    /// Puts the space `body` names under the policy it asks for
+    /// Puts the space at `uri` under `policy`
     /// (`com.atproto.space.updateSpace`), as `acting`, for a member who
     /// may change it, and grants no more than they hold.
     ///
     /// Its checks run in atproto's order: the session's scope, the
     /// space's authority, the policy asked for, then the space as kept,
     /// before the member's roles.
-    pub(crate) async fn update_space_as(&self, acting: &Acting, body: &Value) -> Result<(), Error> {
-        described("com.atproto.space.updateSpace", body)?;
+    pub(crate) async fn update_space_as(
+        &self,
+        acting: &Acting,
+        uri: &SpaceRefString,
+        policy: &Value,
+    ) -> Result<(), Error> {
         let (group, member) = (&acting.grant.group, &acting.grant.member);
         self.active(group)?;
-        let uri = body["space"].as_str().expect("its lexicon requires it");
-        let space = space_ref(uri)?;
-        scoped_to_manage(acting, &space, "update")?;
-        governs(group, &space)?;
-        let policy = checked_policy(self, group, &body["policy"])?;
+        let space = space_of(uri)?;
+        let uri = uri.as_str();
+        scoped_to_manage(acting, space, "update")?;
+        governs(group, space)?;
+        let policy = checked_policy(self, group, policy)?;
         let now = self.kept_policy(uri)?;
         let (roles, grants) = self.standing(acting)?;
         let asked = (&roles[..], "space.configure", "update");
@@ -410,7 +412,7 @@ impl Host {
                 "the meta and members spaces are kept under {POLICY}"
             )));
         }
-        let next = self.policy_view(&policy, &space).map_err(internal)?;
+        let next = self.policy_view(&policy, space).map_err(internal)?;
         // Every member holds `member`, which reads the members space and
         // writes there in its own name: how members know the group and
         // each other, and take up their place. Nobody else reads it.
@@ -465,22 +467,25 @@ impl Host {
         logged.map_err(internal)
     }
 
-    /// Ends the space `body` names (`com.atproto.space.deleteSpace`), as
+    /// Ends the space at `uri` (`com.atproto.space.deleteSpace`), as
     /// `acting`, for a member who may: out of the index, its syncers told,
     /// its authority's state and the group's own repo in it gone. What
     /// members wrote there is theirs, at their own PDSes.
-    pub(crate) async fn delete_space_as(&self, acting: &Acting, body: &Value) -> Result<(), Error> {
-        described("com.atproto.space.deleteSpace", body)?;
+    pub(crate) async fn delete_space_as(
+        &self,
+        acting: &Acting,
+        uri: &SpaceRefString,
+    ) -> Result<(), Error> {
         let (group, member) = (&acting.grant.group, &acting.grant.member);
         self.active(group)?;
-        let uri = body["space"].as_str().expect("its lexicon requires it");
         let (space, now) = self.own(group, uri)?;
+        let uri = uri.as_str();
         if reserved(&space.kind) {
             return Err(not_authorized(
                 "the meta and members spaces come and go with the group",
             ));
         }
-        if !acting.permissions.manages(&space, "delete") {
+        if !acting.permissions.manages(space, "delete") {
             return Err(missing(format!("space:{}?manage=delete", space.kind)));
         }
         let roles = self.roles(group, member).map_err(internal)?;
@@ -499,20 +504,22 @@ impl Host {
         logged.map_err(internal)
     }
 
-    /// Takes the repo `body` names out of the writer set of the space it
-    /// names (`com.atproto.space.removeWriter`), as `acting`, for a member
-    /// who may change the space. One not in the set changes nothing; one
-    /// in it is tracked again by its next write the policy allows.
-    pub(crate) fn remove_writer_as(&self, acting: &Acting, body: &Value) -> Result<(), Error> {
+    /// Takes `repo` out of the writer set of the space at `uri`
+    /// (`com.atproto.space.removeWriter`), as `acting`, for a member who
+    /// may change the space. One not in the set changes nothing; one in it
+    /// is tracked again by its next write the policy allows.
+    pub(crate) fn remove_writer_as(
+        &self,
+        acting: &Acting,
+        uri: &SpaceRefString,
+        repo: &str,
+    ) -> Result<(), Error> {
         let (group, member) = (&acting.grant.group, &acting.grant.member);
         self.active(group)?;
-        let (uri, repo) = (text(body, "space")?, text(body, "repo")?);
-        let space = space_ref(uri)?;
-        if !syntax::is_did(repo) {
-            return Err(invalid(format!("{repo} is no DID")));
-        }
-        scoped_to_manage(acting, &space, "update")?;
-        governs(group, &space)?;
+        let space = space_of(uri)?;
+        let uri = uri.as_str();
+        scoped_to_manage(acting, space, "update")?;
+        governs(group, space)?;
         let now = self.kept_policy(uri)?;
         let (roles, _) = self.standing(acting)?;
         let asked = (&roles[..], "space.configure", "update");
@@ -616,75 +623,78 @@ fn escalates(
     Ok(())
 }
 
+/// A policy, as the lexicon's union holds it, as JSON.
+fn policy_json(policy: &impl serde::Serialize) -> Value {
+    serde_json::to_value(policy).expect("a policy is JSON")
+}
+
 /// `com.atproto.space.createSpace`, as the group.
 pub async fn create_space(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let acting = host.acting(&headers, "POST", "/xrpc/com.atproto.space.createSpace")?;
-    let uri = host.create_space_as(&acting, &body).await?;
-    Ok(Json(json!({ "space": uri })))
+    Extension(acting): Extension<Acting>,
+    Sent(input): Sent<create_space::Input>,
+) -> Result<create_space::Output, Error> {
+    let policy = policy_json(&input.policy);
+    let at = (
+        input.space_type.as_str(),
+        input.skey.as_ref().map(|s| s.as_str()),
+    );
+    let uri = host.create_space_as(&acting, at, &policy).await?;
+    Ok(create_space::Output::new(kept(&uri)?))
 }
 
 /// `com.atproto.space.updateSpace`, as the group.
 pub async fn update_space(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let acting = host.acting(&headers, "POST", "/xrpc/com.atproto.space.updateSpace")?;
-    host.update_space_as(&acting, &body).await?;
-    Ok(Json(json!({})))
+    Extension(acting): Extension<Acting>,
+    Sent(input): Sent<update_space::Input>,
+) -> Result<(), Error> {
+    let policy = policy_json(&input.policy);
+    host.update_space_as(&acting, &input.space, &policy).await
 }
 
 /// `com.atproto.space.deleteSpace`, as the group.
 pub async fn delete_space(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let acting = host.acting(&headers, "POST", "/xrpc/com.atproto.space.deleteSpace")?;
+    Extension(acting): Extension<Acting>,
+    Sent(input): Sent<delete_space::Input>,
+) -> Result<(), Error> {
+    let uri = &input.space;
     // A space deleted already is so: nothing more to do or tell.
-    if host.deleted_already(&acting, &body)? {
-        return Ok(Json(json!({})));
+    if host.deleted_already(&acting, uri)? {
+        return Ok(());
     }
-    host.delete_space_as(&acting, &body).await?;
-    Ok(Json(json!({})))
+    host.delete_space_as(&acting, uri).await
 }
 
 /// `com.atproto.space.removeWriter`, as the group.
 pub async fn remove_writer(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let acting = host.acting(&headers, "POST", "/xrpc/com.atproto.space.removeWriter")?;
-    host.remove_writer_as(&acting, &body)?;
-    Ok(Json(json!({})))
+    Extension(acting): Extension<Acting>,
+    Sent(input): Sent<remove_writer::Input>,
+) -> Result<(), Error> {
+    host.remove_writer_as(&acting, &input.space, input.repo.as_str())
 }
 
 /// `com.atproto.space.getSpace`, as the group: a space and its policy, to
 /// a session that reads it, for a member who reads it or may change it.
-/// Its input is read before who asks, as atproto's queries read theirs.
 pub async fn get_space(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
-    headers: HeaderMap,
-) -> Answer {
-    let uri = param(&p, "space")?;
-    let space = space_ref(uri)?;
-    let acting = host.acting(&headers, "GET", "/xrpc/com.atproto.space.getSpace")?;
+    Extension(acting): Extension<Acting>,
+    Params(p): Params<get_space::Params>,
+) -> Result<get_space::Output, Error> {
+    let space = space_of(&p.space)?;
+    let uri = p.space.as_str();
     let (group, member) = (&acting.grant.group, &acting.grant.member);
-    scoped_to_read(&acting, &space)?;
-    governs(group, &space)?;
+    scoped_to_read(&acting, space)?;
+    governs(group, space)?;
     let policy = host.kept_policy(uri)?;
     let roles = host.roles(group, member).map_err(internal)?;
     if !host.sees(group, member, &roles, &policy)? {
-        return Err(not_authorized("you do not read this space").into());
+        return Err(not_authorized("you do not read this space"));
     }
     let kept = host.hosted_space(uri)?;
-    Ok(Json(json!({"space": uri, "policy": kept.policy})))
+    Ok(get_space::Output::new(p.space, typed(kept.policy)?))
 }
 
 /// `com.atproto.space.getDelegationToken`, as the group: a delegation
@@ -696,20 +706,18 @@ pub async fn get_space(
 /// what it buys ends with the grant, or with its member's reading.
 pub async fn get_delegation_token(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
-    headers: HeaderMap,
-) -> Answer {
-    let uri = param(&p, "space")?;
-    let space = space_ref(uri)?;
-    let path = "/xrpc/com.atproto.space.getDelegationToken";
-    let acting = host.acting(&headers, "GET", path)?;
+    Extension(acting): Extension<Acting>,
+    Params(p): Params<get_delegation_token::Params>,
+) -> Result<get_delegation_token::Output, Error> {
+    let space = space_of(&p.space)?;
+    let uri = p.space.as_str();
     let (group, member) = (&acting.grant.group, &acting.grant.member);
     let ours = space.authority == *group;
     if ours {
-        host.own(group, uri)?;
+        host.own(group, &p.space)?;
     }
-    if !acting.permissions.space(&space, None, "read") {
-        return Err(missing(format!("space:{}?action=read", space.kind)).into());
+    if !acting.permissions.space(space, None, "read") {
+        return Err(missing(format!("space:{}?action=read", space.kind)));
     }
     // In its own space, a member who reads it themselves; in someone
     // else's, one who may act as the group anywhere, as it is let in there.
@@ -720,7 +728,7 @@ pub async fn get_delegation_token(
         false => host.may_issue(group, member)?,
     };
     if !reads {
-        return Err(not_authorized("you do not read this space").into());
+        return Err(not_authorized("you do not read this space"));
     }
     let account = host.store.account(group).map_err(internal)?;
     let account = account.ok_or_else(not_found)?;
@@ -741,7 +749,7 @@ pub async fn get_delegation_token(
         now() as i64,
     );
     kept.map_err(internal)?;
-    Ok(Json(json!({ "token": token })))
+    Ok(get_delegation_token::Output::new(token))
 }
 
 /// `com.atproto.space.listSpaces`, as the group: each space it has a repo
@@ -751,19 +759,20 @@ pub async fn get_delegation_token(
 /// group's repo there and, in its own, the space's revision.
 pub async fn list_spaces(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
-    headers: HeaderMap,
-) -> Answer {
-    let acting = host.acting(&headers, "GET", "/xrpc/com.atproto.space.listSpaces")?;
+    Extension(acting): Extension<Acting>,
+    Params(p): Params<list_spaces::Params>,
+) -> Result<list_spaces::Output, Error> {
     let (group, member) = (&acting.grant.group, &acting.grant.member);
-    let limit = page(&p, 50, 100)? as usize;
-    let after = match p.get("cursor") {
+    // 1 to 100, as its lexicon holds it.
+    let limit = p.limit as usize;
+    let after = match &p.cursor {
         Some(c) => SpaceRef::parse(c)
             .map_err(|_| invalid_cursor())?
             .to_string(),
         None => String::new(),
     };
-    let (kind, authority) = (p.get("spaceType"), p.get("spaceDid"));
+    let kind = p.space_type.as_ref().map(|k| k.as_str());
+    let authority = p.space_did.as_ref().map(|a| a.as_str());
     let roles = host.roles(group, member).map_err(internal)?;
     let invites = host.may_do(group, member, "invite")?;
     // Other accounts' spaces the group writes in, to a member who may act
@@ -773,8 +782,8 @@ pub async fn list_spaces(
     let mut spaces = Vec::new();
     for (uri, head) in repos.into_iter().filter(|(uri, _)| *uri > after) {
         let space = SpaceRef::parse(&uri).expect("a space the host keeps");
-        let asked = kind.is_none_or(|k| *k == space.kind)
-            && authority.is_none_or(|a| *a == space.authority);
+        let asked =
+            kind.is_none_or(|k| k == space.kind) && authority.is_none_or(|a| a == space.authority);
         let policy = host.policy(&uri).map_err(internal)?;
         let policy = policy.filter(|_| space.authority == *group);
         let seen = match &policy {
@@ -785,15 +794,14 @@ pub async fn list_spaces(
             continue;
         }
         let data = LtHash::from_state(&head.state).expect("a state the host wrote");
-        let data = atproto::Value::Bytes(data.digest().to_vec()).to_json();
-        let mut view = json!({"space": uri, "repoRev": head.rev, "data": data});
+        let mut view = list_spaces::SpaceView::new(kept(&uri)?);
+        view.repo_rev = Some(kept(&head.rev)?);
+        view.data = Some(Bytes(data.digest().to_vec()));
         let rev = match policy {
             Some(_) => host.store.space_rev(&uri).map_err(internal)?,
             None => None,
         };
-        if let Some(rev) = rev {
-            view["spaceRev"] = rev.into();
-        }
+        view.space_rev = rev.as_deref().map(kept).transpose()?;
         spaces.push(view);
         if spaces.len() == limit {
             break;
@@ -801,6 +809,8 @@ pub async fn list_spaces(
     }
     // A full page may not be the end: a cursor to go on from.
     let last = spaces.last().filter(|_| spaces.len() == limit);
-    let cursor = last.map(|s| s["space"].as_str().expect("a URI").to_string());
-    Ok(Json(paged(json!({ "spaces": spaces }), cursor)))
+    let cursor = last.map(|s| String::from(s.space.clone()));
+    let mut out = list_spaces::Output::new(spaces);
+    out.cursor = cursor;
+    Ok(out)
 }

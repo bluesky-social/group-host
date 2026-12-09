@@ -15,25 +15,27 @@
 //! which, to show.
 
 use crate::Host;
-use crate::api::{Params, param};
-use crate::group_api::{group_of, signed_in};
-use crate::rbac::INTERNAL;
+use crate::group_api::{Member, group_of};
+use crate::schema::org::atgrp::internal::{
+    add_recovery_key, list_recovery_keys, remove_recovery_key,
+};
 use crate::store::Store;
-use crate::time::{iso, now_millis};
+use crate::time::now_millis;
 use crate::xrpc::internal;
 use anyhow::Result;
 use atproto::PublicKey;
+use atproto::format::Datetime;
+use atproto::lex::kept;
 use atproto::plc::{Op, Signed};
 use atproto_server::Error;
-use axum::Json;
-use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use atproto_server::lexicon::Params;
+use atproto_server::methods::Sent;
+use axum::Extension;
+use axum::extract::State;
+use axum::http::StatusCode;
 use rusqlite::params;
-use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
-
-type Answer = Result<Json<Value>, Error>;
 
 /// PLC takes at most five rotation keys, one of them this host's.
 pub const RECOVERY_KEYS_AT_MOST: usize = 4;
@@ -90,24 +92,17 @@ impl Keys {
 }
 
 impl Host {
-    /// The group a body or query names, for `me`, who may configure it.
-    async fn configuring(
-        &self,
-        headers: &HeaderMap,
-        lxm: &str,
-        group: Option<&str>,
-    ) -> Result<(String, String), Error> {
-        let me = signed_in(self, headers, &format!("{INTERNAL}.{lxm}")).await?;
-        let group = group.expect("its lexicon requires it");
+    /// Refuses `me` unless they may configure `group`.
+    fn configuring(&self, group: &str, me: &str) -> Result<(), Error> {
         group_of(self, group)?;
-        if !self.may_do(group, &me, "group.configure")? {
+        if !self.may_do(group, me, "group.configure")? {
             return Err(Error::new(
                 StatusCode::FORBIDDEN,
                 "Forbidden",
                 "missing group.configure",
             ));
         }
-        Ok((group.to_string(), me))
+        Ok(())
     }
 
     async fn rotation_keys(&self, group: &str) -> Result<Keys, Error> {
@@ -167,43 +162,39 @@ impl Host {
 /// who added each, for one who configures it.
 pub async fn list_recovery_keys(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
-    headers: HeaderMap,
-) -> Answer {
-    let (group, _) = host
-        .configuring(&headers, "listRecoveryKeys", Some(param(&p, "group")?))
-        .await?;
-    let keys = host.rotation_keys(&group).await?;
-    let added = host.store.recovery_keys(&group).map_err(internal)?;
-    let listed: Vec<Value> = keys
-        .op
-        .rotation_keys
-        .iter()
-        .map(|key| {
-            let holder = if *key == keys.ours { "host" } else { "steward" };
-            let mut view = json!({"key": key, "holder": holder});
-            if let Some((by, at)) = added.get(key) {
-                view["addedBy"] = json!(by);
-                view["addedAt"] = json!(iso(*at));
-            }
-            view
-        })
-        .collect();
-    Ok(Json(
-        json!({"keys": listed, "hostHolds": keys.host_holds(), "max": RECOVERY_KEYS_AT_MOST}),
+    Extension(Member(me)): Extension<Member>,
+    Params(p): Params<list_recovery_keys::Params>,
+) -> Result<list_recovery_keys::Output, Error> {
+    let group = p.group.as_str();
+    host.configuring(group, &me)?;
+    let keys = host.rotation_keys(group).await?;
+    let added = host.store.recovery_keys(group).map_err(internal)?;
+    let mut listed = Vec::new();
+    for key in &keys.op.rotation_keys {
+        let holder = if *key == keys.ours { "host" } else { "steward" };
+        let mut view = list_recovery_keys::Key::new(key.clone(), holder.into());
+        if let Some((by, at)) = added.get(key) {
+            view.added_by = Some(kept(by)?);
+            view.added_at = Some(Datetime::from_millis(*at));
+        }
+        listed.push(view);
+    }
+    let max = RECOVERY_KEYS_AT_MOST as i64;
+    Ok(list_recovery_keys::Output::new(
+        listed,
+        keys.host_holds(),
+        max,
     ))
 }
 
 /// Puts a steward's key ahead of the host's, after any earlier ones.
 pub async fn add_recovery_key(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let (group, me) = host
-        .configuring(&headers, "addRecoveryKey", body["group"].as_str())
-        .await?;
-    let key = body["key"].as_str().unwrap_or_default();
+    Extension(Member(me)): Extension<Member>,
+    Sent(input): Sent<add_recovery_key::Input>,
+) -> Result<add_recovery_key::Output, Error> {
+    let (group, key) = (input.group.as_str(), input.key.as_str());
+    host.configuring(group, &me)?;
     if PublicKey::from_did_key(key).is_err() {
         return Err(refused(
             "InvalidKey",
@@ -211,7 +202,7 @@ pub async fn add_recovery_key(
         ));
     }
     let turn = host.plc.turn().await;
-    let keys = host.keys_to_change(&group).await?;
+    let keys = host.keys_to_change(group).await?;
     if keys.op.rotation_keys.iter().any(|k| k == key) {
         return Err(refused(
             "AlreadyAdded",
@@ -226,29 +217,27 @@ pub async fn add_recovery_key(
     }
     let mut stewards = keys.stewards.clone();
     stewards.push(key.into());
-    host.set_rotation_keys(&group, &keys, stewards).await?;
+    host.set_rotation_keys(group, &keys, stewards).await?;
     drop(turn);
     let noted = host
         .store
-        .note_recovery_key(&group, key, Some(&me), now_millis());
+        .note_recovery_key(group, key, Some(&me), now_millis());
     noted.map_err(internal)?;
-    host.record(&group, &me, None, "added a recovery key")
+    host.record(group, &me, None, "added a recovery key")
         .map_err(internal)?;
-    Ok(Json(json!({})))
+    Ok(add_recovery_key::Output::new())
 }
 
 /// Takes a steward's key off the group's, the host's kept.
 pub async fn remove_recovery_key(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let (group, me) = host
-        .configuring(&headers, "removeRecoveryKey", body["group"].as_str())
-        .await?;
-    let key = body["key"].as_str().unwrap_or_default();
+    Extension(Member(me)): Extension<Member>,
+    Sent(input): Sent<remove_recovery_key::Input>,
+) -> Result<remove_recovery_key::Output, Error> {
+    let (group, key) = (input.group.as_str(), input.key.as_str());
+    host.configuring(group, &me)?;
     let turn = host.plc.turn().await;
-    let keys = host.keys_to_change(&group).await?;
+    let keys = host.keys_to_change(group).await?;
     if key == keys.ours {
         return Err(refused(
             "HostKey",
@@ -267,13 +256,11 @@ pub async fn remove_recovery_key(
         .filter(|k| *k != key)
         .cloned()
         .collect();
-    host.set_rotation_keys(&group, &keys, stewards).await?;
+    host.set_rotation_keys(group, &keys, stewards).await?;
     drop(turn);
-    let noted = host
-        .store
-        .note_recovery_key(&group, key, None, now_millis());
+    let noted = host.store.note_recovery_key(group, key, None, now_millis());
     noted.map_err(internal)?;
-    host.record(&group, &me, None, "removed a recovery key")
+    host.record(group, &me, None, "removed a recovery key")
         .map_err(internal)?;
-    Ok(Json(json!({})))
+    Ok(remove_recovery_key::Output::new())
 }

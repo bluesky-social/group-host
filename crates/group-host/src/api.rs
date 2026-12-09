@@ -2,15 +2,27 @@
 //! the well-known documents that name the host and its groups.
 
 use crate::Host;
+use crate::blobs::sandboxed;
+use crate::brand::uri;
+use crate::schema::com::atproto::identity::resolve_handle;
+use crate::schema::com::atproto::repo::{self, describe_repo, list_records};
+use crate::schema::com::atproto::server::describe_server;
+use crate::schema::com::atproto::sync::{
+    self, get_latest_commit, get_repo_status, list_blobs, list_repos,
+};
+use crate::schema::org::atgrp::internal::check_address;
 use crate::store::Record;
 use crate::xrpc::internal;
 use atproto::drisl;
+use atproto::format::{CidString, FormatError, Tid};
+use atproto::lex::{Raw, kept};
 use atproto_server::Error;
+use atproto_server::lexicon;
+use atproto_server::methods::Reply;
 use axum::Json;
-use axum::extract::{Query, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse, Response};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -19,9 +31,10 @@ pub const ANSWER_AT_MOST: usize = 16 * 1024 * 1024;
 /// The most a repo, or a repo in a space, brought from another server is
 /// read to.
 pub const REPO_AT_MOST: usize = 256 * 1024 * 1024;
+/// A repo, or a record with its proof, as `com.atproto.sync` answers one.
+const CAR: &str = "application/vnd.ipld.car";
 
 pub(crate) type Params = HashMap<String, String>;
-type Answer = Result<Json<Value>, Error>;
 
 pub(crate) fn invalid(message: impl Into<String>) -> Error {
     Error::new(StatusCode::BAD_REQUEST, "InvalidRequest", message)
@@ -35,41 +48,6 @@ pub(crate) fn invalid_cursor() -> Error {
         "InvalidCursor",
         "a cursor this host gave",
     )
-}
-
-/// `body`, a page of a list, with the `cursor` to the next page where there
-/// is one. A lexicon's cursor is a string: the last page has none, never
-/// null, which a client checking the answer against the lexicon refuses.
-pub(crate) fn paged(mut body: Value, cursor: Option<String>) -> Value {
-    if let Some(cursor) = cursor {
-        body["cursor"] = cursor.into();
-    }
-    body
-}
-
-/// The parameter `name`, which the method needs.
-pub(crate) fn param<'a>(params: &'a Params, name: &str) -> Result<&'a str, Error> {
-    params
-        .get(name)
-        .map(String::as_str)
-        .ok_or_else(|| invalid(format!("{name} is required")))
-}
-
-/// The page size `limit` asks for: 1 to 100, 50 unless it says.
-fn limit(params: &Params) -> Result<u32, Error> {
-    page(params, 50, 100)
-}
-
-/// The page size `limit` asks for: 1 to `max`, `default` unless it says.
-pub(crate) fn page(params: &Params, default: u32, max: u32) -> Result<u32, Error> {
-    match params.get("limit") {
-        None => Ok(default),
-        Some(l) => l
-            .parse()
-            .ok()
-            .filter(|n| (1..=max).contains(n))
-            .ok_or_else(|| invalid(format!("limit is 1 to {max}"))),
-    }
 }
 
 fn repo_not_found(repo: &str) -> Error {
@@ -89,18 +67,30 @@ fn did_of(host: &Host, repo: &str) -> Result<String, Error> {
     Ok(did)
 }
 
-fn view(did: &str, r: &Record) -> Value {
+/// A record of `did`'s, as the repo's reads show it: its address, its
+/// CID and its value.
+fn view(did: &str, r: &Record) -> Result<list_records::Record, Error> {
     let value = drisl::decode(&r.value)
         .expect("a record the host wrote")
         .to_json();
-    json!({"uri": format!("at://{did}/{}/{}", r.collection, r.rkey), "cid": r.cid.to_string(), "value": value})
+    let uri = kept(&format!("at://{did}/{}/{}", r.collection, r.rkey))?;
+    Ok(list_records::Record::new(uri, r.cid.into(), value))
+}
+
+/// Each of `texts`, as the format `T` its lexicon gives it.
+fn all<T: TryFrom<String, Error = FormatError>>(texts: &[String]) -> Result<Vec<T>, Error> {
+    let typed = texts.iter().map(String::as_str).map(kept);
+    Ok(typed.collect::<Result<_, _>>()?)
 }
 
 /// Whether an address under this host's domain is free for a new group:
 /// no account's handle here, nor kept by a group as its address, nor
 /// reserved. Anyone may ask, as anyone may resolve a handle.
-pub async fn check_address(State(host): State<Arc<Host>>, Query(p): Query<Params>) -> Answer {
-    let address = param(&p, "address")?.to_ascii_lowercase();
+pub async fn check_address(
+    State(host): State<Arc<Host>>,
+    lexicon::Params(p): lexicon::Params<check_address::Params>,
+) -> Result<check_address::Output, Error> {
+    let address = p.address.to_ascii_lowercase();
     let label = address.strip_suffix(&host.config.handle_domain);
     let ours = label.is_some_and(|l| !l.is_empty() && !l.contains('.'));
     if !ours {
@@ -110,52 +100,67 @@ pub async fn check_address(State(host): State<Arc<Host>>, Query(p): Query<Params
         )));
     }
     let available = !host.held_here(&address)? && !host.reserved_address(&address);
-    Ok(Json(json!({ "address": address, "available": available })))
+    Ok(check_address::Output::new(address, available))
 }
 
 /// The host as a PDS describes itself: its DID, the domain whose names it
 /// gives its groups, whether it starts them only for those an invite code
 /// or an operator admitted, and its operator's policies and address, as
 /// far as set. Nobody signs up here: a group is made for someone.
-pub async fn describe_server(State(host): State<Arc<Host>>) -> Json<Value> {
-    let b = &host.config.brand;
-    Json(json!({
-        "did": host.config.service_did,
-        "availableUserDomains": [host.config.handle_domain],
-        "inviteCodeRequired": host.config.invite_required,
-        "blobUploadLimit": host.config.blob_upload_limit,
-        "links": crate::brand::set([
-            ("privacyPolicy", &b.privacy_policy),
-            ("termsOfService", &b.terms_of_service),
-        ]),
-        "contact": crate::brand::set([("email", &b.contact_email)]),
-    }))
+pub async fn describe_server(
+    State(host): State<Arc<Host>>,
+) -> Result<describe_server::Output, Error> {
+    let (config, b) = (&host.config, &host.config.brand);
+    let domains = vec![config.handle_domain.clone()];
+    let mut out = describe_server::Output::new(kept(&config.service_did)?, domains);
+    out.invite_code_required = Some(config.invite_required);
+    out.blob_upload_limit = Some(config.blob_upload_limit as i64);
+    let mut links = describe_server::Links::new();
+    links.privacy_policy = uri(&b.privacy_policy)?;
+    links.terms_of_service = uri(&b.terms_of_service)?;
+    out.links = Some(links);
+    let mut contact = describe_server::Contact::new();
+    contact.email = b.contact_email.clone();
+    out.contact = Some(contact);
+    Ok(out)
 }
 
-pub async fn describe_repo(State(host): State<Arc<Host>>, Query(p): Query<Params>) -> Answer {
-    let repo = param(&p, "repo")?;
+pub async fn describe_repo(
+    State(host): State<Arc<Host>>,
+    lexicon::Params(p): lexicon::Params<describe_repo::Params>,
+) -> Result<describe_repo::Output, Error> {
+    let repo = p.repo.as_str();
     let account = host.store.account(repo).map_err(internal)?;
     let account = account.ok_or_else(|| repo_not_found(repo))?;
     let doc = host.plc.document(&account.did).await.map_err(internal)?;
     let collections = host.store.collections(&account.did).map_err(internal)?;
-    Ok(Json(json!({
-        "handle": account.handle,
-        "did": account.did,
-        "didDoc": doc,
-        "collections": collections,
-        "handleIsCorrect": true,
-    })))
+    let (handle, did) = (kept(&account.handle)?, kept(&account.did)?);
+    let collections = all(&collections)?;
+    Ok(describe_repo::Output::new(
+        handle,
+        did,
+        doc,
+        collections,
+        true,
+    ))
 }
 
-pub async fn get_record(State(host): State<Arc<Host>>, Query(p): Query<Params>) -> Answer {
-    let did = did_of(&host, param(&p, "repo")?)?;
-    let (collection, rkey) = (param(&p, "collection")?, param(&p, "rkey")?);
+pub async fn get_record(
+    State(host): State<Arc<Host>>,
+    lexicon::Params(p): lexicon::Params<repo::get_record::Params>,
+) -> Result<repo::get_record::Output, Error> {
+    let did = did_of(&host, p.repo.as_str())?;
+    let (collection, rkey) = (p.collection.as_str(), p.rkey.as_str());
     let found = host
         .store
         .record(&did, collection, rkey)
         .map_err(internal)?;
     // A `cid` asks for that version, which is only ever the one here.
-    let found = found.filter(|r| p.get("cid").is_none_or(|c| *c == r.cid.to_string()));
+    let found = found.filter(|r| {
+        p.cid
+            .as_ref()
+            .is_none_or(|c| c.as_str() == r.cid.to_string())
+    });
     let not_found = || {
         Error::new(
             StatusCode::BAD_REQUEST,
@@ -163,113 +168,137 @@ pub async fn get_record(State(host): State<Arc<Host>>, Query(p): Query<Params>) 
             format!("no record {collection}/{rkey}"),
         )
     };
-    Ok(Json(view(&did, &found.ok_or_else(not_found)?)))
+    let record = view(&did, &found.ok_or_else(not_found)?)?;
+    let mut out = repo::get_record::Output::new(record.uri, record.value);
+    out.cid = Some(record.cid);
+    Ok(out)
 }
 
-pub async fn list_records(State(host): State<Arc<Host>>, Query(p): Query<Params>) -> Answer {
-    let did = did_of(&host, param(&p, "repo")?)?;
-    let (collection, limit) = (param(&p, "collection")?, limit(&p)?);
-    let reverse = p.get("reverse").is_some_and(|r| r == "true");
-    let cursor = p.get("cursor").map(String::as_str);
+pub async fn list_records(
+    State(host): State<Arc<Host>>,
+    lexicon::Params(p): lexicon::Params<list_records::Params>,
+) -> Result<list_records::Output, Error> {
+    let did = did_of(&host, p.repo.as_str())?;
+    // 1 to 100, as its lexicon holds it.
+    let limit = p.limit as u32;
+    let reverse = p.reverse.unwrap_or_default();
     let records = host
         .store
-        .list(&did, collection, cursor, limit, reverse)
+        .list(
+            &did,
+            p.collection.as_str(),
+            p.cursor.as_deref(),
+            limit,
+            reverse,
+        )
         .map_err(internal)?;
     // A full page may have more after it.
     let cursor = records
         .last()
         .filter(|_| records.len() == limit as usize)
         .map(|r| r.rkey.clone());
-    let records: Vec<Value> = records.iter().map(|r| view(&did, r)).collect();
-    Ok(Json(paged(json!({ "records": records }), cursor)))
+    let mut views = Vec::with_capacity(records.len());
+    for r in &records {
+        views.push(view(&did, r)?);
+    }
+    let mut out = list_records::Output::new(views);
+    out.cursor = cursor;
+    Ok(out)
 }
 
 pub async fn get_repo(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
-) -> Result<Response, Error> {
-    let did = &did_of(&host, param(&p, "did")?)?;
+    lexicon::Params(p): lexicon::Params<sync::get_repo::Params>,
+) -> Result<Reply<Raw>, Error> {
+    let did = &did_of(&host, p.did.as_str())?;
     let car = host.export(did).map_err(internal)?;
-    Ok(([(header::CONTENT_TYPE, "application/vnd.ipld.car")], car).into_response())
+    Ok(Reply::bytes(CAR, car))
 }
 
 /// A record with the proof of it, or of its absence, from the repo's
 /// signed commit: a CAR, as a PDS answers it.
 pub async fn get_sync_record(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
-) -> Result<Response, Error> {
-    let did = &did_of(&host, param(&p, "did")?)?;
-    let (collection, rkey) = (param(&p, "collection")?, param(&p, "rkey")?);
-    let car = host.record_proof(did, collection, rkey);
+    lexicon::Params(p): lexicon::Params<sync::get_record::Params>,
+) -> Result<Reply<Raw>, Error> {
+    let did = &did_of(&host, p.did.as_str())?;
+    let car = host.record_proof(did, p.collection.as_str(), p.rkey.as_str());
     let car = car.map_err(internal)?;
-    Ok(([(header::CONTENT_TYPE, "application/vnd.ipld.car")], car).into_response())
+    Ok(Reply::bytes(CAR, car))
 }
 
-pub async fn get_latest_commit(State(host): State<Arc<Host>>, Query(p): Query<Params>) -> Answer {
-    let did = &did_of(&host, param(&p, "did")?)?;
+pub async fn get_latest_commit(
+    State(host): State<Arc<Host>>,
+    lexicon::Params(p): lexicon::Params<get_latest_commit::Params>,
+) -> Result<get_latest_commit::Output, Error> {
+    let did = &did_of(&host, p.did.as_str())?;
     let head = host.store.head(did).map_err(internal)?;
     let head = head.expect("an account has a repo");
-    Ok(Json(json!({"cid": head.cid.to_string(), "rev": head.rev})))
+    let rev = kept(&head.rev)?;
+    Ok(get_latest_commit::Output::new(head.cid.into(), rev))
 }
 
 /// Whether a repo here is active, as a PDS says it: its `rev` while it
 /// is, its `status` while it is switched off. A deleted account is gone
 /// from the host, so it answers `RepoNotFound`, as the reference PDS does.
-pub async fn get_repo_status(State(host): State<Arc<Host>>, Query(p): Query<Params>) -> Answer {
-    let did = param(&p, "did")?;
+pub async fn get_repo_status(
+    State(host): State<Arc<Host>>,
+    lexicon::Params(p): lexicon::Params<get_repo_status::Params>,
+) -> Result<get_repo_status::Output, Error> {
+    let did = p.did.as_str();
     let account = host.store.account(did).map_err(internal)?;
     let did = account.map(|a| a.did).ok_or_else(|| repo_not_found(did))?;
     if host.deactivation(&did)?.is_some() {
-        return Ok(Json(
-            json!({"did": did, "active": false, "status": "deactivated"}),
-        ));
+        let mut out = get_repo_status::Output::new(kept(&did)?, false);
+        out.status = Some("deactivated".into());
+        return Ok(out);
     }
     let head = host.store.head(&did).map_err(internal)?;
     let head = head.expect("an account has a repo");
-    Ok(Json(json!({"did": did, "active": true, "rev": head.rev})))
+    let mut out = get_repo_status::Output::new(kept(&did)?, true);
+    out.rev = Some(kept(&head.rev)?);
+    Ok(out)
 }
 
-/// The page size of the sync methods that list a host's repos or a repo's
-/// blobs, as atproto's lexicons have it: 1 to 1000, 500 unless asked; a
-/// relay crawling the host asks for 1000.
-fn sync_limit(params: &Params) -> Result<u32, Error> {
-    page(params, 500, 1000)
-}
-
-pub async fn list_repos(State(host): State<Arc<Host>>, Query(p): Query<Params>) -> Answer {
-    let limit = sync_limit(&p)?;
+/// The repos here, a page at a time: 1 to 1000, 500 unless asked, as the
+/// lexicon holds it; a relay crawling the host asks for 1000.
+pub async fn list_repos(
+    State(host): State<Arc<Host>>,
+    lexicon::Params(p): lexicon::Params<list_repos::Params>,
+) -> Result<list_repos::Output, Error> {
+    let limit = p.limit as u32;
     let repos = host
         .store
-        .accounts(p.get("cursor").map(String::as_str), limit)
+        .accounts(p.cursor.as_deref(), limit)
         .map_err(internal)?;
     let cursor = repos
         .last()
         .filter(|_| repos.len() == limit as usize)
         .map(|(did, _)| did.clone());
-    let repos: Vec<Value> = repos
-        .iter()
-        .map(|(did, head)| {
-            let mut repo =
-                json!({"did": did, "head": head.cid.to_string(), "rev": head.rev, "active": true});
-            if host.deactivation(did).ok().flatten().is_some() {
-                repo["active"] = json!(false);
-                repo["status"] = json!("deactivated");
-            }
-            repo
-        })
-        .collect();
-    Ok(Json(paged(json!({ "repos": repos }), cursor)))
+    let mut views = Vec::with_capacity(repos.len());
+    for (did, head) in &repos {
+        let mut repo = list_repos::Repo::new(kept(did)?, head.cid.into(), kept(&head.rev)?);
+        repo.active = Some(true);
+        if host.deactivation(did).ok().flatten().is_some() {
+            repo.active = Some(false);
+            repo.status = Some("deactivated".into());
+        }
+        views.push(repo);
+    }
+    let mut out = list_repos::Output::new(views);
+    out.cursor = cursor;
+    Ok(out)
 }
 
 /// The DID a handle names: an account's here, or for someone signed in,
-/// anyone's.
+/// anyone's. Who calls is read only for a handle not here, so it is not
+/// found first: a stranger's refused token does not stop a lookup here.
 pub async fn resolve_handle(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
     headers: HeaderMap,
-) -> Answer {
-    let handle = param(&p, "handle")?.to_ascii_lowercase();
+    lexicon::Params(p): lexicon::Params<resolve_handle::Params>,
+) -> Result<resolve_handle::Output, Error> {
+    let handle = p.handle.as_str().to_ascii_lowercase();
     let account = host.store.account(&handle).map_err(internal)?;
     let mut did = account.filter(|a| a.handle == handle).map(|a| a.did);
     // Anyone else's, as a PDS resolves them, for someone signed in: the
@@ -289,7 +318,8 @@ pub async fn resolve_handle(
             format!("no account {handle} we can find"),
         )
     };
-    Ok(Json(json!({ "did": did.ok_or_else(not_found)? })))
+    let did = did.ok_or_else(not_found)?;
+    Ok(resolve_handle::Output::new(kept(&did)?))
 }
 
 /// A blob a record in the account's public repo references, served as a
@@ -297,11 +327,10 @@ pub async fn resolve_handle(
 /// spaces hold is not the public repo's, and is fetched from its space.
 pub async fn get_blob(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
-) -> Result<Response, Error> {
-    let did = did_of(&host, param(&p, "did")?)?;
-    let cid = param(&p, "cid")?;
-    let cid = atproto::Cid::parse(cid).map_err(|e| invalid(format!("cid: {e}")))?;
+    lexicon::Params(p): lexicon::Params<sync::get_blob::Params>,
+) -> Result<Reply<Raw>, Error> {
+    let did = did_of(&host, p.did.as_str())?;
+    let cid = p.cid.to_cid().map_err(|e| invalid(format!("cid: {e}")))?;
     let public = host.store.held_publicly(&did, &cid);
     let found = match public.map_err(internal)? {
         true => host.read_blob(&did, &cid).map_err(internal)?,
@@ -315,34 +344,29 @@ pub async fn get_blob(
         )
     };
     let (blob, bytes) = found.ok_or_else(not_found)?;
-    let headers = [
-        (header::CONTENT_TYPE, blob.mime_type),
-        (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
-        (
-            header::CONTENT_SECURITY_POLICY,
-            "default-src 'none'; sandbox".to_string(),
-        ),
-    ];
-    Ok((headers, bytes).into_response())
+    Ok(sandboxed(Reply::bytes(blob.mime_type, bytes)))
 }
 
-pub async fn list_blobs(State(host): State<Arc<Host>>, Query(p): Query<Params>) -> Answer {
-    let did = did_of(&host, param(&p, "did")?)?;
-    let limit = sync_limit(&p)?;
-    let (since, cursor) = (
-        p.get("since").map(String::as_str),
-        p.get("cursor").map(String::as_str),
-    );
+/// The blobs a repo's records hold, a page at a time: 1 to 1000, 500
+/// unless asked, as the lexicon holds it.
+pub async fn list_blobs(
+    State(host): State<Arc<Host>>,
+    lexicon::Params(p): lexicon::Params<list_blobs::Params>,
+) -> Result<list_blobs::Output, Error> {
+    let did = did_of(&host, p.did.as_str())?;
+    let limit = p.limit as u32;
+    let since = p.since.as_ref().map(Tid::as_str);
     let cids = host
         .store
-        .list_blobs(&did, since, cursor, limit)
+        .list_blobs(&did, since, p.cursor.as_deref(), limit)
         .map_err(internal)?;
     let cursor = cids
         .last()
         .filter(|_| cids.len() == limit as usize)
         .map(ToString::to_string);
-    let cids: Vec<String> = cids.iter().map(ToString::to_string).collect();
-    Ok(Json(paged(json!({ "cids": cids }), cursor)))
+    let mut out = list_blobs::Output::new(cids.into_iter().map(CidString::from).collect());
+    out.cursor = cursor;
+    Ok(out)
 }
 
 /// The host's own DID document, when its DID is a `did:web` of its address.

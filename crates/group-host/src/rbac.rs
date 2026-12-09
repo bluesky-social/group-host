@@ -42,20 +42,6 @@ pub const ACTIONS: [&str; 11] = [
     "group.configure",
 ];
 
-/// The values of `field` in each object of the list at `key`, as
-/// `[{role: "admin"}]` holds `admin`.
-pub fn listed(record: &Value, key: &str, field: &str) -> Vec<String> {
-    record[key]
-        .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|i| i[field].as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 /// The roles a membership record gives, each by its id, as the
 /// Atmosphere Groups proposal lists them: `["member", "admin"]`.
 pub fn roles_of(membership: &Value) -> Vec<String> {

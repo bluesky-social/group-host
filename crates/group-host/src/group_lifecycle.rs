@@ -6,40 +6,26 @@
 //! when it was switched off, kept then.
 
 use crate::Host;
-use crate::group_api::{group_of, signed_in};
+use crate::group_api::{Member, group_of};
 use crate::group_config::forbidden;
-use crate::rbac::INTERNAL;
+use crate::schema::org::atgrp::internal::{activate_group, deactivate_group, delete_group};
 use crate::xrpc::internal;
 use atproto_server::Error;
-use axum::Json;
+use atproto_server::methods::Sent;
+use axum::Extension;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
-use serde_json::{Value, json};
+use axum::http::StatusCode;
 use std::sync::Arc;
-
-type Answer = Result<Json<Value>, Error>;
 
 fn bad(error: &'static str, message: &str) -> Error {
     Error::new(StatusCode::BAD_REQUEST, error, message)
-}
-
-/// The group a body names, and who asks for `lxm` on it.
-async fn asked(
-    host: &Host,
-    headers: &HeaderMap,
-    body: &Value,
-    lxm: &str,
-) -> Result<(String, String), Error> {
-    let me = signed_in(host, headers, &format!("{INTERNAL}.{lxm}")).await?;
-    let group = body["group"].as_str().expect("its lexicon requires it");
-    group_of(host, group)?;
-    Ok((group.to_string(), me))
 }
 
 /// Whether `me` may switch `group` back on or delete it: by its records
 /// while it is on, by who held `group.configure` when it went off while
 /// it is off.
 fn steward(host: &Host, group: &str, me: &str) -> Result<(), Error> {
+    group_of(host, group)?;
     let may = match host.deactivation(group)? {
         Some(off) => off.stewards.iter().any(|s| s == me),
         None => host.may_configure(group, me)?,
@@ -51,17 +37,17 @@ fn steward(host: &Host, group: &str, me: &str) -> Result<(), Error> {
 /// steward of now switches it back on.
 pub async fn deactivate_group(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let (group, me) = asked(&host, &headers, &body, "deactivateGroup").await?;
-    steward(&host, &group, &me)?;
+    Extension(Member(me)): Extension<Member>,
+    Sent(input): Sent<deactivate_group::Input>,
+) -> Result<deactivate_group::Output, Error> {
+    let group = input.group.as_str();
+    steward(&host, group, &me)?;
     // Read before it goes dark: afterwards nothing can read them.
-    let stewards = host.configurers(&group)?;
+    let stewards = host.configurers(group)?;
     // Off already, or off by another meanwhile: the store says.
-    let done = host.deactivate_account(&group, &me, &stewards);
+    let done = host.deactivate_account(group, &me, &stewards);
     match done.map_err(internal)? {
-        true => Ok(Json(json!({}))),
+        true => Ok(deactivate_group::Output::new()),
         false => Err(bad(
             "AlreadyDeactivated",
             "the group is switched off already",
@@ -72,14 +58,14 @@ pub async fn deactivate_group(
 /// Switches a group back on, for one who could switch it off.
 pub async fn activate_group(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let (group, me) = asked(&host, &headers, &body, "activateGroup").await?;
-    steward(&host, &group, &me)?;
+    Extension(Member(me)): Extension<Member>,
+    Sent(input): Sent<activate_group::Input>,
+) -> Result<activate_group::Output, Error> {
+    let group = input.group.as_str();
+    steward(&host, group, &me)?;
     // On already, or on by another meanwhile: the store says.
-    match host.activate_account(&group).map_err(internal)? {
-        true => Ok(Json(json!({}))),
+    match host.activate_account(group).map_err(internal)? {
+        true => Ok(activate_group::Output::new()),
         false => Err(bad("NotDeactivated", "the group is not switched off")),
     }
 }
@@ -94,12 +80,14 @@ pub async fn activate_group(
 /// wrote in its spaces is theirs, at their own PDSes.
 pub async fn delete_group(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let (group, me) = asked(&host, &headers, &body, "deleteGroup").await?;
-    steward(&host, &group, &me)?;
-    host.tell_spaces_deleted(&group).map_err(internal)?;
-    let tombstoned = host.delete_account(&group).await.map_err(internal)?;
-    Ok(Json(json!({ "tombstoned": tombstoned })))
+    Extension(Member(me)): Extension<Member>,
+    Sent(input): Sent<delete_group::Input>,
+) -> Result<delete_group::Output, Error> {
+    let group = input.group.as_str();
+    steward(&host, group, &me)?;
+    host.tell_spaces_deleted(group).map_err(internal)?;
+    let tombstoned = host.delete_account(group).await.map_err(internal)?;
+    let mut out = delete_group::Output::new();
+    out.tombstoned = Some(tombstoned);
+    Ok(out)
 }

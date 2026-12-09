@@ -5,25 +5,35 @@
 //! credentials are revoked.
 
 use crate::Host;
-use crate::api::{Params, invalid, page, paged, param};
-use crate::oauth_resource::Refusal;
+use crate::api::invalid;
+use crate::blobs::sandboxed;
+use crate::oauth_resource::Acting;
+use crate::schema::com::atproto::space::{
+    defs, get_blob, get_latest_commit, get_record, get_repo, list_blobs, list_records,
+    list_repo_ops, notify_credentials_revoked,
+};
 use crate::store::{Account, Record, SpaceHead};
 use crate::time::now_millis;
 use crate::token_writes::missing;
 use crate::xrpc::internal;
+use atproto::drisl::Bytes;
+use atproto::format::{Did, SpaceRefString};
 use atproto::jose;
+use atproto::lex::{Raw, kept};
 use atproto::space::{
-    COMMIT_MAC, Commit, LtHash, MacRequest, RECORD_MAC, SpaceRecordUri, SpaceRef, decapsulate,
-    mac_headers, read_accept_signature, record_header, star,
+    COMMIT_MAC, COMMIT_VERSION, Commit, LtHash, MacRequest, RECORD_MAC, SpaceRecordUri, SpaceRef,
+    decapsulate, mac_headers, read_accept_signature, record_header, star,
 };
 use atproto::space_auth::{self, CLOCK_SKEW, CREDENTIAL_MAX_AGE, Expect, Kind, TokenError};
 use atproto::{Cid, drisl, syntax};
 use atproto_server::Error;
-use axum::Json;
-use axum::extract::{Query, State};
+use atproto_server::lexicon::Params;
+use atproto_server::methods::{Answer, Reply, Sent};
+use axum::Extension;
+use axum::extract::{FromRequestParts, State};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
-use axum::response::{IntoResponse, Response};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::sync::Arc;
 
 /// The method an authority revokes credentials with.
@@ -39,6 +49,16 @@ pub(crate) fn refused(e: TokenError) -> Error {
 
 pub(crate) fn now() -> u64 {
     now_millis() as u64 / 1000
+}
+
+/// The space `uri` names, as its format read it: `InvalidRequest`, as
+/// for no space, for one with a `#fragment`, which the lexicon's format
+/// takes and which names a part of a space, not one.
+pub(crate) fn space_of(uri: &SpaceRefString) -> Result<&SpaceRef, Error> {
+    match uri.fragment() {
+        Some(_) => Err(invalid(format!("not a space: {uri}"))),
+        None => Ok(uri.space()),
+    }
 }
 
 /// What a read in a space asks of: the account whose repo it is, and the
@@ -80,105 +100,165 @@ fn authorization<'a>(headers: &'a HeaderMap, scheme: &str) -> Result<Option<&'a 
     }
 }
 
-/// Checks the request's space credential (`Authorization:
-/// Atproto-Space-Credential <jwt>`): issued by the space's authority, for
-/// this space and this repo, unrevoked, and the request signed with the key
-/// it is bound to. A header not two words, or of a scheme the reference
-/// does not know, is a bad request (`InvalidToken`); none, or one of
-/// another scheme it knows, `MissingJwt`.
-pub(crate) async fn credential(
-    host: &Host,
-    headers: &HeaderMap,
-    space: &str,
-    repo: &str,
-) -> Result<(), Error> {
-    let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
-    let jwt = authorization(headers, "ATPROTO-SPACE-CREDENTIAL")?;
-    let jwt = jwt.ok_or_else(|| unauthorized("MissingJwt", "missing space credential"))?;
-    let (_, token) = space_auth::parse(Kind::Credential, jwt).map_err(refused)?;
-    if !syntax::is_did(&token.iss) {
-        return Err(unauthorized(
-            "BadJwt",
-            "space credential issuer is not a DID",
-        ));
-    }
-    let issued_for = SpaceRef::parse(&token.sub)
-        .map_err(|_| unauthorized("BadJwtSub", "space credential subject is not a space"))?;
-    if token.iss != issued_for.authority {
-        return Err(unauthorized(
-            "BadJwtIss",
-            "space credential issuer is not the space authority",
-        ));
-    }
-    // The space it is for is held to the one asked for last, as the
-    // reference does: a credential for another space is a bad request,
-    // not a bad token.
-    let expect = Expect {
-        aud: None,
-        sub: None,
-    };
-    let check =
-        |key: &atproto::PublicKey| space_auth::verify(Kind::Credential, jwt, key, &expect, now());
-    let checked = host.identity.with_key(&token.iss, check).await;
-    let no_key = |e| {
-        unauthorized(
-            "BadJwtIss",
-            format!("no signing key for {}: {e}", token.iss),
-        )
-    };
-    checked.map_err(no_key)?.map_err(refused)?;
-    let audience = text("atproto-space-audience").filter(|a| syntax::is_did(a));
-    let audience = audience.ok_or_else(|| {
-        unauthorized("BadSpaceSignature", "missing or invalid space audience DID")
-    })?;
-    let cnf = token.cnf.as_deref().unwrap_or_default();
-    space_auth::verify_request(text, cnf).map_err(refused)?;
-    let revoked = host.store.revoked(&token.sub, &token.jti, now() as i64);
-    if revoked.map_err(internal)? {
-        return Err(unauthorized(
-            "CredentialRevoked",
-            "space credential has been revoked",
-        ));
-    }
-    if audience != repo {
-        return Err(unauthorized(
-            "BadSpaceAudience",
-            "the space audience is not the repo asked for",
-        ));
-    }
-    if token.sub != space {
-        return Err(Error::new(
-            StatusCode::BAD_REQUEST,
-            "InvalidCredential",
-            "the space credential is not for this space",
-        ));
-    }
-    Ok(())
+/// The request's space credential (`Authorization:
+/// Atproto-Space-Credential <jwt>`), as far as it is checked without the
+/// call's parameters: issued by the space's authority, unrevoked, and the
+/// request signed with the key it is bound to. A header not two words, or
+/// of a scheme the reference does not know, is a bad request
+/// (`InvalidToken`); none, or one of another scheme it knows,
+/// `MissingJwt`. Found before the call's lexicon check
+/// (`Methods::auth_first_for`), as the reference checks who calls before
+/// what they sent, then taken by the handler as
+/// `Extension<SpaceCredential>`; whether it is for the space and repo the
+/// call names is [`SpaceCredential::holds`]'s.
+#[derive(Clone)]
+pub struct SpaceCredential {
+    /// The space it was issued for, its `sub`.
+    space: String,
+    /// The repo the request was signed for (`Atproto-Space-Audience`).
+    audience: String,
 }
 
-/// The space and repo a read of `nsid` names, once its credential is
-/// checked: a space credential, or a session of the group whose repo it
-/// is, whose scope reads its own records there, as an account's session
-/// reads its own repo on a PDS.
-async fn asked(host: &Host, p: &Params, headers: &HeaderMap, nsid: &str) -> Result<Asked, Refusal> {
-    let space = param(p, "space")?;
-    let space = SpaceRef::parse(space).map_err(|e| invalid(e.to_string()))?;
-    let repo = param(p, "repo")?;
-    let scheme = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok());
-    let scheme = scheme
-        .and_then(|a| a.split_once(' '))
-        .map(|(s, _)| s.to_ascii_lowercase());
-    let session = matches!(scheme.as_deref(), Some("bearer" | "dpop"));
-    match session {
-        true => {
-            let acting = host.acting(headers, "GET", &format!("/xrpc/{nsid}"))?;
-            if acting.grant.group != repo {
-                return Err(no_repo(repo).into());
+impl SpaceCredential {
+    async fn of(host: &Host, headers: &HeaderMap) -> Result<SpaceCredential, Error> {
+        let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+        let jwt = authorization(headers, "ATPROTO-SPACE-CREDENTIAL")?;
+        let jwt = jwt.ok_or_else(|| unauthorized("MissingJwt", "missing space credential"))?;
+        let (_, token) = space_auth::parse(Kind::Credential, jwt).map_err(refused)?;
+        if !syntax::is_did(&token.iss) {
+            return Err(unauthorized(
+                "BadJwt",
+                "space credential issuer is not a DID",
+            ));
+        }
+        let issued_for = SpaceRef::parse(&token.sub)
+            .map_err(|_| unauthorized("BadJwtSub", "space credential subject is not a space"))?;
+        if token.iss != issued_for.authority {
+            return Err(unauthorized(
+                "BadJwtIss",
+                "space credential issuer is not the space authority",
+            ));
+        }
+        // The space it is for is held to the one asked for last, as the
+        // reference does: a credential for another space is a bad
+        // request, not a bad token.
+        let expect = Expect {
+            aud: None,
+            sub: None,
+        };
+        let check = |key: &atproto::PublicKey| {
+            space_auth::verify(Kind::Credential, jwt, key, &expect, now())
+        };
+        let checked = host.identity.with_key(&token.iss, check).await;
+        let no_key = |e| {
+            unauthorized(
+                "BadJwtIss",
+                format!("no signing key for {}: {e}", token.iss),
+            )
+        };
+        checked.map_err(no_key)?.map_err(refused)?;
+        let audience = text("atproto-space-audience").filter(|a| syntax::is_did(a));
+        let audience = audience.ok_or_else(|| {
+            unauthorized("BadSpaceSignature", "missing or invalid space audience DID")
+        })?;
+        let cnf = token.cnf.as_deref().unwrap_or_default();
+        space_auth::verify_request(text, cnf).map_err(refused)?;
+        let revoked = host.store.revoked(&token.sub, &token.jti, now() as i64);
+        if revoked.map_err(internal)? {
+            return Err(unauthorized(
+                "CredentialRevoked",
+                "space credential has been revoked",
+            ));
+        }
+        Ok(SpaceCredential {
+            space: token.sub,
+            audience: audience.to_string(),
+        })
+    }
+
+    /// Refuses the credential unless it reads `repo` in `space`: signed
+    /// for another repo, `BadSpaceAudience`; for another space,
+    /// `InvalidCredential`.
+    pub(crate) fn holds(&self, space: &str, repo: &str) -> Result<(), Error> {
+        if self.audience != repo {
+            return Err(unauthorized(
+                "BadSpaceAudience",
+                "the space audience is not the repo asked for",
+            ));
+        }
+        if self.space != space {
+            return Err(Error::new(
+                StatusCode::BAD_REQUEST,
+                "InvalidCredential",
+                "the space credential is not for this space",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl FromRequestParts<Arc<Host>> for SpaceCredential {
+    type Rejection = Error;
+
+    async fn from_request_parts(parts: &mut Parts, host: &Arc<Host>) -> Result<Self, Error> {
+        SpaceCredential::of(host, &parts.headers).await
+    }
+}
+
+/// Who reads a repo in a space: a session of a group (DPoP, or an app
+/// password's bearer token), reading its own repo there, as an account's
+/// session reads its own repo on a PDS; or whoever holds a space
+/// credential. Found first as [`SpaceCredential`] is; which space and
+/// repo it reads is [`asked`]'s.
+#[derive(Clone)]
+pub enum Reader {
+    Session(Box<Acting>),
+    Credential(SpaceCredential),
+}
+
+impl FromRequestParts<Arc<Host>> for Reader {
+    type Rejection = Error;
+
+    async fn from_request_parts(parts: &mut Parts, host: &Arc<Host>) -> Result<Self, Error> {
+        let scheme = parts
+            .headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok());
+        let scheme = scheme
+            .and_then(|a| a.split_once(' '))
+            .map(|(s, _)| s.to_ascii_lowercase());
+        match matches!(scheme.as_deref(), Some("bearer" | "dpop")) {
+            true => {
+                let (verb, path) = (parts.method.as_str(), parts.uri.path());
+                let acting = host.acting(&parts.headers, verb, path)?;
+                Ok(Reader::Session(Box::new(acting)))
             }
-            if !acting.permissions.space(&space, None, "read_self") {
-                return Err(missing(format!("space:{}?action=read_self", space.kind)).into());
+            false => Ok(Reader::Credential(
+                SpaceCredential::of(host, &parts.headers).await?,
+            )),
+        }
+    }
+}
+
+/// The space and repo a read names, once `reader` may read it: a space
+/// credential for them, or a session of the group whose repo it is,
+/// whose scope reads its own records there. A space with a `#fragment`,
+/// which the lexicon's check takes, is none ([`space_of`]).
+async fn asked(
+    host: &Host,
+    reader: Reader,
+    space: &SpaceRefString,
+    repo: &Did,
+) -> Result<Asked, Error> {
+    let space = space_of(space)?;
+    let repo = repo.as_str();
+    let session = match reader {
+        Reader::Session(acting) => {
+            if acting.grant.group != repo {
+                return Err(no_repo(repo));
+            }
+            if !acting.permissions.space(space, None, "read_self") {
+                return Err(missing(format!("space:{}?action=read_self", space.kind)));
             }
             // And a member who reads it now: in its own space as the policy
             // says; in another's, one who may act as the group anywhere. In
@@ -195,11 +275,15 @@ async fn asked(host: &Host, p: &Params, headers: &HeaderMap, nsid: &str) -> Resu
                 (false, _) => host.may_issue(group, member)?,
             };
             if !reads {
-                return Err(not_authorized().into());
+                return Err(not_authorized());
             }
+            true
         }
-        false => credential(host, headers, &space.to_string(), repo).await?,
-    }
+        Reader::Credential(credential) => {
+            credential.holds(&space.to_string(), repo)?;
+            false
+        }
+    };
     let account = host.store.account(repo).map_err(internal)?;
     let account = account
         .filter(|a| a.did == repo)
@@ -275,15 +359,16 @@ fn mac(headers: &HeaderMap, asked: &Asked, profile: &'static str) -> Result<Opti
     }))
 }
 
-/// An answer for one reader: not kept by a shared cache, and varying with
-/// the credential and the MAC asked for; with a MAC, `vouched` the covered
-/// header's value, and the MAC's headers exposed to a browser app.
-fn private(mut res: Response, vouched: Option<(&Mac, String)>) -> Response {
-    let headers = res.headers_mut();
-    headers.insert(header::CACHE_CONTROL, "private".parse().unwrap());
+/// `output`, an answer for one reader: not kept by a shared cache, and
+/// varying with the credential and the MAC asked for; with a MAC,
+/// `vouched` the covered header's value, and the MAC's headers exposed
+/// to a browser app.
+fn private<O>(output: O, vouched: Option<(&Mac, String)>) -> Answer<O> {
+    let mut headers = HeaderMap::new();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private"));
     headers.insert(
         header::VARY,
-        "authorization, accept-signature".parse().unwrap(),
+        HeaderValue::from_static("authorization, accept-signature"),
     );
     if let Some((mac, value)) = vouched {
         let expose = format!("{}, signature-input, signature", mac.profile);
@@ -299,17 +384,23 @@ fn private(mut res: Response, vouched: Option<(&Mac, String)>) -> Response {
             headers.insert(name, value.parse().expect("a MAC header is ASCII"));
         }
     }
-    res
+    Answer { output, headers }
 }
 
-/// The answer of a read that may vouch for what it answers, once it is
+/// `answer`, a body of `kind` [`private`] answered, as bytes.
+fn raw(answer: Answer<Vec<u8>>, kind: String) -> Reply<Raw> {
+    let Answer { output, headers } = answer;
+    let reply = Reply::bytes(kind, output);
+    headers.iter().fold(reply, |r, (name, value)| {
+        r.header(name.clone(), value.clone())
+    })
+}
+
+/// The refusal of a read that may vouch for what it answers, once it is
 /// past the reader's credential: varying with `Accept-Signature`
 /// whatever it says, a refusal of the MAC asked for too.
-fn varied(answer: Result<Response, Error>) -> Answer {
-    let mut res = answer.unwrap_or_else(IntoResponse::into_response);
-    let vary = res.headers_mut().entry(header::VARY);
-    vary.or_insert(HeaderValue::from_static("accept-signature"));
-    Ok(res)
+fn varied(e: Error) -> Error {
+    e.header(header::VARY, HeaderValue::from_static("accept-signature"))
 }
 
 /// The repo's commit, from its state.
@@ -323,14 +414,11 @@ fn commit(asked: &Asked, head: &SpaceHead) -> Commit {
     }
 }
 
-fn commit_json(c: &Commit) -> Value {
-    json!({
-        "ver": atproto::space::COMMIT_VERSION,
-        "repo": c.repo,
-        "space": c.space,
-        "rev": c.rev,
-        "data": atproto::Value::Bytes(c.data.to_vec()).to_json(),
-    })
+/// A commit, as the space's methods show one.
+fn commit_view(c: &Commit) -> Result<defs::Commit, Error> {
+    let (repo, space, rev) = (kept(&c.repo)?, kept(&c.space)?, kept(&c.rev)?);
+    let data = Bytes(c.data.to_vec());
+    Ok(defs::Commit::new(COMMIT_VERSION, repo, space, rev, data))
 }
 
 fn no_repo_in(space: &str) -> Error {
@@ -360,21 +448,25 @@ fn uri(asked: &Asked, collection: &str, rkey: &str) -> String {
     format!("{}/{}/{collection}/{rkey}", asked.space, asked.account.did)
 }
 
-type Answer = Result<Response, Refusal>;
-
 pub async fn get_record(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
+    Extension(reader): Extension<Reader>,
+    Params(p): Params<get_record::Params>,
     headers: HeaderMap,
-) -> Answer {
-    let asked = asked(&host, &p, &headers, "com.atproto.space.getRecord").await?;
-    varied(record(&host, &p, &headers, &asked))
+) -> Result<Answer<get_record::Output>, Error> {
+    let asked = asked(&host, reader, &p.space, &p.repo).await?;
+    record(&host, &p, &headers, &asked).map_err(varied)
 }
 
 /// One record, vouched for by its URI and CID if a MAC is asked for.
-fn record(host: &Host, p: &Params, headers: &HeaderMap, asked: &Asked) -> Result<Response, Error> {
+fn record(
+    host: &Host,
+    p: &get_record::Params,
+    headers: &HeaderMap,
+    asked: &Asked,
+) -> Result<Answer<get_record::Output>, Error> {
     let mac = mac(headers, asked, RECORD_MAC)?;
-    let (collection, rkey) = (param(p, "collection")?, param(p, "rkey")?);
+    let (collection, rkey) = (p.collection.as_str(), p.rkey.as_str());
     let found = host
         .store
         .space_record(&asked.account.did, &asked.space, collection, rkey)
@@ -388,11 +480,8 @@ fn record(host: &Host, p: &Params, headers: &HeaderMap, asked: &Asked) -> Result
         )
     })?;
     let vouched = record_header(&uri, &record.cid.to_string()).map_err(internal)?;
-    let body = json!({"uri": uri, "cid": record.cid.to_string(), "value": value(&record.value)});
-    Ok(private(
-        Json(body).into_response(),
-        mac.as_ref().map(|m| (m, vouched)),
-    ))
+    let out = get_record::Output::new(kept(&uri)?, record.cid.into(), value(&record.value));
+    Ok(private(out, mac.as_ref().map(|m| (m, vouched))))
 }
 
 /// Where a `listRecords` cursor, a record's URI, starts the page: the
@@ -407,14 +496,14 @@ fn below<'a>(cursor: &'a str, asked: &Asked) -> Result<&'a str, Error> {
 
 pub async fn list_records(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
-    headers: HeaderMap,
-) -> Answer {
-    let asked = asked(&host, &p, &headers, "com.atproto.space.listRecords").await?;
-    let limit = page(&p, 50, 1000)?;
-    let flag = |name: &str| p.get(name).is_some_and(|v| v == "true");
-    let cursor = p.get("cursor").map(|c| below(c, &asked)).transpose()?;
-    let collection = p.get("collection").map(String::as_str);
+    Extension(reader): Extension<Reader>,
+    Params(p): Params<list_records::Params>,
+) -> Result<Answer<list_records::Output>, Error> {
+    let asked = asked(&host, reader, &p.space, &p.repo).await?;
+    // 1 to 1000, as its lexicon holds it.
+    let limit = p.limit as u32;
+    let cursor = p.cursor.as_deref().map(|c| below(c, &asked)).transpose()?;
+    let collection = p.collection.as_ref().map(|c| c.as_str());
     let did = &asked.account.did;
     let records = host
         .store
@@ -424,32 +513,32 @@ pub async fn list_records(
         .last()
         .filter(|_| records.len() == limit as usize)
         .map(|r: &Record| uri(&asked, &r.collection, &r.rkey));
-    let records: Vec<Value> = records
-        .iter()
-        .map(|r| {
-            let mut entry =
-                json!({"collection": r.collection, "rkey": r.rkey, "cid": r.cid.to_string()});
-            if !flag("excludeValues") {
-                entry["value"] = value(&r.value);
-            }
-            entry
-        })
-        .collect();
-    let body = paged(json!({ "records": records }), cursor);
-    Ok(private(Json(body).into_response(), None))
+    let mut views = Vec::with_capacity(records.len());
+    for r in &records {
+        let mut view =
+            list_records::Record::new(kept(&r.collection)?, kept(&r.rkey)?, r.cid.into());
+        if !p.exclude_values {
+            view.value = Some(value(&r.value));
+        }
+        views.push(view);
+    }
+    let mut out = list_records::Output::new(views);
+    out.cursor = cursor;
+    Ok(private(out, None))
 }
 
 /// The whole repo, as a STAR archive, its commit vouched for.
 pub async fn get_repo(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
+    Extension(reader): Extension<Reader>,
+    Params(p): Params<get_repo::Params>,
     headers: HeaderMap,
-) -> Answer {
-    let asked = asked(&host, &p, &headers, "com.atproto.space.getRepo").await?;
-    varied(repo_star(&host, &headers, &asked))
+) -> Result<Reply<Raw>, Error> {
+    let asked = asked(&host, reader, &p.space, &p.repo).await?;
+    repo_star(&host, &headers, &asked).map_err(varied)
 }
 
-fn repo_star(host: &Host, headers: &HeaderMap, asked: &Asked) -> Result<Response, Error> {
+fn repo_star(host: &Host, headers: &HeaderMap, asked: &Asked) -> Result<Reply<Raw>, Error> {
     let mac = mac(headers, asked, COMMIT_MAC)?;
     let head = head(host, asked)?;
     let records = host
@@ -457,35 +546,31 @@ fn repo_star(host: &Host, headers: &HeaderMap, asked: &Asked) -> Result<Response
         .space_records(&asked.account.did, &asked.space)
         .map_err(internal)?;
     let commit = commit(asked, &head);
-    let res = (
-        [(header::CONTENT_TYPE, "application/vnd.dasl.star")],
-        star(&commit, &records),
-    );
     let vouched = commit.header().map_err(internal)?;
-    Ok(private(
-        res.into_response(),
-        mac.as_ref().map(|m| (m, vouched)),
-    ))
+    let answer = private(star(&commit, &records), mac.as_ref().map(|m| (m, vouched)));
+    Ok(raw(answer, "application/vnd.dasl.star".into()))
 }
 
 pub async fn get_latest_commit(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
+    Extension(reader): Extension<Reader>,
+    Params(p): Params<get_latest_commit::Params>,
     headers: HeaderMap,
-) -> Answer {
-    let asked = asked(&host, &p, &headers, "com.atproto.space.getLatestCommit").await?;
-    varied(latest_commit(&host, &headers, &asked))
+) -> Result<Answer<get_latest_commit::Output>, Error> {
+    let asked = asked(&host, reader, &p.space, &p.repo).await?;
+    latest_commit(&host, &headers, &asked).map_err(varied)
 }
 
-fn latest_commit(host: &Host, headers: &HeaderMap, asked: &Asked) -> Result<Response, Error> {
+fn latest_commit(
+    host: &Host,
+    headers: &HeaderMap,
+    asked: &Asked,
+) -> Result<Answer<get_latest_commit::Output>, Error> {
     let mac = mac(headers, asked, COMMIT_MAC)?;
     let commit = commit(asked, &head(host, asked)?);
-    let body = json!({"commit": commit_json(&commit)});
+    let out = get_latest_commit::Output::new(commit_view(&commit)?);
     let vouched = commit.header().map_err(internal)?;
-    Ok(private(
-        Json(body).into_response(),
-        mac.as_ref().map(|m| (m, vouched)),
-    ))
+    Ok(private(out, mac.as_ref().map(|m| (m, vouched))))
 }
 
 /// The changes after `since`, a page at a time; each page carries the
@@ -493,28 +578,30 @@ fn latest_commit(host: &Host, headers: &HeaderMap, asked: &Asked) -> Result<Resp
 /// set hash against once it reaches the last.
 pub async fn list_repo_ops(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
+    Extension(reader): Extension<Reader>,
+    Params(p): Params<list_repo_ops::Params>,
     headers: HeaderMap,
-) -> Answer {
-    let asked = asked(&host, &p, &headers, "com.atproto.space.listRepoOps").await?;
-    varied(repo_ops(&host, &p, &headers, &asked))
+) -> Result<Answer<list_repo_ops::Output>, Error> {
+    let asked = asked(&host, reader, &p.space, &p.repo).await?;
+    repo_ops(&host, &p, &headers, &asked).map_err(varied)
 }
 
 fn repo_ops(
     host: &Host,
-    p: &Params,
+    p: &list_repo_ops::Params,
     headers: &HeaderMap,
     asked: &Asked,
-) -> Result<Response, Error> {
+) -> Result<Answer<list_repo_ops::Output>, Error> {
     let mac = mac(headers, asked, COMMIT_MAC)?;
-    let limit = page(p, 100, 1000)?;
-    let after = match p.get("cursor") {
+    // 1 to 1000, as its lexicon holds it.
+    let limit = p.limit as u32;
+    let after = match &p.cursor {
         Some(c) => c
             .split_once('/')
             .and_then(|(rev, idx)| Some((rev, idx.parse().ok()?)))
             .ok_or_else(|| bad_cursor("malformed cursor"))?,
         // Every op of a revision after `since`, or every op.
-        None => (p.get("since").map_or("", String::as_str), i64::MAX),
+        None => (p.since.as_ref().map_or("", |s| s.as_str()), i64::MAX),
     };
     let (ops, head) = host
         .store
@@ -527,41 +614,32 @@ fn repo_ops(
         .last()
         .filter(|_| ops.len() == limit as usize)
         .map(|op| format!("{}/{}", op.rev, op.idx));
-    let exclude = p.get("excludeValues").is_some_and(|v| v == "true");
-    let ops: Vec<Value> = ops
-        .iter()
-        .map(|op| {
-            let mut entry = json!({
-                "rev": op.rev,
-                "collection": op.collection,
-                "rkey": op.rkey,
-                "cid": op.cid.map(|c| c.to_string()),
-                "prev": op.prev.map(|c| c.to_string()),
-            });
-            if let Some(v) = op.value.as_deref().filter(|_| !exclude) {
-                entry["value"] = value(v);
-            }
-            entry
-        })
-        .collect();
-    let body = paged(json!({"ops": ops, "commit": commit_json(&commit)}), cursor);
+    let mut entries = Vec::with_capacity(ops.len());
+    for op in &ops {
+        let (rev, collection, rkey) = (kept(&op.rev)?, kept(&op.collection)?, kept(&op.rkey)?);
+        let mut entry = list_repo_ops::OpEntry::new(rev, collection, rkey);
+        entry.cid = op.cid.map(Into::into);
+        entry.prev = op.prev.map(Into::into);
+        entry.value = op.value.as_deref().filter(|_| !p.exclude_values).map(value);
+        entries.push(entry);
+    }
+    let mut out = list_repo_ops::Output::new(entries, commit_view(&commit)?);
+    out.cursor = cursor;
     let vouched = commit.header().map_err(internal)?;
-    Ok(private(
-        Json(body).into_response(),
-        mac.as_ref().map(|m| (m, vouched)),
-    ))
+    Ok(private(out, mac.as_ref().map(|m| (m, vouched))))
 }
 
 /// A blob a record of the repo in the space references, served as a
-/// download, as `com.atproto.sync.getBlob` serves one.
+/// download, as `com.atproto.sync.getBlob` serves one. Its CID, as the
+/// lexicon's check holds it, may be one atproto does not bless (version
+/// 0, say): `InvalidRequest`.
 pub async fn get_blob(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
-    headers: HeaderMap,
-) -> Answer {
-    let asked = asked(&host, &p, &headers, "com.atproto.space.getBlob").await?;
-    let cid = param(&p, "cid")?;
-    let cid = Cid::parse(cid).map_err(|e| invalid(format!("cid: {e}")))?;
+    Extension(reader): Extension<Reader>,
+    Params(p): Params<get_blob::Params>,
+) -> Result<Reply<Raw>, Error> {
+    let asked = asked(&host, reader, &p.space, &p.repo).await?;
+    let cid = Cid::parse(p.cid.as_str()).map_err(|e| invalid(format!("cid: {e}")))?;
     let not_found = || {
         Error::new(
             StatusCode::BAD_REQUEST,
@@ -573,51 +651,41 @@ pub async fn get_blob(
     let did = &asked.account.did;
     let referenced = host.store.space_has_blob(did, &asked.space, &cid);
     if !referenced.map_err(internal)? {
-        return Err(not_found().into());
+        return Err(not_found());
     }
     let found = host.read_blob(did, &cid).map_err(internal)?;
     let (blob, bytes) = found.ok_or_else(not_found)?;
-    let headers = [
-        (header::CONTENT_TYPE, blob.mime_type),
-        (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
-        // A download, never shown in place.
-        (
-            header::CONTENT_DISPOSITION,
-            format!("attachment; filename=\"{cid}\""),
-        ),
-        (
-            header::CONTENT_SECURITY_POLICY,
-            "default-src 'none'; sandbox".to_string(),
-        ),
-    ];
-    Ok(private((headers, bytes).into_response(), None))
+    // A download, never shown in place.
+    let download = format!("attachment; filename=\"{cid}\"");
+    let download = HeaderValue::try_from(download).expect("a CID is ASCII");
+    let answer = raw(private(bytes, None), blob.mime_type);
+    Ok(sandboxed(answer).header(header::CONTENT_DISPOSITION, download))
 }
 
 pub async fn list_blobs(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
-    headers: HeaderMap,
-) -> Answer {
-    let asked = asked(&host, &p, &headers, "com.atproto.space.listBlobs").await?;
-    let limit = page(&p, 500, 1000)?;
-    let cursor = p.get("cursor").map(String::as_str);
+    Extension(reader): Extension<Reader>,
+    Params(p): Params<list_blobs::Params>,
+) -> Result<Answer<list_blobs::Output>, Error> {
+    let asked = asked(&host, reader, &p.space, &p.repo).await?;
+    // 1 to 1000, as its lexicon holds it.
+    let limit = p.limit as u32;
     let cids = host
         .store
-        .space_blobs(&asked.account.did, &asked.space, cursor, limit)
+        .space_blobs(&asked.account.did, &asked.space, p.cursor.as_deref(), limit)
         .map_err(internal)?;
     let cursor = cids
         .last()
         .filter(|_| cids.len() == limit as usize)
         .map(ToString::to_string);
-    let cids: Vec<String> = cids.iter().map(ToString::to_string).collect();
-    Ok(private(
-        Json(paged(json!({ "cids": cids }), cursor)).into_response(),
-        None,
-    ))
+    let mut out = list_blobs::Output::new(cids.into_iter().map(Into::into).collect());
+    out.cursor = cursor;
+    Ok(private(out, None))
 }
 
 /// Who a service-auth token says calls: its `iss` as written, a service's
 /// `#fragment` and all, and its `aud`, if it names one.
+#[derive(Clone)]
 pub(crate) struct Called {
     pub iss: String,
     pub aud: Option<String>,
@@ -701,6 +769,24 @@ pub(crate) async fn service_caller(
     })
 }
 
+/// Who calls the method the path names by service auth, checked as
+/// [`service_caller`] checks it, with no audience of its own refused: run
+/// before the call's lexicon check (`Methods::auth_first_for`), as the
+/// reference checks the token before the input, then taken by the
+/// handler as `Extension<ServiceCaller>`.
+#[derive(Clone)]
+pub(crate) struct ServiceCaller(pub Called);
+
+impl FromRequestParts<Arc<Host>> for ServiceCaller {
+    type Rejection = Error;
+
+    async fn from_request_parts(parts: &mut Parts, host: &Arc<Host>) -> Result<Self, Error> {
+        let lxm = atproto_server::method(parts.uri.path()).unwrap_or_default();
+        let called = service_caller(host, &parts.headers, lxm, |_| Ok(())).await?;
+        Ok(ServiceCaller(called))
+    }
+}
+
 pub(crate) fn forbidden(message: &str) -> Error {
     Error::new(StatusCode::FORBIDDEN, "Forbidden", message)
 }
@@ -708,23 +794,14 @@ pub(crate) fn forbidden(message: &str) -> Error {
 /// A space's authority says credentials it issued are revoked: they read
 /// no repo here until they would have lapsed anyway. The token is checked
 /// first, then the input, then that its issuer, as written, is the
-/// space's authority, and its audience an account here.
-pub async fn notify_credentials_revoked(
+/// space's authority, and its audience an account here. A space with a
+/// `#fragment`, which the lexicon's check takes, is none ([`space_of`]).
+pub(crate) async fn notify_credentials_revoked(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, Error> {
-    let called = service_caller(&host, &headers, NOTIFY_REVOKED, |_| Ok(())).await?;
-    let space = body["space"].as_str().unwrap_or_default();
-    let space = SpaceRef::parse(space).map_err(|e| invalid(e.to_string()))?;
-    let jtis: Option<Vec<String>> = body["credentials"].as_array().and_then(|c| {
-        c.iter()
-            .map(|j| j.as_str().filter(|j| !j.is_empty()).map(String::from))
-            .collect()
-    });
-    let jtis = jtis
-        .filter(|j| (1..=100).contains(&j.len()))
-        .ok_or_else(|| invalid("credentials are 1 to 100 credentials' jti"))?;
+    Extension(ServiceCaller(called)): Extension<ServiceCaller>,
+    Sent(input): Sent<notify_credentials_revoked::Input>,
+) -> Result<(), Error> {
+    let space = space_of(&input.space)?;
     // A service of the authority's (`did#fragment`) is not the authority.
     if called.iss != space.authority {
         return Err(forbidden("revocation issuer is not the space authority"));
@@ -736,7 +813,12 @@ pub async fn notify_credentials_revoked(
     }
     let until = now() + CREDENTIAL_MAX_AGE + 2 * CLOCK_SKEW;
     host.store
-        .revoke(&space.to_string(), &jtis, until as i64, now() as i64)
+        .revoke(
+            &space.to_string(),
+            &input.credentials,
+            until as i64,
+            now() as i64,
+        )
         .map_err(internal)?;
-    Ok(Json(json!({})))
+    Ok(())
 }

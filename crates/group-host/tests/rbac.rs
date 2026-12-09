@@ -3,8 +3,8 @@
 use atproto::space::SpaceRef;
 use group_host::group::{did_rkey, join_policy, rkey_did};
 use group_host::rbac::{
-    ACTIONS, Grant, Policy, actions_for, actions_of, assigns, grants, listed,
-    members_records_writes, meta_writes, repo_collections_for, scope_of,
+    ACTIONS, Grant, Policy, actions_for, actions_of, assigns, grants, members_records_writes,
+    meta_writes, repo_collections_for, scope_of,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -83,10 +83,6 @@ fn reads_writes_and_manages_by_the_policy() {
     let member = writers.writes(&roles(&["member"]));
     assert_eq!(member["xyz.app.rsvp"].len(), 1);
     assert_eq!(writers.permissions(&roles(&["member"])).len(), 1);
-    assert_eq!(
-        listed(&json!({"x": [{"role": 1}, {"role": "a"}]}), "x", "role"),
-        ["a"]
-    );
 }
 
 #[test]

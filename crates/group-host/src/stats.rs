@@ -396,8 +396,13 @@ mod tests {
     fn counts_a_group_moved_here_on_its_day() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("host.sqlite");
+        // A database from before atproto-sqlite's stores, its
+        // `user_version` saying how far it ran.
         let migrations = crate::store::MIGRATIONS;
-        let before = migrations.len() - 1;
+        let before = migrations
+            .iter()
+            .position(|m| m.contains("DROP TABLE console_request"))
+            .unwrap();
         let conn = Connection::open(&path).unwrap();
         crate::store::migration_functions(&conn).unwrap();
         for m in &migrations[..before] {

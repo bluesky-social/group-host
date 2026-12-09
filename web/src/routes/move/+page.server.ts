@@ -3,7 +3,7 @@ import type * as getAccountMove from '#lib/lexicons/org/atgrp/internal/getAccoun
 import type * as checkImport from '#lib/lexicons/org/atgrp/internal/checkImport.ts';
 import type { Actions, PageServerLoad } from './$types';
 import { fail, redirect } from '@sveltejs/kit';
-import { act, xrpc } from '#lib/data.ts';
+import { act, domainOf, xrpc } from '#lib/data.ts';
 import { refused } from '#lib/errors.ts';
 import { m } from '#lib/paraglide/messages.js';
 import { admitting } from '#lib/admission.ts';
@@ -33,7 +33,14 @@ export const load: PageServerLoad = async (event) => {
         did,
         address
       });
-  return { actor, admission, moving: { did, handle: moving.handle, pds: moving.pds }, plan };
+  return {
+    actor,
+    admission,
+    moving: { did, handle: moving.handle, pds: moving.pds },
+    plan,
+    asked: address,
+    domain: await domainOf(event)
+  };
 };
 
 const text = (form: FormData, key: string) => String(form.get(key) ?? '').trim();
@@ -45,7 +52,9 @@ const text = (form: FormData, key: string) => String(form.get(key) ?? '').trim()
 export const actions: Actions = {
   redeem: async (event) => {
     const form = await event.request.formData();
-    return act(event, 'org.atgrp.internal.redeemInviteCode', { code: text(form, 'code') });
+    return act(event, 'org.atgrp.internal.redeemInviteCode', {
+      code: text(form, 'code')
+    });
   },
   start: async (event) => {
     const form = await event.request.formData();

@@ -391,14 +391,20 @@ async fn takes_the_input_the_lexicon_takes() {
         assert_eq!(status, 200, "{said}");
         let said = authorize(&x.h, with(&x.space, field, json!(""))).await;
         assert_eq!(error(&said), (400, "SpaceNotFound"));
-        // A string if given.
+        // A string if given, refused by the lexicon's check in
+        // @atproto/lexicon's words, as the reference PDS refuses one.
         let said = authorize(&x.h, with(&open, field, json!(5))).await;
         assert_eq!(error(&said), (400, "InvalidRequest"));
-        assert_eq!(said.1["message"], format!("{field} is a string"));
+        assert_eq!(said.1["message"], format!("Input/{field} must be a string"));
     }
     // A P-256 key, as a did:key writes one: its point compressed.
     let uncompressed = "did:key:z4oJ8eqYSy9goC26rPeR38Q6s5Vz5yxbpVhU65sf2oAJnGoVdbg1YAvYsaVxxguzHT8ZRTGH1LiBj6hsK3g9yf5xPvPm2";
     let body = json!({"space": open, "credentialKey": uncompressed});
+    let said = authorize(&x.h, body).await;
+    assert_eq!(error(&said), (400, "InvalidRequest"));
+    // A space with a fragment, which the lexicon's format takes and no
+    // space is.
+    let body = json!({"space": format!("{open}#/x"), "credentialKey": kid});
     let said = authorize(&x.h, body).await;
     assert_eq!(error(&said), (400, "InvalidRequest"));
 }
@@ -805,9 +811,12 @@ async fn keeps_the_writers_repo_hosts_tell_it_of() {
     )
     .await;
     assert_eq!(none, json!({"repos": []}));
-    // Only for a credential to the space.
+    // Only for a credential to the space, checked before what was asked:
+    // none, asking for no page at all, is refused for who asks.
     let (status, _) = list_writers(&x, "", &[]).await;
     assert_eq!(status, 401);
+    let (status, said) = list_writers(&x, "&limit=0", &[]).await;
+    assert_eq!((status, said["error"].as_str()), (401, Some("MissingJwt")));
 
     // Alice taken out of the set: listed as removed, after the rest.
     host.remove_writer(&x.space, &x.alice.did).unwrap();

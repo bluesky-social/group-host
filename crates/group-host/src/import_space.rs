@@ -23,14 +23,15 @@
 //! `completeImport` switches it on here, each is told, by its key here.
 
 use crate::Host;
-use crate::api::{Params, invalid, param};
+use crate::api::invalid;
 use crate::group::{members_space, meta_space, rkey_did};
-use crate::group_api::signed_in;
+use crate::group_api::Member;
 use crate::group_spaces::archived_space;
-use crate::lexicons::lexicons;
 use crate::migration::create;
-use crate::rbac::{INTERNAL, POLICY};
+use crate::rbac::POLICY;
 use crate::repo::{Asked, Write, record_cid};
+use crate::schema::lexicons;
+use crate::schema::org::atgrp::internal::import_account_space;
 use crate::space_policy;
 use crate::store::{SpaceHead, Store};
 use crate::xrpc::internal;
@@ -41,12 +42,12 @@ use atproto::space::{Commit, LtHash, SpaceMeta, SpaceRef, element, read_space_me
 use atproto::{Value, syntax};
 use atproto_client::space::Repo;
 use atproto_server::Error;
-use axum::Json;
+use atproto_server::lexicon::Params;
+use axum::Extension;
 use axum::body::Body;
-use axum::extract::{Query, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use rusqlite::params;
-use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -382,39 +383,41 @@ pub(crate) fn star_writes(
 }
 
 /// One of a moving account's spaces, its repo in one, or a file there, for
-/// whoever started its move, while it is pending.
+/// whoever started its move, while it is pending. It reads its own body,
+/// as long as the part it is may be.
 pub async fn import_account_space(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
+    Extension(Member(me)): Extension<Member>,
+    Params(p): Params<import_account_space::Params>,
     headers: HeaderMap,
     body: Body,
-) -> Result<Json<serde_json::Value>, Error> {
-    let me = signed_in(&host, &headers, &format!("{INTERNAL}.importAccountSpace")).await?;
-    let did = param(&p, "did")?;
+) -> Result<import_account_space::Output, Error> {
+    let did = p.did.as_str();
     let pending = host.store.pending_import(did).map_err(internal)?;
     if !pending.is_some_and(|p| p.founder == me) {
         return Err(refused("NotFound", "no move of that account here of yours"));
     }
-    let part = param(&p, "part")?;
+    // Its lexicon knows these three, and takes any.
+    let part = p.part.as_str();
     let limit = match part {
         "meta" | "repo" => ARCHIVE_AT_MOST,
         "blob" => host.config.blob_upload_limit,
         _ => return Err(invalid(format!("part is meta, repo or blob, not {part}"))),
     };
     let bytes = read_body(body, limit, "TooLarge").await?;
+    let mut out = import_account_space::Output::new();
     match part {
-        "meta" => Ok(Json(
-            json!({ "space": host.import_space_meta(did, &bytes)? }),
-        )),
+        "meta" => out.space = Some(host.import_space_meta(did, &bytes)?),
         "repo" => {
             let (space, records) = host.import_space_repo(did, &bytes)?;
-            Ok(Json(json!({ "space": space, "records": records })))
+            (out.space, out.records) = (Some(space), Some(records as i64));
         }
         _ => {
             let mime = headers.get(header::CONTENT_TYPE);
             let mime = mime.and_then(|v| v.to_str().ok()).unwrap_or_default();
             let blob = host.upload_blob(did, &bytes, mime)?;
-            Ok(Json(json!({ "cid": blob["ref"]["$link"] })))
+            out.cid = blob["ref"]["$link"].as_str().map(String::from);
         }
     }
+    Ok(out)
 }

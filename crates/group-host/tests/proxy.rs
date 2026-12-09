@@ -1071,13 +1071,24 @@ async fn gives_service_auth_the_service_takes() {
             "lxm=test.grain.feed.post",
             400,
             "InvalidRequest",
-            "aud is required",
+            "Error: Params must have the property \"aud\"",
         ),
     ] {
         let said = service_auth(&h, &app, &token, query).await;
         assert_eq!(said.error(), (status, error), "{query}: {}", said.body);
         assert_eq!(said.body["message"], message);
     }
+    // Who calls is checked before what they sent: no aud, asked with a
+    // token the host never gave or with none, is refused for the token.
+    let said = service_auth(&h, &app, "unknown", "lxm=test.grain.feed.post").await;
+    assert_eq!(said.error(), (401, "invalid_token"), "{}", said.body);
+    let (status, said) = h
+        .get(
+            "com.atproto.server.getServiceAuth",
+            "lxm=test.grain.feed.post",
+        )
+        .await;
+    assert_eq!((status, said["error"].as_str()), (401, Some("AuthMissing")));
 
     let (app, token) = signed_in(&h, &alice, &did, "atproto transition:generic").await;
     let now = now();
@@ -1113,7 +1124,7 @@ async fn gives_service_auth_the_service_takes() {
         (
             "aud=did:web:grain.test&exp=soon".into(),
             "InvalidRequest",
-            "exp is a number of seconds",
+            "Error: exp must be an integer",
         ),
         (
             format!("aud=did:web:grain.test&lxm=x.y.z&exp={}", now - 10),

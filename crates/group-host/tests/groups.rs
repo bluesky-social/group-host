@@ -584,6 +584,19 @@ async fn refuses_a_group_it_should_not_start() {
             vec![auth(&h, &keyless, &lxm)],
             (401, "AuthenticationRequired"),
         ),
+        // Who calls is checked before what they sent, as the reference
+        // checks: input its lexicon refuses, from no one or the wrong one,
+        // is refused for who sent it.
+        (
+            json!({"displayName": "Riders"}),
+            vec![],
+            (401, "AuthMissing"),
+        ),
+        (
+            json!({"displayName": "Riders"}),
+            vec![auth_for(&alice, "did:web:elsewhere", &lxm)],
+            (401, "BadJwtAudience"),
+        ),
         (
             json!({"displayName": "Riders"}),
             me.to_vec(),

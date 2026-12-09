@@ -1,27 +1,36 @@
-//! Signing in to the console, as oneself.
+//! Signing in to the console, as oneself, through atproto-server's sign-in
+//! kit ([`SignIn`]), whose routes are the console's: `/console/login`,
+//! `/console/callback`, `/console/switch` and `/console/logout`.
 //!
 //! The host is a confidential OAuth client of each person's own PDS, under
-//! a client id of its own, its key derived from the host's secret, through
-//! atproto-client's OAuth client ([`login::Client`]): the request pushed,
-//! the browser sent to approve it, the code redeemed, and the tokens taken
-//! only once the account's own authorization server, followed again from
-//! its DID, is the one that issued them. It asks for `atproto` alone: the
-//! console's methods act as the group, never as the person, so the host
-//! needs only to know who they are. Once their PDS says so, it gives back
-//! what it was given unkept, and keeps nothing of theirs. A request
-//! waiting for the browser to come back is kept in the database by its
-//! state ([`Requests`]), so any of the host's processes answers it.
+//! a client id of its own, its key derived from the host's secret
+//! ([`ClientKey`]), through atproto-client's OAuth client
+//! ([`login::Client`]): the request pushed, the browser sent to approve
+//! it, the code redeemed, and the tokens taken only once the account's own
+//! authorization server, followed again from its DID, is the one that
+//! issued them. It asks for `atproto` alone: the console's methods act as
+//! the group, never as the person, so the host needs only to know who they
+//! are. Once their PDS says so, it gives back what it was given unkept,
+//! and keeps nothing of theirs ([`Keep::Nothing`]). A request waiting for
+//! the browser to come back is kept in the database by its state
+//! (atproto-sqlite's `States`), so any of the host's processes answers it.
+//! Its client metadata, at its client id, lists its key
+//! ([`Clients::jwks_inline`]). A console no deployed authorization server
+//! takes a client at (on http, or at a name not public) runs as one for
+//! development ([`Site::local_names`]).
 //!
-//! The browser holds only a cookie the host signed, naming the person,
-//! HttpOnly and SameSite=Lax; where the console is on https, named
-//! `__Host-` first, so the browser keeps it as the console's alone,
+//! The browser holds only a cookie the host signed, naming the person
+//! ([`Signed`]), HttpOnly and SameSite=Lax; where the console is on https,
+//! named `__Host-` first, so the browser keeps it as the console's alone,
 //! Secure and for its whole path, and nothing at a name beside it can set
 //! one in its place. A request that says it comes from a page elsewhere
 //! (an `Origin` other than the console's) is as nobody's, whatever cookie
 //! it carries, and signs nobody in or out. A sign-in is answered only in
-//! the browser that started it, by a cookie naming a secret its request
-//! carries, so a link to someone else's approval cannot sign a person in
-//! as them. Signing out refuses every cookie signed before.
+//! the browser that started it, by a cookie naming the state its request
+//! carries, and only at the callback it was begun for, so a link to
+//! someone else's approval cannot sign a person in as them. Signing out
+//! refuses every cookie of theirs signed before, kept as atproto-sqlite's
+//! sign-outs.
 //!
 //! A browser can be signed in to several accounts at once: signing in to
 //! another keeps the one before in a second cookie, of such signed
@@ -29,158 +38,176 @@
 //! swaps one of those for the one in use, with no sign-in. Signing out
 //! goes on as the one used last, if any is left.
 //!
+//! The same sign-in signs in to accounts being moved here, for the one
+//! moving them, back at the move's own callback (`account_move`).
+//!
 //! Every server a person's handle leads to (their PDS, its authorization
 //! server) is reached only at a public address, as a client's metadata is.
-//!
-//! The console serves `/console/*` from the host, beside its pages.
 
 use crate::Host;
+use crate::account_move::{self, MOVE_CALLBACK};
 use crate::config::Config;
 use crate::oauth_dpop::hmac;
 use crate::observe;
 use crate::secrets::Secrets;
 use crate::store::Store;
-use crate::time::now_millis;
-use crate::xrpc::internal;
-use atproto::oauth::{Callback, ClientKeys, WebClient, client_jwk};
+use anyhow::Context;
 use atproto::{Curve, Keypair, jose};
 use atproto_client::guard::Guarded;
 use atproto_client::identity::Resolver;
-use atproto_client::oauth::{self as login, Authorize, Session, StateStore, StoreError};
+use atproto_client::oauth as login;
 use atproto_server::Error;
-use axum::extract::{Query, RawQuery, State};
-use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{AppendHeaders, IntoResponse, Redirect, Response};
-use axum::{Form, Json};
-use rusqlite::{OptionalExtension, params};
-use serde::{Deserialize, Serialize};
+use atproto_server::sign_in::{
+    Arrived, Claims, ClientKey, ClientSpec, Clients, Cookie, CookieFormat, Keep, Names, Paths,
+    Reason, Setback, SignIn, Site,
+};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
-use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
-/// The session cookie, and the cookie naming a sign-in under way, as
-/// named before `__Host-` (`Host::cookie_name`).
+/// The session cookie, as named before `__Host-` (`Host::cookie_name`).
 pub const COOKIE: &str = "group_host_session";
+/// The cookie naming a sign-in under way.
 const STARTED: &str = "group_host_login";
 /// The cookie holding the other accounts a browser is signed in to: their
 /// session cookies, `~` between, the one used last first.
 const OTHERS: &str = "group_host_accounts";
-/// How many other accounts a browser stays signed in to; signing in to one
-/// more lets go of the one used least lately.
-const MOST: usize = 4;
-/// How long a sign-in lasts, and how long approving one may take.
-const LASTS: i64 = 30 * 86_400_000;
-const TAKES: i64 = login::PENDING_FOR.as_millis() as i64;
+/// How long a sign-in lasts.
+const LASTS: Duration = Duration::from_secs(30 * 86_400);
 /// The console's key, as its client metadata names it.
 const KID: &str = "console";
+/// Where a console sign-in comes back to.
+const CALLBACK: &str = "/console/callback";
 
-/// What a sign-in carries to the browser's return, beside what the OAuth
-/// client keeps: the page to go back to, and, for an account being moved
-/// here, who is moving it.
-#[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct Started {
-    pub back: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mover: Option<String>,
-}
+/// The console's session cookie: its claims (the account, when it was
+/// signed and until when, in milliseconds), base64url, then their HMAC by
+/// a key derived from the host's secret. It names no login: it holds
+/// until it lapses, or its account signs out.
+pub struct Signed(Vec<u8>);
 
-/// The requests waiting for the browser to come back, in the database.
-pub(crate) struct Requests(pub Store);
-
-/// A store's failure, as the OAuth client takes it.
-pub(crate) fn unstored(e: anyhow::Error) -> StoreError {
-    StoreError::Failed(format!("{e:#}").into())
-}
-
-impl StateStore for Requests {
-    fn put(&self, state: &str, pending: &login::Pending) -> Result<(), StoreError> {
-        self.0.put_request(state, pending).map_err(unstored)
-    }
-
-    fn take(&self, state: &str) -> Result<Option<login::Pending>, StoreError> {
-        self.0.take_request(state).map_err(unstored)
+impl Signed {
+    /// The host's, by its secrets.
+    fn of(secrets: &Secrets) -> Signed {
+        let key = hmac(
+            &secrets.rotation.to_bytes(),
+            b"group-host console cookie key",
+        );
+        Signed(key)
     }
 }
 
-impl Store {
-    /// Keeps a request waiting for the browser by its state; those lapsed
-    /// by the time it was pushed are forgotten.
-    pub fn put_request(&self, state: &str, p: &login::Pending) -> anyhow::Result<()> {
-        let started = i64::try_from(p.started)?;
-        let conn = self.conn();
-        let lapsed = started - login::PENDING_FOR.as_secs() as i64;
-        conn.execute("DELETE FROM console_request WHERE started < ?1", [lapsed])?;
-        let values = params![state, serde_json::to_string(p)?, started];
-        conn.execute(PUT_REQUEST, values)?;
-        Ok(())
+impl CookieFormat for Signed {
+    fn mint(&self, did: &str, now: i64, until: i64) -> (String, Option<String>) {
+        let claims = jose::b64(json!({"did": did, "iat": now, "exp": until}).to_string());
+        let sig = jose::b64(hmac(&self.0, claims.as_bytes()));
+        (format!("{claims}.{sig}"), None)
     }
 
-    /// The request `state` names, forgotten as it is read.
-    pub fn take_request(&self, state: &str) -> anyhow::Result<Option<login::Pending>> {
-        let sql = "DELETE FROM console_request WHERE state = ?1 RETURNING pending";
-        let conn = self.conn();
-        let found = conn.query_row(sql, [state], |r| r.get(0)).optional();
-        let found: Option<String> = found?;
-        Ok(found.map(|p| serde_json::from_str(&p)).transpose()?)
-    }
-
-    /// Notes that `did` signed out of the console at `at`.
-    pub fn sign_out(&self, did: &str, at: i64) -> anyhow::Result<()> {
-        self.conn().execute(SIGN_OUT, params![did, at])?;
-        Ok(())
-    }
-
-    /// When `did` last signed out of the console.
-    pub fn signed_out(&self, did: &str) -> anyhow::Result<Option<i64>> {
-        let conn = self.conn();
-        let found = conn.query_row("SELECT at FROM console_logout WHERE did = ?1", [did], |r| {
-            r.get(0)
-        });
-        Ok(found.optional()?)
+    fn read(&self, cookie: &str) -> Option<Claims> {
+        let (claims, sig) = cookie.split_once('.')?;
+        if jose::b64(hmac(&self.0, claims.as_bytes())) != sig {
+            return None;
+        }
+        // Signed by the host, so its claims are the host's: all there.
+        let claims = jose::json_of(claims).unwrap_or_default();
+        Some(Claims {
+            login: None,
+            did: claims["did"].as_str().map(String::from),
+            issued_at: claims["iat"].as_i64(),
+            expires_at: claims["exp"].as_i64(),
+        })
     }
 }
-
-const PUT_REQUEST: &str =
-    "INSERT INTO console_request (state, pending, started) VALUES (?1, ?2, ?3)";
-const SIGN_OUT: &str =
-    "INSERT INTO console_logout (did, at) VALUES (?1, ?2) ON CONFLICT (did) DO UPDATE SET at = ?2";
 
 /// The key the host signs its client assertions with, as the console.
-fn console_key(secrets: &Secrets) -> Keypair {
+fn console_key(secrets: &Secrets) -> ClientKey {
     let secret = hmac(
         &secrets.rotation.to_bytes(),
         b"group-host console client key",
     );
-    Keypair::from_bytes(Curve::P256, &secret).expect("an HMAC is a P-256 secret")
+    let key = Keypair::from_bytes(Curve::P256, &secret).expect("an HMAC is a P-256 secret");
+    ClientKey::new(key, KID).expect("a P-256 key")
 }
 
-fn client_id(config: &Config) -> String {
-    format!("{}/console/client-metadata.json", config.console_url)
-}
-
-/// The console's OAuth client, under its client id and key, each call it
-/// makes through [`observe::Calls`]: signing people in, whose sessions it
-/// never keeps, and signing in to accounts being moved here, whose
-/// sessions it keeps in the database until the move is done
-/// ([`crate::account_move::Moves`]).
-pub(crate) fn client(
+/// The console's sign-in, and its client's metadata, under its client id
+/// and key, each call it makes through [`observe::Calls`]: signing people
+/// in, whose sessions it never keeps; and, at the move's callback, signing
+/// in to accounts being moved here, whose sessions it keeps in the
+/// database while the move is ([`account_move::MOVING`]).
+/// Fails for a `CONSOLE_URL` that is no site's, or whose client metadata
+/// no authorization server would take.
+pub(crate) fn sign_in(
     config: &Config,
     secrets: &Secrets,
     store: &Store,
     guarded: &Guarded,
     identity: &Resolver,
-) -> login::Client {
-    let credentials = login::Credentials::private_key_jwt(console_key(secrets), KID);
-    let credentials = credentials.expect("a P-256 key");
-    login::Client::new(
-        &client_id(config),
-        credentials,
-        guarded.clone(),
-        identity.clone(),
-    )
-    .states(Arc::new(Requests(store.clone())))
-    .sessions(Arc::new(crate::account_move::Moves(store.clone())))
-    .sending(Arc::new(observe::Calls))
+) -> anyhow::Result<(SignIn, Clients)> {
+    let site = Site::new(&config.console_url).context("CONSOLE_URL")?;
+    let site = site.local_names();
+    if site.is_development() {
+        tracing::info!(
+            console = config.console_url,
+            "the console signs people in as a client for development: no deployed authorization server takes one on http, or at a name not public"
+        );
+    }
+    let clients = Clients::new(site.clone(), guarded.clone(), identity.clone());
+    let mut clients = clients.key(console_key(secrets)).jwks_inline();
+    let scope = format!("atproto {}", account_move::move_scope(config));
+    let spec = ClientSpec {
+        metadata: "/console/client-metadata.json",
+        redirects: &[CALLBACK, MOVE_CALLBACK],
+        scope: &scope,
+        name: Some("Group host"),
+        home: Some("/"),
+        confidential: true,
+        ..ClientSpec::default()
+    };
+    let stores = store.stores();
+    let oauth = clients
+        .client(&spec)?
+        .states(stores.states())
+        .sessions(stores.sessions().kept_while(account_move::MOVING))
+        .sending(Arc::new(observe::Calls));
+    let names = Names {
+        session: COOKIE.into(),
+        accounts: OTHERS.into(),
+        state: STARTED.into(),
+        host_prefixed: true,
+    };
+    let paths = Paths {
+        login: "/console/login".into(),
+        callback: CALLBACK.into(),
+        switch: "/console/switch".into(),
+        logout: "/console/logout".into(),
+        ..Paths::default()
+    };
+    let (store, given) = (store.clone(), oauth.clone());
+    let sign_in = SignIn::new(site, oauth)
+        .cookies(names)
+        .paths(paths)
+        .format(Arc::new(Signed::of(secrets)))
+        .logins(stores.logins())
+        .lasting(LASTS)
+        .scopes(&["atproto"])
+        .keep(Keep::Nothing)
+        .sign_up_at(&config.signup_pds)
+        .saying(Reason::NoInput, "say who you are")
+        .on_login(move |arrived| came_back(store.clone(), given.clone(), arrived))
+        .failing(answer);
+    Ok((sign_in, clients))
+}
+
+/// A sign-in come back: a move's, at its callback ([`account_move`]), or
+/// a person's, as themselves.
+async fn came_back(store: Store, oauth: login::Client, arrived: Arrived) -> Result<Value, Error> {
+    if arrived.redirect == MOVE_CALLBACK {
+        return account_move::arrived(&store, &oauth, arrived).await;
+    }
+    tracing::info!(did = arrived.session.did, "signed in to the console");
+    Ok(Value::Null)
 }
 
 fn failed(status: StatusCode, why: impl Into<String>) -> Response {
@@ -195,7 +222,9 @@ fn refused(e: &login::Error) -> Response {
     use login::Error;
     let e = e.cause();
     let (status, why) = match e {
-        Error::UnknownState => (StatusCode::BAD_REQUEST, TOOK_TOO_LONG.to_string()),
+        Error::UnknownState | Error::WrongBrowser | Error::WrongRedirect { .. } => {
+            (StatusCode::BAD_REQUEST, TOOK_TOO_LONG.to_string())
+        }
         Error::Identity(_) | Error::Handle { .. } => (
             StatusCode::BAD_REQUEST,
             format!("no account we can find: {e}"),
@@ -212,406 +241,35 @@ fn refused(e: &login::Error) -> Response {
 
 const TOOK_TOO_LONG: &str = "this browser did not start that sign-in, or it took too long";
 
-/// A cookie, as the host sets one: for the whole site, HttpOnly, Lax, and
-/// Secure, named `__Host-`, where the console is on https.
-pub(crate) fn cookie(host: &Host, name: &str, value: &str, max_age: i64) -> String {
-    let secure = if host.secure() { "; Secure" } else { "" };
-    let name = host.cookie_name(name);
-    format!("{name}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}")
-}
-
-/// The `Set-Cookie` that ends a sign-in under way.
-pub(crate) fn done(host: &Host) -> String {
-    cookie(host, STARTED, "", 0)
-}
-
-/// Refuses what only the console's own pages may ask: signing in to
-/// another account, or out.
-fn elsewhere() -> Response {
-    let why = "only the console's own pages sign in and out";
-    failed(StatusCode::FORBIDDEN, why)
-}
-
-/// The `Set-Cookie` keeping `others`, as many as a browser keeps: none
-/// clears it.
-fn others_cookie(host: &Host, others: &[(String, String)]) -> String {
-    let kept: Vec<&str> = others.iter().take(MOST).map(|(_, v)| v.as_str()).collect();
-    let max_age = if kept.is_empty() { 0 } else { LASTS / 1000 };
-    cookie(host, OTHERS, &kept.join("~"), max_age)
-}
-
-/// A page of the console's to go back to: a path there, never elsewhere.
-fn back_to(asked: Option<&String>) -> String {
-    let path = asked.map_or("/", String::as_str);
-    let ours = path.starts_with('/') && !path.starts_with("//") && !path.contains('\\');
-    if ours {
-        path.to_string()
-    } else {
-        "/".to_string()
+/// A sign-in that did not happen, as the browser is told: by the OAuth
+/// client's failure, else in the kit's status and the words it was given.
+fn answer(setback: &Setback) -> Response {
+    match &setback.cause {
+        Some(e) => refused(e),
+        None => failed(setback.status, &setback.message),
     }
 }
 
 impl Host {
-    /// Whether the console is on https, where its cookies are Secure.
-    fn secure(&self) -> bool {
-        self.config.console_url.starts_with("https://")
-    }
-
     /// A cookie's name, as the host sets it: `__Host-` first where the
     /// console is on https.
     pub fn cookie_name(&self, name: &str) -> String {
-        match self.secure() {
-            true => format!("__Host-{name}"),
-            false => name.to_string(),
-        }
-    }
-
-    /// The value of the cookie `name` a request carries.
-    fn cookie_of<'a>(&self, headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
-        let name = self.cookie_name(name);
-        headers
-            .get_all(header::COOKIE)
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .flat_map(|v| v.split(';'))
-            .filter_map(|kv| kv.trim().split_once('='))
-            .find(|(k, _)| *k == name)
-            .map(|(_, v)| v)
-    }
-
-    /// Whether a request says it comes from a page somewhere other than
-    /// the console: by an `Origin` other than the console's own.
-    fn asked_elsewhere(&self, headers: &HeaderMap) -> bool {
-        let console = reqwest::Url::parse(&self.config.console_url).expect("CONSOLE_URL is a URL");
-        let ours = console.origin().ascii_serialization();
-        headers
-            .get(header::ORIGIN)
-            .is_some_and(|o| o.as_bytes() != ours.as_bytes())
-    }
-
-    pub(crate) fn console_callback(&self) -> String {
-        format!("{}/console/callback", self.config.console_url)
-    }
-
-    pub(crate) fn move_callback(&self) -> String {
-        format!("{}/console/move/callback", self.config.console_url)
-    }
-
-    fn cookie_key(&self) -> Vec<u8> {
-        hmac(
-            &self.secrets.rotation.to_bytes(),
-            b"group-host console cookie key",
-        )
+        Cookie::new(self.console.site(), name)
+            .host_prefixed()
+            .name()
     }
 
     /// A session cookie's value, naming `did`, signed `now`.
     pub fn session_cookie(&self, did: &str, now: i64) -> String {
-        let claims = jose::b64(json!({"did": did, "iat": now, "exp": now + LASTS}).to_string());
-        format!(
-            "{claims}.{}",
-            jose::b64(hmac(&self.cookie_key(), claims.as_bytes()))
-        )
+        let until = now + LASTS.as_millis() as i64;
+        Signed::of(&self.secrets).mint(did, now, until).0
     }
 
     /// Who a request's session cookie names, while it lasts and they have
-    /// not signed out since it was signed.
-    pub fn console_caller(&self, headers: &HeaderMap) -> anyhow::Result<Option<String>> {
-        if self.asked_elsewhere(headers) {
-            return Ok(None);
-        }
-        match self.cookie_of(headers, COOKIE) {
-            Some(value) => self.session_of(value),
-            None => Ok(None),
-        }
+    /// not signed out since it was signed: no one for a request from a page
+    /// elsewhere.
+    pub async fn console_caller(&self, headers: &HeaderMap) -> Result<Option<String>, Error> {
+        let viewer = self.console.who(headers).await?;
+        Ok(viewer.map(|v| v.did))
     }
-
-    /// The other accounts a request's cookies hold, with their session
-    /// cookies, the one used last first: only those that still hold, each
-    /// once, and never `but`.
-    pub fn console_others(
-        &self,
-        headers: &HeaderMap,
-        but: Option<&str>,
-    ) -> anyhow::Result<Vec<(String, String)>> {
-        let mut found: Vec<(String, String)> = Vec::new();
-        for value in self
-            .cookie_of(headers, OTHERS)
-            .unwrap_or_default()
-            .split('~')
-        {
-            let Some(did) = self.session_of(value)? else {
-                continue;
-            };
-            if Some(did.as_str()) != but && found.iter().all(|(d, _)| *d != did) {
-                found.push((did, value.to_string()));
-            }
-        }
-        Ok(found)
-    }
-
-    /// Who the session cookie `value` names, while it lasts and they have
-    /// not signed out since it was signed.
-    fn session_of(&self, value: &str) -> anyhow::Result<Option<String>> {
-        let Some((claims, sig)) = value.split_once('.') else {
-            return Ok(None);
-        };
-        if jose::b64(hmac(&self.cookie_key(), claims.as_bytes())) != sig {
-            return Ok(None);
-        }
-        let claims = jose::json_of(claims).unwrap_or_default();
-        // Signed by the host, so its claims are the host's: all there.
-        let did = claims["did"].as_str().unwrap_or_default();
-        let (iat, exp) = (
-            claims["iat"].as_i64().unwrap_or_default(),
-            claims["exp"].as_i64().unwrap_or_default(),
-        );
-        let out = self.store.signed_out(did)?;
-        let current = exp > now_millis() && out.is_none_or(|at| iat > at);
-        Ok(current.then(|| did.to_string()))
-    }
-}
-
-/// The console's client metadata, at its client id: as atproto's profile
-/// has a confidential web client's, which only a console on https at a
-/// public name can have.
-pub async fn client_metadata(State(host): State<Arc<Host>>) -> Result<Json<Value>, Error> {
-    let key = [client_jwk(&console_key(&host.secrets).public(), KID)];
-    let (id, callbacks) = (
-        client_id(&host.config),
-        [host.console_callback(), host.move_callback()],
-    );
-    let callbacks: Vec<&str> = callbacks.iter().map(String::as_str).collect();
-    let scope = format!("atproto {}", host.move_scope());
-    let client = WebClient {
-        client_id: &id,
-        client_name: Some("Group host"),
-        client_uri: Some(&host.config.console_url),
-        logo_uri: None,
-        redirect_uris: &callbacks,
-        scope: &scope,
-        keys: ClientKeys::Jwks(&key),
-    };
-    let meta = client.metadata().map_err(|e| {
-        let why = format!("CONSOLE_URL cannot be an OAuth client's: {e}");
-        Error::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "InternalServerError",
-            why,
-        )
-    })?;
-    Ok(Json(meta))
-}
-
-/// Starts signing `handle` in: pushes the request to their PDS's
-/// authorization server, and sends the browser there to approve it. With
-/// `create`, and no handle, signs someone up instead, at `SIGNUP_PDS`.
-pub async fn login(
-    State(host): State<Arc<Host>>,
-    Query(q): Query<HashMap<String, String>>,
-) -> Result<Response, Error> {
-    Ok(sign_in(&host, &q, None).await)
-}
-
-/// Starts a sign-in to `q`'s `handle`, for `mover` where it is an account
-/// they are moving here: asking what a move needs, coming back to the
-/// move's callback.
-pub(crate) async fn sign_in(
-    host: &Host,
-    q: &HashMap<String, String>,
-    mover: Option<String>,
-) -> Response {
-    let identifier = q.get("handle").map(|h| h.trim()).filter(|h| !h.is_empty());
-    // A sign-up names no one yet: the account it makes is checked as it
-    // comes back. Never for an account being moved, which is someone's.
-    let create = identifier.is_none() && q.contains_key("create") && mover.is_none();
-    let input = match (identifier, create) {
-        (Some(who), _) => who,
-        (None, true) => host.config.signup_pds.as_str(),
-        (None, false) => return failed(StatusCode::BAD_REQUEST, "say who you are"),
-    };
-    let (redirect_uri, scope) = match mover {
-        Some(_) => (
-            host.move_callback(),
-            format!("atproto {}", host.move_scope()),
-        ),
-        None => (host.console_callback(), "atproto".into()),
-    };
-    let started = Started {
-        back: back_to(q.get("back")),
-        mover,
-    };
-    let carried = serde_json::to_string(&started).expect("JSON");
-    let ask = Authorize {
-        redirect_uri: &redirect_uri,
-        scope: &scope,
-        prompt: create.then_some("create"),
-        app_state: Some(&carried),
-    };
-    let to = match host.console.authorize(input, &ask).await {
-        Ok(to) => to,
-        Err(e) => return refused(&e),
-    };
-    let held = cookie(host, STARTED, &to.state, TAKES / 1000);
-    ([(header::SET_COOKIE, held)], Redirect::to(&to.url)).into_response()
-}
-
-/// What a sign-in carried, if it was started for the callback it came back
-/// to: a move's if `moving`.
-fn carried(app_state: Option<&str>, moving: bool) -> Option<Started> {
-    let started = serde_json::from_str::<Started>(app_state?).ok()?;
-    (started.mover.is_some() == moving).then_some(started)
-}
-
-/// The session the browser's return, `query`, grants, not yet kept, and
-/// what its sign-in carried: only in the browser that started it, by the
-/// cookie naming its state, at the callback it was started for (a move's,
-/// if `moving`), and for an account being moved, while the one moving it
-/// is still the one signed in. Else the answer refusing it, and a session
-/// granted given back; a sign-in refused at the other callback is told as
-/// one this browser did not start. A request answered elsewhere is left
-/// to lapse.
-pub(crate) async fn come_back(
-    host: &Host,
-    headers: &HeaderMap,
-    query: &str,
-    moving: bool,
-) -> Result<Result<(Session, Started), Response>, Error> {
-    let state = Callback::parse(query).state;
-    if state.is_none() || host.cookie_of(headers, STARTED) != state.as_deref() {
-        return Ok(Err(failed(StatusCode::BAD_REQUEST, TOOK_TOO_LONG)));
-    }
-    let came = match host.console.callback_unkept(query).await {
-        Ok(came) => came,
-        Err(e) if e.app_state().is_some() && carried(e.app_state(), moving).is_none() => {
-            return Ok(Err(failed(StatusCode::BAD_REQUEST, TOOK_TOO_LONG)));
-        }
-        Err(e) => return Ok(Err(refused(&e))),
-    };
-    let started = carried(came.app_state.as_deref(), moving);
-    let caller = host.console_caller(headers).map_err(internal)?;
-    let again = "sign in to the console again first";
-    let checked = match started {
-        Some(s) if s.mover.is_some() && caller != s.mover => Err((StatusCode::FORBIDDEN, again)),
-        Some(s) => Ok(s),
-        None => Err((StatusCode::BAD_REQUEST, TOOK_TOO_LONG)),
-    };
-    match checked {
-        Ok(started) => Ok(Ok((came.session, started))),
-        Err((status, why)) => {
-            host.console.discard(came.session).await;
-            Ok(Err(failed(status, why)))
-        }
-    }
-}
-
-/// The browser comes back from approving: the code is exchanged, the
-/// person is who they said, and the host signs them in.
-pub async fn callback(
-    State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    RawQuery(query): RawQuery,
-) -> Result<Response, Error> {
-    let query = query.unwrap_or_default();
-    let (session, started) = match come_back(&host, &headers, &query, false).await? {
-        Ok(back) => back,
-        Err(refused) => return Ok(refused),
-    };
-    let did = session.did.clone();
-    // Knowing who they are is all the host wanted: it keeps nothing.
-    host.console.discard(session).await;
-    let now = now_millis();
-    let session = cookie(&host, COOKIE, &host.session_cookie(&did, now), LASTS / 1000);
-    // The account in use before, if another, is kept beside it.
-    let before = host.console_caller(&headers).map_err(internal)?;
-    let mut others = host
-        .console_others(&headers, Some(&did))
-        .map_err(internal)?;
-    if let (Some(was), Some(value)) = (before, host.cookie_of(&headers, COOKIE))
-        && was != did
-    {
-        others.retain(|(d, _)| *d != was);
-        others.insert(0, (was, value.to_string()));
-    }
-    tracing::info!(did, "signed in to the console");
-    let mut res = Redirect::to(&started.back).into_response();
-    let set = res.headers_mut();
-    for c in [session, done(&host)] {
-        set.append(header::SET_COOKIE, c.parse().expect("a cookie is a header"));
-    }
-    if !others.is_empty() || host.cookie_of(&headers, OTHERS).is_some() {
-        let kept = others_cookie(&host, &others);
-        set.append(
-            header::SET_COOKIE,
-            kept.parse().expect("a cookie is a header"),
-        );
-    }
-    Ok(res)
-}
-
-/// Switches the browser to `did`, another account it is signed in to,
-/// and back to the page `back`: its cookie becomes the one in use, and the
-/// one in use is kept beside it, first.
-pub async fn switch(
-    State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Form(form): Form<HashMap<String, String>>,
-) -> Result<Response, Error> {
-    if host.asked_elsewhere(&headers) {
-        return Ok(elsewhere());
-    }
-    let to = form.get("did").map(String::as_str).unwrap_or_default();
-    let current = host.console_caller(&headers).map_err(internal)?;
-    let mut others = host
-        .console_others(&headers, current.as_deref())
-        .map_err(internal)?;
-    let Some(at) = others.iter().position(|(did, _)| did == to) else {
-        let why = "this browser is not signed in to that account";
-        return Ok(failed(StatusCode::BAD_REQUEST, why));
-    };
-    let (_, value) = others.remove(at);
-    if let (Some(did), Some(was)) = (current, host.cookie_of(&headers, COOKIE)) {
-        others.insert(0, (did, was.to_string()));
-    }
-    let headers = AppendHeaders([
-        (
-            header::SET_COOKIE,
-            cookie(&host, COOKIE, &value, LASTS / 1000),
-        ),
-        (header::SET_COOKIE, others_cookie(&host, &others)),
-    ]);
-    Ok((headers, Redirect::to(&back_to(form.get("back")))).into_response())
-}
-
-/// Signs out: this cookie, and every one signed before now. The browser
-/// goes on as the other account it used last, if it is signed in to one.
-pub async fn logout(State(host): State<Arc<Host>>, headers: HeaderMap) -> Result<Response, Error> {
-    if host.asked_elsewhere(&headers) {
-        return Ok(elsewhere());
-    }
-    let who = host.console_caller(&headers).map_err(internal)?;
-    if let Some(did) = &who {
-        host.store.sign_out(did, now_millis()).map_err(internal)?;
-    }
-    // Read once they are signed out, so none of their cookies is left.
-    let mut others = host
-        .console_others(&headers, who.as_deref())
-        .map_err(internal)?;
-    let next = match others.is_empty() {
-        true => cookie(&host, COOKIE, "", 0),
-        false => cookie(&host, COOKIE, &others.remove(0).1, LASTS / 1000),
-    };
-    let mut res = Redirect::to("/").into_response();
-    let set = res.headers_mut();
-    set.append(
-        header::SET_COOKIE,
-        next.parse().expect("a cookie is a header"),
-    );
-    if host.cookie_of(&headers, OTHERS).is_some() {
-        let kept = others_cookie(&host, &others);
-        set.append(
-            header::SET_COOKIE,
-            kept.parse().expect("a cookie is a header"),
-        );
-    }
-    Ok(res)
 }

@@ -234,6 +234,15 @@ async fn writes_the_groups_repo_within_its_scope() {
     )
     .await;
     assert_eq!(named.body["uri"], format!("at://{did}/{POST}/first"));
+    // Who calls is checked before what they sent: a body without what its
+    // lexicon requires, with a token the host never gave or none, is
+    // refused for who calls.
+    let bare = json!({"repo": did});
+    let create = "com.atproto.repo.createRecord";
+    let said = app.call(&h, create, "never", Some(&bare)).await;
+    assert_eq!(said.error(), (401, "invalid_token"), "{}", said.body);
+    let (status, said) = post(&h, create, &bare, &[]).await;
+    assert_eq!((status, said["error"].as_str()), (401, Some("AuthMissing")));
     // A put of what is there makes no commit; a change does.
     let same = call(
         "putRecord",
@@ -370,10 +379,12 @@ async fn writes_the_groups_repo_within_its_scope() {
         .unwrap()
         .cid
         .to_string();
+    // A CID, as each swap's lexicon asks, of nothing here.
+    let other = atproto::Cid::of_cbor(b"other").to_string();
     for (nsid, body, status) in [
         (
             "createRecord",
-            json!({"repo": did, "collection": POST, "record": record(POST, "x"), "swapCommit": "bafyother"}),
+            json!({"repo": did, "collection": POST, "record": record(POST, "x"), "swapCommit": other}),
             400,
         ),
         (
@@ -388,12 +399,12 @@ async fn writes_the_groups_repo_within_its_scope() {
         ),
         (
             "deleteRecord",
-            json!({"repo": did, "collection": POST, "rkey": "second", "swapRecord": "bafyother"}),
+            json!({"repo": did, "collection": POST, "rkey": "second", "swapRecord": other}),
             400,
         ),
         (
             "applyWrites",
-            json!({"repo": did, "swapCommit": "bafyother", "writes": []}),
+            json!({"repo": did, "swapCommit": other, "writes": []}),
             400,
         ),
         (
@@ -592,6 +603,16 @@ async fn writes_the_groups_spaces_within_its_scope() {
     }
     let said = call("createRecord", json!({"repo": did, "space": "not a space", "collection": EVENT, "record": record(EVENT, "x")})).await;
     assert_eq!(said.error(), (400, "InvalidRequest"));
+    // A space-ref that names a part of a space, which its format takes,
+    // is no space to write in.
+    let part = format!("{calendar}#/part");
+    let said = call(
+        "createRecord",
+        json!({"repo": did, "space": part, "collection": EVENT, "record": record(EVENT, "x")}),
+    )
+    .await;
+    assert_eq!(said.error(), (400, "InvalidRequest"));
+    assert_eq!(said.body["message"], format!("not a space: {part}"));
 
     // An admin's token, for anything there.
     let app = App::loopback(&format!("atproto space:{CALENDAR}"));

@@ -49,13 +49,17 @@ async fn refuses_a_method_asked_the_wrong_way_as_invalid_request() {
     let sync = "com.atproto.space.authorizeSpaceSync";
     let json = Some("application/json");
     use reqwest::Method;
-    // A procedure by GET, a query by POST, and either by another method.
+    // A procedure by GET, a query by POST, and either by another method,
+    // refused for that before who calls is checked, as the reference's
+    // router refuses it: from no one to a method that needs a session.
     let said = ask(&h, Method::GET, sync, None, None).await;
+    invalid(said, "Incorrect HTTP method (GET) expected POST");
+    let said = ask(&h, Method::GET, "com.atproto.space.createSpace", None, None).await;
     invalid(said, "Incorrect HTTP method (GET) expected POST");
     let said = ask(
         &h,
         Method::HEAD,
-        "com.atproto.space.deleteSpace",
+        "com.atproto.server.createSession",
         None,
         None,
     )
@@ -64,13 +68,13 @@ async fn refuses_a_method_asked_the_wrong_way_as_invalid_request() {
     let said = ask(
         &h,
         Method::POST,
-        "com.atproto.space.getSpace",
+        "com.atproto.sync.listRepos",
         json,
         Some("{}"),
     )
     .await;
     invalid(said, "Incorrect HTTP method (POST) expected GET");
-    let said = ask(&h, Method::PUT, "com.atproto.space.getSpace", None, None).await;
+    let said = ask(&h, Method::PUT, "com.atproto.sync.listRepos", None, None).await;
     invalid(said, "Incorrect HTTP method (PUT) expected GET");
     let said = ask(&h, Method::POST, "org.atgrp.internal.getGroup", None, None).await;
     invalid(said, "Incorrect HTTP method (POST) expected GET");
@@ -107,20 +111,26 @@ async fn refuses_a_method_asked_the_wrong_way_as_invalid_request() {
     // One its headers do not name, that never comes, is missing.
     let said = ask(&h, Method::POST, sync, None, None).await;
     invalid(said, "A request body is expected but none was provided");
+    // Who sends an archive is checked before what they sent, as the
+    // reference checks its caller before the input.
     let archive = "com.atproto.space.importRepo";
     let said = ask(&h, Method::POST, archive, json, Some("{}")).await;
-    invalid(
-        said,
-        "Wrong request encoding (Content-Type): application/json",
+    assert_eq!(
+        (said.0, said.1["error"].as_str()),
+        (401, Some("AuthMissing"))
     );
     // One it takes, however it is written, reaches the handler.
     let kind = Some("Application/JSON; charset=utf-8");
     let said = ask(&h, Method::POST, sync, kind, Some("{}")).await;
     let message = said.1["message"].as_str().unwrap_or_default();
     assert!(!message.contains("encoding"), "{message}");
-    // A method the host has no lexicon of is its handler's to answer.
+    // Every method the host answers has its lexicon now: a procedure
+    // asked by GET is refused, createRecord as any.
     let said = ask(&h, Method::GET, "com.atproto.repo.createRecord", None, None).await;
-    assert_ne!(said.0, 400);
+    assert_eq!(
+        (said.0, said.1["error"].as_str()),
+        (400, Some("InvalidRequest"))
+    );
 }
 
 #[tokio::test]
@@ -138,4 +148,22 @@ async fn a_procedure_with_no_output_refused_says_why() {
     assert_eq!(said.0, 401);
     assert_eq!(said.1["error"], "AuthMissing");
     assert_eq!(said.2.as_deref(), Some("application/json"));
+}
+
+#[tokio::test]
+async fn a_path_naming_no_method_goes_where_it_always_went() {
+    let h = start(&[], false).await;
+    use reqwest::Method;
+    // One segment that is no NSID by XRPC's rule is the proxy's, which
+    // without `atproto-proxy` has nowhere to send it.
+    let said = ask(&h, Method::GET, "com.example.get%23main", None, None).await;
+    assert_eq!(said.0, 501);
+    // None, or more than one, is no route.
+    let said = ask(&h, Method::GET, "", None, None).await;
+    assert_eq!(said.0, 404);
+    let said = ask(&h, Method::GET, "com.example.get/more", None, None).await;
+    assert_eq!(said.0, 404);
+    // The proxy takes GET and POST alone.
+    let said = ask(&h, Method::PUT, "com.example.thing", None, None).await;
+    assert_eq!(said.0, 405);
 }

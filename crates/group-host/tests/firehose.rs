@@ -315,12 +315,18 @@ async fn refuses_a_cursor_it_cannot_follow() {
     assert_eq!(field(&header, "op"), &Value::Integer(-1));
     assert_eq!(text(field(&body, "error")), "FutureCursor");
 
-    let url = format!(
-        "{}/xrpc/com.atproto.sync.subscribeRepos?cursor=x",
-        h.url.replace("http", "ws")
-    );
-    let refused = tokio_tungstenite::connect_async(url).await.unwrap_err();
-    assert!(refused.to_string().contains("400"), "{refused}");
+    // A parameter its lexicon refuses is refused once the socket is open,
+    // as the reference does: an error frame, then the socket closed.
+    let mut socket = connect(&h, "?cursor=x").await;
+    let (header, body) = next(&mut socket).await;
+    assert_eq!(field(&header, "op"), &Value::Integer(-1));
+    assert_eq!(text(field(&body, "error")), "InvalidRequest");
+    let closed = socket.next().await.unwrap().unwrap();
+    let Message::Close(Some(closed)) = closed else {
+        panic!("{closed:?}")
+    };
+    assert_eq!(u16::from(closed.code), 1008);
+    assert_eq!(closed.reason.as_str(), "InvalidRequest");
 }
 
 /// The relays are asked to read the firehose at once and again every so

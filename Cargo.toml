@@ -16,9 +16,11 @@ publish = false
 unsafe_code = "forbid"
 
 [workspace.dependencies]
-atproto = { version = "0.8.1", registry = "atproto" }
-atproto-client = { version = "0.14.0", registry = "atproto" }
-atproto-server = { version = "0.6.0", registry = "atproto" }
+atproto = { version = "0.9.0", registry = "atproto" }
+atproto-client = { version = "0.15.0", registry = "atproto" }
+atproto-lex = { version = "0.3.0", registry = "atproto" }
+atproto-server = { version = "0.7.0", registry = "atproto" }
+atproto-sqlite = { version = "0.3.0", registry = "atproto" }
 group-host = { path = "crates/group-host" }
 group-host-mcp = { path = "crates/group-host-mcp" }
 anyhow = "1"

@@ -6,19 +6,21 @@
 
 use crate::Host;
 use crate::api::ANSWER_AT_MOST;
+use crate::schema::com::atproto::sync::subscribe_repos;
 use crate::store::Sequenced;
 use atproto::stream::Frame;
 use atproto::{Value, drisl};
 use atproto_client::xrpc::Xrpc;
 use atproto_server::Error;
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Query, State};
+use atproto_server::lexicon::Params;
+use axum::body::Bytes;
+use axum::extract::State;
 use axum::http::StatusCode;
-use axum::response::Response;
+use futures::stream::{self, Stream};
 use serde::de::IgnoredAny;
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::broadcast;
 
 /// How many events are read from the database at a time.
 const PAGE: u32 = 500;
@@ -60,66 +62,67 @@ fn frame(event: &Sequenced) -> Vec<u8> {
     Frame::Message { t, body }.encode()
 }
 
-/// A refusal's frame.
-fn refusal(error: &str, message: &str) -> Vec<u8> {
-    let (error, message) = (error.into(), Some(message.into()));
-    Frame::Error { error, message }.encode()
-}
-
+/// Served by `Methods::subscription_frames`, its frames sent as they are
+/// and not checked against the lexicon, being the host's own events: each
+/// is kept as the DRISL it is sent as, which a typed message would read
+/// and write again by way of JSON. A reader that goes away is let go
+/// while the stream waits for the next event, not at it. A cursor past
+/// the last event is refused, `FutureCursor`, as an error frame.
 pub async fn subscribe_repos(
-    ws: WebSocketUpgrade,
     State(host): State<Arc<Host>>,
-    Query(params): Query<HashMap<String, String>>,
-) -> Result<Response, Error> {
-    let cursor = match params.get("cursor") {
-        None => None,
-        Some(c) => Some(c.parse::<i64>().map_err(|_| {
-            Error::new(
-                StatusCode::BAD_REQUEST,
-                "InvalidRequest",
-                "cursor is a sequence number",
-            )
-        })?),
-    };
-    Ok(ws.on_upgrade(move |socket| stream(host, socket, cursor)))
-}
-
-/// Sends `socket` every event after `cursor`, or from now with none, then
-/// each as it is made, until it goes away.
-async fn stream(host: Arc<Host>, socket: WebSocket, cursor: Option<i64>) {
-    let _ = follow(host, socket, cursor).await;
-}
-
-/// The stream is over: its socket went away, or its cursor was refused.
-struct Gone;
-
-async fn follow(host: Arc<Host>, mut socket: WebSocket, cursor: Option<i64>) -> Result<(), Gone> {
+    Params(p): Params<subscribe_repos::Params>,
+) -> Result<impl Stream<Item = Result<Bytes, Error>> + Send + 'static, Error> {
     // Told of new events from before the first read, so none goes unseen
     // between reading and waiting.
-    let mut told = host.events.subscribe();
+    let told = host.events.subscribe();
     let last = host.store.last_seq().unwrap_or_default();
-    if cursor.is_some_and(|c| c > last) {
-        let refused = refusal("FutureCursor", "Cursor in the future.");
-        let _ = socket.send(Message::Binary(refused.into())).await;
-        return Err(Gone);
+    if p.cursor.is_some_and(|c| c > last) {
+        let said = "Cursor in the future.";
+        return Err(Error::new(StatusCode::BAD_REQUEST, "FutureCursor", said));
     }
-    let mut from = cursor.unwrap_or(last);
-    loop {
-        let events = host.store.events_after(from, PAGE).unwrap_or_default();
-        for event in &events {
-            let sent = socket.send(Message::Binary(frame(event).into())).await;
-            sent.ok().ok_or(Gone)?;
-            from = event.seq;
-        }
-        if events.len() == PAGE as usize {
-            continue;
-        }
-        tokio::select! {
-            // A lagged receiver missed only wake-ups: the database has them.
-            _ = told.recv() => {}
-            said = socket.recv() => {
-                said.and_then(Result::ok).ok_or(Gone)?;
+    let following = Following {
+        host,
+        told,
+        from: p.cursor.unwrap_or(last),
+        page: Vec::new().into_iter(),
+        waits: false,
+    };
+    let frames = stream::unfold(following, |mut f| async move {
+        let frame = f.next().await;
+        Some((Ok(frame), f))
+    });
+    Ok(frames)
+}
+
+/// Where a reader of the firehose is: the last event sent, those read and
+/// not yet sent, and whether to wait to be told of more before reading
+/// again.
+struct Following {
+    host: Arc<Host>,
+    told: broadcast::Receiver<()>,
+    from: i64,
+    page: std::vec::IntoIter<Sequenced>,
+    waits: bool,
+}
+
+impl Following {
+    /// The next event's frame: of those read, else of the next page, read
+    /// at once after a full one, or once told of more after one that was
+    /// not.
+    async fn next(&mut self) -> Bytes {
+        loop {
+            if let Some(event) = self.page.next() {
+                self.from = event.seq;
+                return frame(&event).into();
             }
+            if self.waits {
+                // A lagged receiver missed only wake-ups: the database has them.
+                let _ = self.told.recv().await;
+            }
+            let events = self.host.store.events_after(self.from, PAGE);
+            let events = events.unwrap_or_default();
+            self.waits = events.len() < PAGE as usize;
+            self.page = events.into_iter();
         }
     }
 }

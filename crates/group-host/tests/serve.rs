@@ -105,7 +105,8 @@ async fn keeps_the_lines_it_logs_and_counts_its_requests() {
     assert_eq!(lines.len(), 1, "{:?}", read(None, None));
     let fields = &lines[0]["fields"];
     assert_eq!(fields["message"], "request");
-    assert_eq!(fields["route"], "/xrpc/{nsid}");
+    // What no route of a method's serves is `Methods`' catch-all's.
+    assert_eq!(fields["route"], "/xrpc/{*rest}");
     assert_eq!(fields["path"], "/xrpc/org.atgrp.noSuchQuery");
     assert_eq!(fields["status"], 501);
     // A failure says why, as its answer did.
@@ -122,7 +123,7 @@ async fn keeps_the_lines_it_logs_and_counts_its_requests() {
     let now = group_host::time::now_millis();
     let report = stats.report(&store, 1, now).unwrap();
     assert_eq!(report["days"][0]["requests"], 1, "{report}");
-    assert_eq!(report["routes"][0]["route"], "/xrpc/{nsid}");
+    assert_eq!(report["routes"][0]["route"], "/xrpc/{*rest}");
 }
 
 /// As it starts, with nothing written, the host asks the relays to read

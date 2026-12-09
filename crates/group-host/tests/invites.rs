@@ -226,6 +226,10 @@ async fn an_invite_is_written_in_the_invitees_inbox() {
         error(&ask(&h, &alice, "listInvites", &format!("group={did}&cursor=x")).await),
         (400, "InvalidRequest")
     );
+    // Its lexicon sets no least page, so the host's own holds it to 1.
+    let said = ask(&h, &alice, "listInvites", &format!("group={did}&limit=0")).await;
+    assert_eq!(error(&said), (400, "InvalidRequest"));
+    assert_eq!(said.1["message"], "limit is 1 to 100");
 }
 
 #[tokio::test]

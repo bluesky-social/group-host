@@ -2,30 +2,32 @@
 //!
 //! Two parties sign in. The person asking does, as for any of the host's
 //! methods, with service auth from their own PDS, and becomes the group's
-//! founder. The app does, as at the token endpoint: its client id and, if
-//! confidential, its assertion in the body, and a DPoP proof. It must be
-//! one this host makes groups for (`PROVISIONING_CLIENTS`). Everything is
-//! checked before the group is made. Its session is then issued as a code
-//! exchange issues one, narrowed to the founder's roles as an approval is,
-//! so from then on it is an ordinary grant: refreshed at `/oauth/token`,
-//! listed among the group's, revoked there.
+//! founder: found before the method's lexicon check reads the input, as
+//! the reference checks who calls first. The app does, as at the token
+//! endpoint: its client id and, if confidential, its assertion in the
+//! body, and a DPoP proof, all three checked once the input is read, as
+//! the client id and assertion are input. It must be one this host makes
+//! groups for (`PROVISIONING_CLIENTS`). Everything is checked before the
+//! group is made. Its session is then issued as a code exchange issues
+//! one, narrowed to the founder's roles as an approval is, so from then
+//! on it is an ordinary grant: refreshed at `/oauth/token`, listed among
+//! the group's, revoked there.
 
 use crate::Host;
-use crate::group::Made;
-use crate::group_api::{new_group, signed_in};
+use crate::group::{Made, NewGroup};
+use crate::group_api::Member;
 use crate::oauth::{OAuthError, new_tokens, token_response};
-use crate::oauth_resource::Refusal;
 use crate::oauth_scope::concrete;
 use crate::oauth_store::{Grant, Tokens};
-use crate::rbac::INTERNAL;
+use crate::schema::org::atgrp::internal::provision_group;
 use crate::time::now_millis;
 use crate::xrpc::internal;
 use atproto::jose;
 use atproto_server::Error;
-use axum::Json;
+use atproto_server::methods::Sent;
+use axum::Extension;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
-use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -45,24 +47,23 @@ fn bad(error: &'static str, message: impl Into<String>) -> Error {
 /// app that asked.
 pub async fn provision_group(
     State(host): State<Arc<Host>>,
+    Extension(Member(founder)): Extension<Member>,
     headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, Refusal> {
-    let nsid = format!("{INTERNAL}.provisionGroup");
-    let founder = signed_in(&host, &headers, &nsid).await?;
+    Sent(input): Sent<provision_group::Input>,
+) -> Result<provision_group::Output, Error> {
+    let path = format!("/xrpc/{}", provision_group::NSID);
     let now = now_millis();
-    let proof = host.dpop_proof(&headers, "POST", &format!("/xrpc/{nsid}"), None, now);
+    let proof = host.dpop_proof(&headers, "POST", &path, None, now);
     let proof = proof.map_err(|e| host.refuse(e.error, e.description))?;
     let proof = proof.ok_or_else(|| host.refuse("invalid_dpop_proof", "DPoP proof required"))?;
-    let client_id = body["clientId"].as_str().expect("its lexicon requires it");
-    let client = host.client(client_id, now).await.map_err(refused)?;
+    let client = host.client(&input.client_id, now).await.map_err(refused)?;
     let mut form = HashMap::new();
-    for (field, key) in [
-        ("clientAssertionType", "client_assertion_type"),
-        ("clientAssertion", "client_assertion"),
+    for (value, key) in [
+        (&input.client_assertion_type, "client_assertion_type"),
+        (&input.client_assertion, "client_assertion"),
     ] {
-        if let Some(v) = body[field].as_str() {
-            form.insert(key.to_string(), v.to_string());
+        if let Some(v) = value {
+            form.insert(key.to_string(), v.clone());
         }
     }
     let auth = host
@@ -72,12 +73,12 @@ pub async fn provision_group(
     let trusted = &host.config.provisioning_clients;
     if !trusted.iter().any(|t| t == "*" || *t == client.id) {
         let said = format!("{} is not an app this host makes groups for", client.id);
-        return Err(bad("UntrustedApp", said).into());
+        return Err(bad("UntrustedApp", said));
     }
     // What the app could be granted anywhere: what its metadata declares.
     let declared = client.metadata["scope"].as_str().unwrap_or_default();
-    let asked = body["scope"].as_str().unwrap_or_default();
-    let requested: Vec<String> = asked
+    let requested: Vec<String> = input
+        .scope
         .split(' ')
         .filter(|s| !s.is_empty())
         .map(String::from)
@@ -92,10 +93,19 @@ pub async fn provision_group(
             true => "the scope must include atproto".to_string(),
             false => format!("not in the app's client metadata: {}", undeclared.join(" ")),
         };
-        return Err(bad("InvalidScope", said).into());
+        return Err(bad("InvalidScope", said));
     }
 
-    let new = new_group(&body, founder.clone())?;
+    let stewards = input.stewards.into_iter().flatten();
+    let new = NewGroup {
+        handle: input.handle.to_string(),
+        founder: founder.clone(),
+        stewards: stewards.map(|s| s.did.to_string()).collect(),
+        display_name: input.display_name,
+        description: input.description,
+        join_policy: input.join_policy,
+        meta_public_read: input.meta_public_read,
+    };
     let Made { did, meta, members } = host.create_group(&new).await?;
     let roles = host.roles(&did, &founder).map_err(internal)?;
     let sets = host.permission_sets(&requested).await;
@@ -122,10 +132,11 @@ pub async fn provision_group(
         used_at: None,
     };
     host.issue_grant(&grant, &tokens).map_err(refused)?;
-    Ok(Json(json!({
-        "did": did,
-        "meta": meta,
-        "members": members,
-        "session": token_response(&access, &refresh, &grant),
-    })))
+    let session = token_response(&access, &refresh, &grant);
+    Ok(provision_group::Output::new(
+        atproto::lex::kept(&did)?,
+        atproto::lex::kept(&meta)?,
+        atproto::lex::kept(&members)?,
+        session,
+    ))
 }

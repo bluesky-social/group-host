@@ -9,38 +9,31 @@
 //! own address back, so no group takes another's.
 
 use crate::Host;
-use crate::api::{Params, param};
-use crate::group_api::{group_of, signed_in};
+use crate::group_api::{Member, group_of};
 use crate::group_config::forbidden;
-use crate::rbac::INTERNAL;
 use crate::repo::identity;
+use crate::schema::org::atgrp::internal::{check_group_handle, update_group_handle};
 use crate::time::now_millis;
 use crate::xrpc::internal;
+use atproto::lex::kept;
 use atproto::plc::Signed;
 use atproto::syntax;
 use atproto_server::Error;
-use axum::Json;
-use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode};
-use serde_json::{Value, json};
+use atproto_server::lexicon::Params;
+use atproto_server::methods::Sent;
+use axum::Extension;
+use axum::extract::State;
+use axum::http::StatusCode;
 use std::sync::Arc;
-
-type Answer = Result<Json<Value>, Error>;
 
 fn bad(error: &'static str, message: impl Into<String>) -> Error {
     Error::new(StatusCode::BAD_REQUEST, error, message)
 }
 
-/// The group a caller of `lxm` may configure, and its address.
-async fn configurable(
-    host: &Host,
-    headers: &HeaderMap,
-    group: &str,
-    lxm: &str,
-) -> Result<String, Error> {
-    let me = signed_in(host, headers, &format!("{INTERNAL}.{lxm}")).await?;
+/// The address of `group`, once `me` may configure it.
+fn configurable(host: &Host, group: &str, me: &str) -> Result<String, Error> {
     group_of(host, group)?;
-    if !host.may_configure(group, &me)? {
+    if !host.may_configure(group, me)? {
         return Err(forbidden());
     }
     let address = host.store.address(group).map_err(internal)?;
@@ -85,35 +78,33 @@ async fn named(host: &Host, group: &str, address: &str, handle: &str) -> Option<
 /// Whether a domain is ready to be the group's handle. Changes nothing.
 pub async fn check_group_handle(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
-    headers: HeaderMap,
-) -> Answer {
-    let group = param(&p, "group")?;
-    let address = configurable(&host, &headers, group, "checkGroupHandle").await?;
-    let handle = wanted(&host, group, &address, param(&p, "handle")?)?;
+    Extension(Member(me)): Extension<Member>,
+    Params(p): Params<check_group_handle::Params>,
+) -> Result<check_group_handle::Output, Error> {
+    let group = p.group.as_str();
+    let address = configurable(&host, group, &me)?;
+    let handle = wanted(&host, group, &address, &p.handle)?;
     let did = named(&host, group, &address, &handle).await;
-    let mut out = json!({"handle": handle, "ready": did.as_deref() == Some(group)});
-    if let Some(did) = did {
-        out["did"] = json!(did);
-    }
-    Ok(Json(out))
+    let ready = did.as_deref() == Some(group);
+    let mut out = check_group_handle::Output::new(kept(&handle)?, ready);
+    out.did = did.as_deref().map(kept).transpose()?;
+    Ok(out)
 }
 
 /// Gives the group a handle on a domain that names it, or its own address
 /// back: the host holds it, its `did:plc` names it, then the relays hear.
 pub async fn update_group_handle(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let group = body["group"].as_str().expect("its lexicon requires it");
-    let asked = body["handle"].as_str().expect("its lexicon requires it");
-    let address = configurable(&host, &headers, group, "updateGroupHandle").await?;
-    let handle = wanted(&host, group, &address, asked)?;
+    Extension(Member(me)): Extension<Member>,
+    Sent(input): Sent<update_group_handle::Input>,
+) -> Result<update_group_handle::Output, Error> {
+    let group = input.group.as_str();
+    let address = configurable(&host, group, &me)?;
+    let handle = wanted(&host, group, &address, input.handle.as_str())?;
     let current = host.store.account(group).map_err(internal)?;
     let before = current.map(|a| a.handle).unwrap_or_default();
     if before == handle {
-        return Ok(Json(json!({ "handle": handle })));
+        return Ok(update_group_handle::Output::new(kept(&handle)?));
     }
     host.spend(&crate::limits::HANDLES, group, 1)?;
     if named(&host, group, &address, &handle).await.as_deref() != Some(group) {
@@ -162,5 +153,5 @@ pub async fn update_group_handle(
     let undomain = host.store.set_domain(group, None, now_millis());
     undomain.map_err(internal)?;
     host.announce();
-    Ok(Json(json!({ "handle": handle })))
+    Ok(update_group_handle::Output::new(kept(&handle)?))
 }

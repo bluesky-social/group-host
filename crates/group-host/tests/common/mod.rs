@@ -53,8 +53,8 @@ pub fn turn(switch: &AtomicBool, to: bool) {
 /// each later migration undone, the last first, statement by statement.
 /// A table or index it made is dropped, a rename is reversed, a column it
 /// added is dropped, and a table it dropped is made again as earlier ones
-/// made it, with the columns they added to it since. What only moves rows
-/// is left as it is.
+/// made it, under whatever name they made it and renamed it from, with the
+/// columns they added to it since. What only moves rows is left as it is.
 #[allow(dead_code)]
 pub fn rewind(conn: &rusqlite::Connection, to: usize) {
     let migrations = group_host::store::MIGRATIONS;
@@ -89,23 +89,38 @@ pub fn rewind(conn: &rusqlite::Connection, to: usize) {
                 }
             } else if let Some(rest) = statement.strip_prefix("DROP TABLE ") {
                 let table = name(rest);
-                let made = |s: &String| {
-                    s.strip_prefix("CREATE TABLE ")
-                        .is_some_and(|r| name(r) == table)
-                };
-                let added = format!("ALTER TABLE {table} ADD COLUMN ");
                 let earlier: Vec<String> = migrations[..at]
                     .iter()
                     .flat_map(|m| statements(m))
                     .collect();
-                let since = earlier.iter().rposition(made).expect("a table made before");
-                let grown = earlier[since + 1..]
-                    .iter()
-                    .filter(|s| s.starts_with(&added));
-                let remade: Vec<&String> = std::iter::once(&earlier[since]).chain(grown).collect();
-                remade
-                    .iter()
-                    .map(|s| s.as_str())
+                // Back from the drop to the statement that made it, through
+                // each rename into the name it had then.
+                let mut names = vec![table.clone()];
+                let mut since = earlier.len();
+                let made = loop {
+                    since = since.checked_sub(1).expect("a table made before");
+                    let s = &earlier[since];
+                    let current = names.last().unwrap().clone();
+                    if let Some(r) = s.strip_prefix("CREATE TABLE ")
+                        && name(r) == current
+                    {
+                        break format!("CREATE TABLE {}", r.replacen(&current, &table, 1));
+                    }
+                    let words: Vec<&str> = s.split(' ').collect();
+                    if let ["ALTER", "TABLE", from, "RENAME", "TO", to] = words[..]
+                        && to == current
+                    {
+                        names.push(from.to_string());
+                    }
+                };
+                let grown = earlier[since + 1..].iter().filter_map(|s| {
+                    let rest = s.strip_prefix("ALTER TABLE ")?;
+                    let (on, column) = rest.split_once(" ADD COLUMN ")?;
+                    let ours = names.iter().any(|n| n == on);
+                    ours.then(|| format!("ALTER TABLE {table} ADD COLUMN {column}"))
+                });
+                std::iter::once(made)
+                    .chain(grown)
                     .collect::<Vec<_>>()
                     .join(";\n")
             } else {
@@ -114,7 +129,8 @@ pub fn rewind(conn: &rusqlite::Connection, to: usize) {
             conn.execute_batch(&undo).unwrap();
         }
     }
-    conn.pragma_update(None, "user_version", to as i64).unwrap();
+    let version = "UPDATE atproto_schema SET version = ?1 WHERE part = 'group_host'";
+    conn.execute(version, [to as i64]).unwrap();
 }
 
 async fn publish(

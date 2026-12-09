@@ -33,9 +33,10 @@ export const free = () =>
     });
   });
 
-/// Until `url` answers.
+/// Until `url` answers, for up to a minute: a dev server on a busy machine
+/// can take far longer than usual to start.
 const up = async (url) => {
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 600; i++) {
     if (
       await fetch(url).then(
         () => true,

@@ -6,15 +6,15 @@ JSON. It speaks MCP `2025-06-18`, `2025-03-26` and `2024-11-05`, and
 answers an `initialize` that asks for another version with the latest.
 [MCP](../design/mcp.md) says how a client connects and signs in.
 
-| Message                                                     | Answer                                                            |
-| ----------------------------------------------------------- | ----------------------------------------------------------------- |
-| `initialize`, `ping`, `tools/list`, `tools/call`            | as MCP has them                                                   |
-| a notification, with no `id`                                | 202, with no body                                                 |
-| any other method                                            | JSON-RPC `-32601`                                                 |
-| a body that isn't JSON                                      | 400, JSON-RPC `-32700` with a null `id`                           |
-| JSON that isn't one JSON-RPC 2.0 object (a batch, a string) | `-32600`                                                          |
-| an unknown tool, or arguments that aren't an object         | `-32602`                                                          |
-| no token, or one the host doesn't know                      | 401, with `WWW-Authenticate: Bearer` naming the resource metadata |
+| Message                                                     | Answer                                                                                                                                        |
+| ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `initialize`, `ping`, `tools/list`, `tools/call`            | as MCP has them, each tool listed with its hints (`annotations`)                                                                              |
+| a notification, with no `id`                                | 202, with no body                                                                                                                             |
+| any other method                                            | JSON-RPC `-32601`                                                                                                                             |
+| a body that isn't JSON                                      | 400, JSON-RPC `-32700` with a null `id`                                                                                                       |
+| JSON that isn't one JSON-RPC 2.0 object (a batch, a string) | `-32600`                                                                                                                                      |
+| an unknown tool, or arguments that aren't an object         | `-32602`                                                                                                                                      |
+| no token, or one the host doesn't know                      | 401, with `WWW-Authenticate` challenges in `Bearer` and `DPoP` naming the resource metadata, and `error="invalid_token"` for a token refused |
 
 ## The tools are the commands
 

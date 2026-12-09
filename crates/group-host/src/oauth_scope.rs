@@ -14,10 +14,10 @@
 
 use crate::Host;
 use crate::group::{members_space, meta_space};
-use crate::lexicons::lexicons;
 use crate::member_writes::held as permissions_of;
 use crate::permission_sets::{Sets, included};
 use crate::rbac::{self, LABEL, NS, actions_for, label_writes, meta_writes, repo_collections_for};
+use crate::schema::lexicons;
 use crate::scopes::{blob_scopes, covers};
 use crate::xrpc::internal;
 use atproto::scope::{Rpc, Scope, SpaceAction};

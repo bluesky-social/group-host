@@ -40,6 +40,9 @@ steps:
   - name: test
     run: |
       export PATH=/opt/node/bin:/opt/tools:$PATH GROUP_HOST_DEV_ENV=/opt/atproto/packages/dev-env
+      # tests/codegen.rs builds the lexicons' code to compare, which atproto-lex
+      # lays out with rustfmt (docs/development.md, The lexicons' code).
+      rustup component add rustfmt
       # Cargo 1.100 builds test binaries under debug/build/; those the cached
       # target kept in debug/deps from before are stale, and cargo-llvm-cov,
       # walking the whole directory, would count their lines as never run.
@@ -50,5 +53,6 @@ steps:
       for dir in target/llvm-cov-target/debug/build/*/; do
         echo "$known" | grep -qx "$(basename "$dir")" || rm -rf "$dir"
       done
-      cargo llvm-cov --workspace --ignore-filename-regex '(tests/|harness/)' \
+      # The code made from the lexicons is left out (Justfile's `ignore`).
+      cargo llvm-cov --workspace --ignore-filename-regex '(tests/|harness/|crates/group-host/src/schema/)' \
         --fail-under-lines 100 --fail-under-functions 100 --show-missing-lines

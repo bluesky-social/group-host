@@ -27,9 +27,6 @@
           "type": "object",
           "required": [
             "did",
-            "handle",
-            "address",
-            "label",
             "keeps"
           ],
           "properties": {
@@ -40,14 +37,15 @@
             "handle": {
               "type": "string",
               "format": "handle",
-              "description": "Its handle once moved."
+              "description": "Its handle once moved. Left out of a refusal for an address that gives no label."
             },
             "address": {
               "type": "string",
-              "description": "Its address here: one label under this host's handle domain."
+              "description": "Its address here: one label under this host's handle domain. Left out of a refusal for an address that gives no label."
             },
             "label": {
-              "type": "string"
+              "type": "string",
+              "description": "Its address's label. Left out of a refusal for an address that gives no label."
             },
             "keeps": {
               "type": "boolean",

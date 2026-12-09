@@ -284,6 +284,15 @@ async fn prepares_only_for_one_who_configures_and_exports_only_with_the_token() 
     ] {
         assert_eq!(export(q.clone()).await.0, 400, "{q}");
     }
+    // A part that needs a `cid` or `space` its lexicon leaves optional,
+    // asked without it.
+    for (part, needs) in [("blob", "cid"), ("meta", "space")] {
+        let (status, said) = export(format!("group={did}&token={token}&part={part}")).await;
+        assert_eq!(
+            (status, said["message"].as_str()),
+            (400, Some(format!("{needs} is required").as_str()))
+        );
+    }
     let unknown = Cid::of_raw(b"nothing");
     let (status, said) = export(format!("group={did}&token={token}&part=blob&cid={unknown}")).await;
     assert_eq!(

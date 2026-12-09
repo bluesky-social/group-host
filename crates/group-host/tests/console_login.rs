@@ -6,6 +6,7 @@ mod common;
 
 use atproto::plc::Op;
 use atproto::{Curve, Keypair, jose};
+use atproto_client::oauth::StateStore;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -320,12 +321,13 @@ async fn signs_a_person_in_at_their_own_pds_and_out() {
         (claims["iss"].clone(), claims["aud"].clone()),
         (json!(pushed["client_id"]), json!(pds.base()))
     );
-    // A console on http is no client an authorization server takes: its
-    // metadata fails, why in the host's log alone, as for any 500.
+    // A console on http is no client a deployed authorization server
+    // takes: run for development, at a loopback address it serves the
+    // metadata a stand-in server reads over http, its key listed.
     let (status, meta) = h.get_path("/console/client-metadata.json").await;
-    assert_eq!(status, 500);
-    assert_eq!(meta["error"], "InternalServerError");
-    assert_eq!(meta["message"], "Internal Server Error");
+    assert_eq!(status, 200);
+    assert_eq!(meta["client_id"], pushed["client_id"]);
+    assert_eq!(meta["jwks"]["keys"][0]["kid"], "console");
     // And it gave back what it was given: its grant, by its refresh token.
     assert_eq!(*pds.revoked.lock().unwrap(), ["rt"]);
 
@@ -507,9 +509,10 @@ async fn refuses_a_sign_in_it_cannot_trust() {
     let approved = b.get(location(&started)).send().await.unwrap();
     let state = pds.pushed.lock().unwrap().last().unwrap()["state"].clone();
     let store = &h.host.store;
-    let mut waiting = store.take_request(&state).unwrap().unwrap();
+    let states = store.stores().states();
+    let mut waiting = states.take(&state).unwrap().unwrap();
     waiting.started -= atproto_client::oauth::PENDING_FOR.as_secs() + 1;
-    store.put_request(&state, &waiting).unwrap();
+    states.put(&state, &waiting).unwrap();
     let back = b
         .get(location(&approved))
         .header("cookie", login)
@@ -520,7 +523,7 @@ async fn refuses_a_sign_in_it_cannot_trust() {
     assert!(text(back).await.contains("took too long"));
 
     // Its store failing, it says so.
-    common::oauth::age(&h, "DROP TABLE console_request");
+    common::oauth::age(&h, "DROP TABLE atproto_oauth_state");
     let (res, _) = sign_in(&h, &did, "/").await;
     assert_eq!(res.status(), 500);
 }
@@ -892,4 +895,58 @@ async fn a_session_is_the_consoles_alone_and_only_its_pages_use_it() {
         "__Host-group_host_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure"
     );
     assert_eq!(as_from(None).await, None);
+}
+
+/// `message`'s HMAC-SHA256 by `key`.
+fn mac(key: &[u8], message: &[u8]) -> Vec<u8> {
+    use hmac::{Hmac, Mac};
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(key).unwrap();
+    mac.update(message);
+    mac.finalize().into_bytes().to_vec()
+}
+
+#[tokio::test]
+async fn a_cookie_signed_as_the_host_always_has_still_names_its_person() {
+    let h = start_reachable(&[]).await;
+    let (did, _) = person(&h, true).await;
+    // Its claims, base64url, then their HMAC by a key the host derives
+    // from its secret: a browser signed in before keeps its sign-in.
+    let secret = h.host.secrets.rotation.to_bytes();
+    let key = mac(&secret, b"group-host console cookie key");
+    let now = group_host::time::now_millis();
+    let claims = json!({"did": did, "iat": now, "exp": now + 86_400_000});
+    let claims = jose::b64(claims.to_string());
+    let signed = jose::b64(mac(&key, claims.as_bytes()));
+    let cookie = format!("{COOKIE_NAME}={claims}.{signed}");
+    assert_eq!(viewer(&h, &cookie).await.1["actor"]["did"], did);
+    // One that has lapsed names no one.
+    let lapsed = json!({"did": did, "iat": now - 2, "exp": now - 1});
+    let lapsed = jose::b64(lapsed.to_string());
+    let signed = jose::b64(mac(&key, lapsed.as_bytes()));
+    let cookie = format!("{COOKIE_NAME}={lapsed}.{signed}");
+    assert_eq!(viewer(&h, &cookie).await.1.get("actor"), None);
+}
+
+#[test]
+fn a_sign_out_from_before_still_refuses_the_cookies_signed_before_it() {
+    use atproto_server::sign_in::SignOuts;
+    use group_host::store::{MIGRATIONS, Store};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("host.sqlite");
+    drop(Store::open(&path).unwrap());
+    // Back to before sign-outs were atproto-sqlite's, one kept.
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let at = MIGRATIONS
+        .iter()
+        .position(|m| m.contains("atproto_import_signed_out"))
+        .unwrap();
+    common::rewind(&conn, at);
+    let out = "INSERT INTO console_logout (did, at) VALUES ('did:plc:a', 5)";
+    conn.execute(out, []).unwrap();
+    drop(conn);
+    // Opened, it is kept as when that account last signed out.
+    let store = Store::open(&path).unwrap();
+    let sign_outs = store.stores().sign_outs();
+    assert_eq!(sign_outs.signed_out("did:plc:a").unwrap(), Some(5));
+    assert_eq!(sign_outs.signed_out("did:plc:b").unwrap(), None);
 }

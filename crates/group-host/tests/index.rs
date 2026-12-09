@@ -256,6 +256,13 @@ async fn a_public_space_is_for_anyone_signed_in() {
     let blob = format!("{INTERNAL}.getSpaceBlob");
     let got = read(&h, &blob, &format!("{query}&repo={did}&cid={cid}"), &[]).await;
     assert_eq!(got.error(), (401, "AuthMissing".into()));
+    // Who calls is checked before what they sent: no one signed in,
+    // naming no group, is refused for who asks.
+    let (status, said) = list(&h, None, &format!("space={space}")).await;
+    assert_eq!(
+        (status, said["error"].as_str().unwrap()),
+        (401, "AuthMissing")
+    );
 }
 
 #[tokio::test]

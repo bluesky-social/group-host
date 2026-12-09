@@ -3,7 +3,9 @@
 # and lint with an older clippy than the check workflow's.
 toolchain := `dirname "$(rustup which --toolchain stable cargo)"`
 cargo := "env PATH='" + toolchain + ":" + env_var('PATH') + "' rustup run stable cargo"
-ignore := "(tests/|harness/)"
+# Left out of the coverage gate: the tests, the harness, and the code made
+# from the lexicons (docs/development.md, The lexicons' code).
+ignore := "(tests/|harness/|crates/group-host/src/schema/)"
 # oxfmt, from the console's packages, and what it formats.
 oxfmt := "web/node_modules/.bin/oxfmt"
 js := "web harness docs-site examples"
@@ -36,6 +38,12 @@ cov-html:
 # not see, and that they only grow from main's.
 lex:
     node harness/lexicons.mjs
+
+# The Rust the lexicons make, written again into crates/group-host/src/schema
+# as lexicons.build.json says, and lexicons/upstream pinned in lexicons.json:
+# the test that checks them (tests/codegen.rs), told to write them first.
+codegen:
+    GROUP_HOST_LEX_BUILD=1 {{cargo}} test -p group-host --test codegen
 
 # The docs' links and anchors, as the docs check runs it.
 docs:

@@ -42,6 +42,12 @@
     <MoveSignIn back="/move" />
   {:else}
     {#if data.plan}{@render backUp()}{/if}
-    <AccountMove moving={data.moving} plan={data.plan} failed={form?.failed} />
+    <AccountMove
+      moving={data.moving}
+      plan={data.plan}
+      domain={data.domain}
+      asked={data.asked}
+      failed={form?.failed}
+    />
   {/if}
 </Page>

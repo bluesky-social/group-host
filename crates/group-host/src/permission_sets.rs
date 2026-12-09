@@ -20,8 +20,8 @@
 //! session has as far as its member's roles reach (`oauth_scope`).
 
 use crate::Host;
-use crate::lexicons::lexicons;
 use crate::rbac::NS;
+use crate::schema::lexicons;
 use atproto::scope::{Include, Repo, Rpc, Scope};
 use atproto_client::lexicon;
 use serde_json::{Map, Value, json};

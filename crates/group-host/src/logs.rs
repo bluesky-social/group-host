@@ -8,7 +8,6 @@
 //! numerous; any line only [`DAYS`] days.
 
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::Write;
@@ -197,8 +196,7 @@ fn rank(level: &str) -> i64 {
 }
 
 /// What a read asks for; nothing asks for the last lines of any kind.
-#[derive(Deserialize, Default, Debug)]
-#[serde(rename_all = "camelCase")]
+#[derive(Default, Debug)]
 pub struct Asked {
     /// All of one request's lines.
     pub trace: Option<String>,

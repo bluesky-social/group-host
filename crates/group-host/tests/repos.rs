@@ -219,11 +219,12 @@ async fn writes_records_as_signed_commits() {
         .collect();
     assert_eq!(titles, [&json!("Ride safe"), &json!("Be kinder")]);
     assert_eq!(page["cursor"], Value::Null);
-    for bad in ["limit=0", "limit=101", "limit=x"] {
-        assert_eq!(
-            h.get(lists, &list(bad)).await.1["message"],
-            "limit is 1 to 100"
-        );
+    for (bad, said) in [
+        ("limit=0", "Error: limit can not be less than 1"),
+        ("limit=101", "Error: limit can not be greater than 100"),
+        ("limit=x", "Error: limit must be an integer"),
+    ] {
+        assert_eq!(h.get(lists, &list(bad)).await.1["message"], said);
     }
     let (_, repo) = h
         .get("com.atproto.repo.describeRepo", &format!("repo={did}"))
@@ -386,11 +387,16 @@ async fn answers_what_is_not_here() {
             "{nsid}?{query}"
         );
     }
-    let (_, body) = h.get("com.atproto.repo.getRecord", "").await;
-    assert_eq!(body["message"], "repo is required");
+    let (_, body) = h
+        .get("com.atproto.repo.getRecord", "collection=a.b.c&rkey=x")
+        .await;
+    assert_eq!(
+        body["message"],
+        "Error: Params must have the property \"repo\""
+    );
     // Its pages are atproto's: up to 1000, as a relay asks.
     let (_, body) = h.get("com.atproto.sync.listRepos", "limit=1001").await;
-    assert_eq!(body["message"], "limit is 1 to 1000");
+    assert_eq!(body["message"], "Error: limit can not be greater than 1000");
     let (status, _) = h.get("com.atproto.sync.listRepos", "limit=1000").await;
     assert_eq!(status, 200);
     let res = h

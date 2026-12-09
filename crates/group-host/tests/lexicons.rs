@@ -3,16 +3,21 @@
 
 mod common;
 
+use common::groups::{auth, people};
+use common::spaces::Authority;
 use common::start;
-use group_host::lexicons::{FILES, INPUT_AT_MOST, lexicons};
+use group_host::lexicons::INPUT_AT_MOST;
+use group_host::schema::lexicons;
 use serde_json::Value as Json;
 
-/// A POST of `body`, as it is, to `nsid`.
-async fn send(h: &common::Running, nsid: &str, body: Vec<u8>) -> (u16, Json) {
+/// A POST of `body`, as it is, to `nsid`, from `who`.
+async fn send(h: &common::Running, who: &Authority, nsid: &str, body: Vec<u8>) -> (u16, Json) {
+    let (name, value) = auth(h, who, nsid);
     let res = h
         .http
         .post(format!("{}/xrpc/{nsid}", h.url))
         .header("content-type", "application/json")
+        .header(name, value)
         .body(body)
         .send()
         .await
@@ -26,9 +31,12 @@ async fn send(h: &common::Running, nsid: &str, body: Vec<u8>) -> (u16, Json) {
 #[tokio::test]
 async fn refuses_what_a_lexicon_does_not_describe_before_its_handler() {
     let h = start(&[], false).await;
-    // Nobody signed in: the refusals come before the handler would ask.
+    let [alice, ..] = people(&h).await;
+    // Signed in, as its caller is checked first: the refusals come before
+    // the handler runs.
     let said = send(
         &h,
+        &alice,
         "org.atgrp.internal.deactivateGroup",
         b"{\"group\": 1}".to_vec(),
     )
@@ -38,6 +46,7 @@ async fn refuses_what_a_lexicon_does_not_describe_before_its_handler() {
     assert_eq!(said.1["message"], "Input/group must be a string");
     let said = send(
         &h,
+        &alice,
         "org.atgrp.internal.deactivateGroup",
         b"not json".to_vec(),
     )
@@ -46,6 +55,7 @@ async fn refuses_what_a_lexicon_does_not_describe_before_its_handler() {
     assert!(said.starts_with("the input is not JSON"), "{said}");
     let said = send(
         &h,
+        &alice,
         "org.atgrp.internal.deactivateGroup",
         vec![b' '; INPUT_AT_MOST + 1],
     )
@@ -71,8 +81,10 @@ async fn refuses_what_a_lexicon_does_not_describe_before_its_handler() {
         (status, said["error"].as_str()),
         (400, Some("GroupNotFound"))
     );
-    // A method asked the wrong way is refused as the reference does.
-    let (status, said) = h.get("org.atgrp.internal.deactivateGroup", "").await;
+    // A method asked the wrong way, by a caller it takes, is refused as
+    // the reference does.
+    let lxm = "org.atgrp.internal.deactivateGroup";
+    let (status, said) = common::groups::get(&h, lxm, "", &[auth(&h, &alice, lxm)]).await;
     assert_eq!(
         (status, said["message"].as_str()),
         (400, Some("Incorrect HTTP method (GET) expected POST"))
@@ -106,7 +118,7 @@ fn holds_every_lexicon() {
             }
         }
     }
-    assert_eq!(found, FILES.len());
+    assert_eq!(found, lexicons().ids().count());
     assert!(found > 50);
 }
 

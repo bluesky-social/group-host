@@ -519,7 +519,12 @@ async fn lists_a_repos_records_a_page_at_a_time() {
         .get("com.atproto.space.listRecords", "&limit=1001", COMMIT_MAC)
         .await;
     assert_eq!(got.status, 400);
-    assert_eq!(got.json()["message"], "limit is 1 to 1000");
+    // In the reference's words: its xrpc-server's `String(cause)` of
+    // @atproto/lexicon's error.
+    assert_eq!(
+        got.json()["message"],
+        "Error: limit can not be greater than 1000"
+    );
     // A list carries no MAC.
     assert_eq!(got.header("signature"), None);
 }
@@ -683,6 +688,21 @@ async fn serves_and_lists_a_spaces_blobs() {
         .get("com.atproto.space.getBlob", "&cid=nope", COMMIT_MAC)
         .await;
     assert_eq!(bad.status, 400);
+    // A CID of version 0, which the lexicon's format takes and no blob's is.
+    let (v0, _) = f
+        .get(
+            "com.atproto.space.getBlob",
+            "&cid=QmbWqxBEKC3P8tqsKc98xmWNzrzDtRLMiMPL8wBuTGsMnR",
+            COMMIT_MAC,
+        )
+        .await;
+    assert_eq!(v0.error(), (400, "InvalidRequest".into()));
+    // A space with a fragment, which the lexicon's format takes and no
+    // space is.
+    let (headers, _) = signed(&f.syncer, &f.group, &f.kem, COMMIT_MAC);
+    let fragment = format!("space={}%23/x&repo={}", f.space, f.group);
+    let read_fragment = read(&f.h, "com.atproto.space.listRecords", &fragment, &headers).await;
+    assert_eq!(read_fragment.error(), (400, "InvalidRequest".into()));
 
     let (listed, _) = f.get("com.atproto.space.listBlobs", "", COMMIT_MAC).await;
     assert_eq!(
@@ -999,7 +1019,23 @@ async fn reads_only_with_a_credential_the_authority_issued() {
         &good,
     )
     .await;
-    assert_eq!(got.json()["message"], "repo is required");
+    assert_eq!(
+        got.json()["message"],
+        "Error: Params must have the property \"repo\""
+    );
+    // Who reads is checked before what they asked: no credential, or a
+    // session's token refused, naming no repo, is refused for who asks.
+    let query = format!("space={}", f.space);
+    for (headers, refused) in [
+        (vec![], (401, "MissingJwt")),
+        (
+            vec![("authorization", format!("Bearer {}", f.syncer.credential))],
+            (401, "InvalidToken"),
+        ),
+    ] {
+        let got = read(&f.h, "com.atproto.space.getRepo", &query, &headers).await;
+        assert_eq!(got.error(), (refused.0, refused.1.into()), "{headers:?}");
+    }
 }
 
 /// `notifyCredentialsRevoked` with `body`, as `iss` for `aud`, signed with
@@ -1123,7 +1159,7 @@ async fn reads_no_more_with_a_credential_its_authority_revoked() {
         (
             revoke(
                 &f,
-                &json!({"space": "nope", "credentials": ["x"]}),
+                &json!({"space": format!("{}#/x", f.space), "credentials": ["x"]}),
                 &a.did,
                 &f.group,
                 &a.key,

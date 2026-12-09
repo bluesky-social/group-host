@@ -1,23 +1,10 @@
 import type * as getViewer from '#lib/lexicons/org/atgrp/internal/getViewer.ts';
-import type * as describeServer from '#lib/lexicons/com/atproto/server/describeServer.ts';
 import type { Actions, PageServerLoad } from './$types';
 import { fail, redirect } from '@sveltejs/kit';
-import { act, xrpc } from '#lib/data.ts';
+import { act, domainOf, xrpc } from '#lib/data.ts';
 import { finished } from '#lib/handles.ts';
 import { refused } from '#lib/errors.ts';
 import { admitting } from '#lib/admission.ts';
-
-type Event = Parameters<PageServerLoad>[0];
-
-/** The domain this host names its groups under. */
-async function domainOf(event: Pick<Event, 'fetch'>) {
-  const described = await xrpc<typeof describeServer.main>(
-    event,
-    'com.atproto.server.describeServer',
-    {}
-  );
-  return described.availableUserDomains[0];
-}
 
 /**
  * Who is starting a group, whether this host lets them, having spent the

@@ -21,6 +21,10 @@
 //! its records as a delete through `applyWrites` would, and so refuses in
 //! the meta and members spaces, which hold the group itself; the records
 //! only the host writes stay.
+//!
+//! Each method's group session ([`Acting`]) is found before its lexicon
+//! check reads what it was sent ([`crate::methods`]); whether that session
+//! may write the repo it names, and what it writes there, is asked here.
 
 use crate::Host;
 use crate::api::invalid;
@@ -29,32 +33,38 @@ use crate::group_invites::is_inbox;
 use crate::group_spaces::PUBLISHED;
 use crate::lexicons::{check_record, validation};
 use crate::member_writes::members_writes;
-use crate::oauth_resource::{Acting, Refusal};
+use crate::oauth_resource::Acting;
 use crate::oauth_scope::may_write;
 use crate::rbac::{self, LABEL, NS, WRITES, label_writes, meta_writes, repo_collections_for};
 use crate::repo::{Asked, Write, record_cid, resolve};
+use crate::schema::com::atproto::repo::defs::CommitMeta;
+use crate::schema::com::atproto::server::get_session;
+use crate::schema::com::atproto::{repo as in_repo, space as in_space};
+use crate::space_api::space_of;
 use crate::space_policy::MEMBER_RECORD;
-use crate::xrpc::{internal, read_body};
+use crate::xrpc::internal;
+use atproto::drisl;
+use atproto::format::{AtIdentifier, AtUriString, CidString, Did, SpaceRefString};
+use atproto::lex::{self, kept};
 use atproto::space::{RECORD_MAX, SpaceRef};
-use atproto::{drisl, syntax};
 use atproto_server::Error;
-use axum::Json;
+use atproto_server::methods::Sent;
+use axum::Extension;
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
+use std::slice;
 use std::sync::Arc;
-
-type Answer = Result<Json<Value>, Refusal>;
 
 /// The most writes one `applyWrites` makes.
 const WRITES_AT_MOST: usize = 200;
 
 /// The most bytes of JSON the body of a write in a space that carries
 /// records may be, and of one that names them only, as atproto's PDS
-/// reads them.
-const RECORDS_AT_MOST: u64 = 1_000_000;
-const NAMES_AT_MOST: u64 = 150 * 1024;
+/// reads them: each method's input limit ([`crate::methods`]).
+pub(crate) const RECORDS_AT_MOST: usize = 1_000_000;
+pub(crate) const NAMES_AT_MOST: usize = 150 * 1024;
 
 fn forbidden(message: impl Into<String>) -> Error {
     Error::new(StatusCode::FORBIDDEN, "Forbidden", message)
@@ -74,12 +84,6 @@ pub(crate) fn no_longer(collection: &str) -> Error {
     ))
 }
 
-pub(crate) fn text<'a>(body: &'a Value, key: &str) -> Result<&'a str, Error> {
-    body[key]
-        .as_str()
-        .ok_or_else(|| invalid(format!("{key} is required")))
-}
-
 /// What a write does, as a scope names it.
 pub(crate) fn action(write: &Write) -> &'static str {
     match write {
@@ -90,16 +94,14 @@ pub(crate) fn action(write: &Write) -> &'static str {
 }
 
 impl Host {
-    /// The token on a request to `nsid`, once the repo its body names is
-    /// the group it acts as.
-    fn writer(&self, headers: &HeaderMap, nsid: &str, body: &Value) -> Result<Acting, Refusal> {
-        let acting = self.acting(headers, "POST", &format!("/xrpc/{nsid}"))?;
-        let repo = text(body, "repo")?;
-        let account = self.store.account(repo).map_err(internal)?;
+    /// Refuses a write to `repo` by a session acting as any group but the
+    /// one `repo` names: a token writes only its own group's repo.
+    fn own_repo(&self, acting: &Acting, repo: &AtIdentifier) -> Result<(), Error> {
+        let account = self.store.account(repo.as_str()).map_err(internal)?;
         if account.is_none_or(|a| a.did != acting.grant.group) {
-            return Err(forbidden("a token writes only its own group's repo").into());
+            return Err(forbidden("a token writes only its own group's repo"));
         }
-        Ok(acting)
+        Ok(())
     }
 
     /// Refuses a write to the group's own meta or members space that the
@@ -203,63 +205,87 @@ fn result(kind: &str, uri: String, write: &Write, validate: Option<bool>) -> Res
     })
 }
 
-/// What a body's `validate` asks: nothing, or whether to.
-fn validate_of(body: &Value) -> Result<Option<bool>, Error> {
-    match body.get("validate") {
-        None => Ok(None),
-        Some(v) => v
-            .as_bool()
-            .map(Some)
-            .ok_or_else(|| invalid("validate is a boolean")),
-    }
-}
-
 /// The `validationStatus` of a record of `collection`, as `validate`
 /// asked: none when asked not to.
 fn status(collection: &str, validate: Option<bool>) -> Option<&'static str> {
     (validate != Some(false)).then(|| validation(collection))
 }
 
-/// The writes an `applyWrites` body lists.
-fn listed(host: &Host, kind: &str, body: &Value) -> Result<Vec<Write>, Error> {
-    let writes = body["writes"]
-        .as_array()
-        .ok_or_else(|| invalid("writes is required"))?;
-    if writes.len() > WRITES_AT_MOST {
+/// A create's record key: the one it names, or the next TID.
+fn key_or_next(host: &Host, rkey: Option<atproto::format::RecordKey>) -> String {
+    rkey.map_or_else(|| host.clock.next(), String::from)
+}
+
+/// A write as `applyWrites` lists it, in the group's public repo or in a
+/// space: one of the three its lexicon's closed union holds.
+trait Listed {
+    /// The write it asks for.
+    fn write(self, host: &Host) -> Write;
+}
+
+impl Listed for in_repo::apply_writes::InputWritesItem {
+    fn write(self, host: &Host) -> Write {
+        use in_repo::apply_writes::InputWritesItem as Item;
+        match self {
+            Item::Create(w) => Write::Create {
+                collection: w.collection.into(),
+                rkey: key_or_next(host, w.rkey),
+                value: w.value,
+            },
+            Item::Update(w) => Write::Update {
+                collection: w.collection.into(),
+                rkey: w.rkey.into(),
+                value: w.value,
+            },
+            Item::Delete(w) => Write::Delete {
+                collection: w.collection.into(),
+                rkey: w.rkey.into(),
+            },
+        }
+    }
+}
+
+impl Listed for in_space::apply_writes::InputWritesItem {
+    fn write(self, host: &Host) -> Write {
+        use in_space::apply_writes::InputWritesItem as Item;
+        match self {
+            Item::Create(w) => Write::Create {
+                collection: w.collection.into(),
+                rkey: key_or_next(host, w.rkey),
+                value: w.value,
+            },
+            Item::Update(w) => Write::Update {
+                collection: w.collection.into(),
+                rkey: w.rkey.into(),
+                value: w.value,
+            },
+            Item::Delete(w) => Write::Delete {
+                collection: w.collection.into(),
+                rkey: w.rkey.into(),
+            },
+        }
+    }
+}
+
+/// Refuses more writes at once than one `applyWrites` makes, which its
+/// lexicon leaves open, as the reference PDS refuses them.
+fn at_most(writes: usize) -> Result<(), Error> {
+    if writes > WRITES_AT_MOST {
         return Err(invalid(format!("at most {WRITES_AT_MOST} writes at once")));
     }
-    let mut out = Vec::new();
-    for w in writes {
-        let collection = text(w, "collection")?.to_string();
-        let rkey = || w["rkey"].as_str().map(String::from);
-        let value = || w["value"].clone();
-        let which = w["$type"].as_str().unwrap_or_default();
-        let ns = format!("com.atproto.{kind}.applyWrites#");
-        out.push(match which.strip_prefix(&ns) {
-            Some("create") => Write::Create {
-                collection,
-                rkey: rkey().unwrap_or_else(|| host.clock.next()),
-                value: value(),
-            },
-            Some("update") => Write::Update {
-                collection,
-                rkey: rkey().ok_or_else(|| invalid("an update names its rkey"))?,
-                value: value(),
-            },
-            Some("delete") => Write::Delete {
-                collection,
-                rkey: rkey().ok_or_else(|| invalid("a delete names its rkey"))?,
-            },
-            _ => return Err(invalid(format!("not a write: {which}"))),
-        });
-    }
-    Ok(out)
+    Ok(())
+}
+
+/// The writes an `applyWrites` lists.
+fn listed(host: &Host, writes: Vec<impl Listed>) -> Result<Vec<Write>, Error> {
+    at_most(writes.len())?;
+    Ok(writes.into_iter().map(|w| w.write(host)).collect())
 }
 
 // ---- the group's public repo ----
 
-fn commit_view(c: &crate::repo::Committed) -> Value {
-    json!({"cid": c.cid.to_string(), "rev": c.rev})
+fn commit_view(c: &crate::repo::Committed) -> Result<CommitMeta, Error> {
+    Ok(CommitMeta::new(c.cid.into(), kept(&c.rev)?))
 }
 
 impl Host {
@@ -299,75 +325,67 @@ impl Host {
     }
 }
 
-/// What a body asks of the repo as it stands when the write is made.
-fn swaps(body: &Value) -> Result<(Option<&str>, Option<Option<&str>>), Error> {
-    let record = match body.get("swapRecord") {
-        None => None,
-        Some(Value::Null) => Some(None),
-        Some(v) => Some(Some(
-            v.as_str()
-                .ok_or_else(|| invalid("swapRecord is a CID, or null"))?,
-        )),
-    };
-    Ok((body["swapCommit"].as_str(), record))
-}
-
 /// `at://` of a record in the group's repo.
 fn repo_uri(group: &str, collection: &str, rkey: &str) -> String {
     format!("at://{group}/{collection}/{rkey}")
 }
 
+/// A create or update in the group's repo, as its view names it: its
+/// URI and its record's CID.
+fn written(group: &str, write: &Write) -> Result<(AtUriString, CidString), Error> {
+    let (collection, rkey) = write.path();
+    let value = write.value().expect("a create or update holds its record");
+    let uri = kept(&repo_uri(group, collection, rkey))?;
+    Ok((uri, record_cid(collection, value)?.into()))
+}
+
+/// A swap's CID, as the repo asks it.
+fn swap(cid: &Option<CidString>) -> Option<&str> {
+    cid.as_ref().map(CidString::as_str)
+}
+
 pub async fn create_record(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let acting = host.writer(&headers, "com.atproto.repo.createRecord", &body)?;
+    Extension(acting): Extension<Acting>,
+    Sent(input): Sent<in_repo::create_record::Input>,
+) -> Result<in_repo::create_record::Output, Error> {
+    host.own_repo(&acting, &input.repo)?;
     let group = &acting.grant.group;
-    let collection = text(&body, "collection")?.to_string();
-    let rkey = body["rkey"]
-        .as_str()
-        .map_or_else(|| host.clock.next(), String::from);
     let write = Write::Create {
-        collection: collection.clone(),
-        rkey: rkey.clone(),
-        value: body["record"].clone(),
+        collection: input.collection.into(),
+        rkey: key_or_next(&host, input.rkey),
+        value: input.record,
     };
-    host.spend_writes(group, std::slice::from_ref(&write))?;
-    let (swap_commit, _) = swaps(&body)?;
+    host.spend_writes(group, slice::from_ref(&write))?;
     let allow = |w: &[Write]| host.may_repo(&acting, w);
     let asked = Asked {
-        swap_commit,
+        swap_commit: swap(&input.swap_commit),
         allow: Some(&allow),
         ..Asked::default()
     };
-    let made = host.write_asked(group, std::slice::from_ref(&write), &asked)?;
+    let made = host.write_asked(group, slice::from_ref(&write), &asked)?;
     let (committed, made) = made.expect("a create makes a commit");
     host.wrote(&acting, None, &made)?;
-    Ok(Json(json!({
-        "uri": repo_uri(group, &collection, &rkey),
-        "cid": record_cid(&collection, &body["record"])?.to_string(),
-        "commit": commit_view(&committed),
-        "validationStatus": validation(&collection),
-    })))
+    let (uri, cid) = written(group, &write)?;
+    let mut out = in_repo::create_record::Output::new(uri, cid);
+    out.commit = Some(commit_view(&committed)?);
+    out.validation_status = Some(validation(write.path().0).into());
+    Ok(out)
 }
 
 /// Puts a record, or deletes one, as one write whose create or update is
-/// whichever the repo makes it as it is written.
-async fn put_or_delete(
+/// whichever the repo makes it as it is written, as `swap_commit` and
+/// `swap_record` ask: the commit made, if one was.
+fn put_or_delete(
     host: &Host,
-    nsid: &str,
-    headers: &HeaderMap,
-    body: &Value,
-    delete: bool,
-) -> Answer {
-    let acting = host.writer(headers, nsid, body)?;
+    acting: &Acting,
+    write: &Write,
+    swap_commit: Option<&str>,
+    swap_record: Option<Option<&str>>,
+) -> Result<Option<CommitMeta>, Error> {
     let group = &acting.grant.group;
-    let write = one(body, delete)?;
-    host.spend_writes(group, std::slice::from_ref(&write))?;
-    let (collection, rkey) = write.path();
-    let (swap_commit, swap_record) = swaps(body)?;
-    let allow = |w: &[Write]| host.may_repo(&acting, w);
+    host.spend_writes(group, slice::from_ref(write))?;
+    let allow = |w: &[Write]| host.may_repo(acting, w);
     let asked = Asked {
         swap_commit,
         swap_record,
@@ -376,56 +394,75 @@ async fn put_or_delete(
         ..Asked::default()
     };
     // A put of what is there, or a delete of what is not, makes no commit.
-    let committed = host.write_asked(group, std::slice::from_ref(&write), &asked)?;
-    let mut out = json!({});
-    if let Some((c, made)) = &committed {
-        out["commit"] = commit_view(c);
-        host.wrote(&acting, None, made)?;
-    }
-    if !delete {
-        out["uri"] = json!(repo_uri(group, collection, rkey));
-        out["cid"] = json!(record_cid(collection, &body["record"])?.to_string());
-        out["validationStatus"] = json!(validation(collection));
-    }
-    Ok(Json(out))
+    let Some((c, made)) = host.write_asked(group, slice::from_ref(write), &asked)? else {
+        return Ok(None);
+    };
+    host.wrote(acting, None, &made)?;
+    Ok(Some(commit_view(&c)?))
 }
 
 pub async fn put_record(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    put_or_delete(&host, "com.atproto.repo.putRecord", &headers, &body, false).await
+    Extension(acting): Extension<Acting>,
+    Sent(input): Sent<in_repo::put_record::Input>,
+) -> Result<in_repo::put_record::Output, Error> {
+    host.own_repo(&acting, &input.repo)?;
+    let write = Write::Update {
+        collection: input.collection.into(),
+        rkey: input.rkey.into(),
+        value: input.record,
+    };
+    let swap_record = input.swap_record.as_ref().map(swap);
+    let commit = put_or_delete(
+        &host,
+        &acting,
+        &write,
+        swap(&input.swap_commit),
+        swap_record,
+    )?;
+    let (uri, cid) = written(&acting.grant.group, &write)?;
+    let mut out = in_repo::put_record::Output::new(uri, cid);
+    out.commit = commit;
+    out.validation_status = Some(validation(write.path().0).into());
+    Ok(out)
 }
 
 pub async fn delete_record(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    put_or_delete(
+    Extension(acting): Extension<Acting>,
+    Sent(input): Sent<in_repo::delete_record::Input>,
+) -> Result<in_repo::delete_record::Output, Error> {
+    host.own_repo(&acting, &input.repo)?;
+    let write = Write::Delete {
+        collection: input.collection.into(),
+        rkey: input.rkey.into(),
+    };
+    // A CID, never null, as this method's lexicon has it.
+    let swap_record = input.swap_record.as_ref().map(|cid| Some(cid.as_str()));
+    let commit = put_or_delete(
         &host,
-        "com.atproto.repo.deleteRecord",
-        &headers,
-        &body,
-        true,
-    )
-    .await
+        &acting,
+        &write,
+        swap(&input.swap_commit),
+        swap_record,
+    )?;
+    let mut out = in_repo::delete_record::Output::new();
+    out.commit = commit;
+    Ok(out)
 }
 
 pub async fn apply_writes(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let acting = host.writer(&headers, "com.atproto.repo.applyWrites", &body)?;
+    Extension(acting): Extension<Acting>,
+    Sent(input): Sent<in_repo::apply_writes::Input>,
+) -> Result<in_repo::apply_writes::Output, Error> {
+    host.own_repo(&acting, &input.repo)?;
     let group = &acting.grant.group;
-    let writes = listed(&host, "repo", &body)?;
+    let writes = listed(&host, input.writes)?;
     host.spend_writes(group, &writes)?;
-    let (swap_commit, _) = swaps(&body)?;
     let allow = |w: &[Write]| host.may_repo(&acting, w);
     let asked = Asked {
-        swap_commit,
+        swap_commit: swap(&input.swap_commit),
         allow: Some(&allow),
         ..Asked::default()
     };
@@ -437,43 +474,44 @@ pub async fn apply_writes(
         .map(|w| result("repo", repo_uri(group, w.path().0, w.path().1), w, None))
         .collect();
     let results = results?;
-    Ok(Json(
-        json!({"commit": commit_view(&committed), "results": results}),
-    ))
+    let mut out = in_repo::apply_writes::Output::new();
+    out.commit = Some(commit_view(&committed)?);
+    out.results = Some(lex::typed(Value::Array(results))?);
+    Ok(out)
 }
 
-/// A blob for the group's records, of a type the token's scope takes.
-pub async fn upload_blob(State(host): State<Arc<Host>>, headers: HeaderMap, body: Body) -> Answer {
-    let acting = host.acting(&headers, "POST", "/xrpc/com.atproto.repo.uploadBlob")?;
+/// A blob for the group's records, of a type the token's scope takes:
+/// its body read here (`input_unlimited`), once the session may send one,
+/// and no further than the host takes.
+pub async fn upload_blob(
+    State(host): State<Arc<Host>>,
+    Extension(acting): Extension<Acting>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<in_repo::upload_blob::Output, Error> {
     let group = &acting.grant.group;
     host.active(group)?;
     let (roles, grants) = host.standing(&acting)?;
     if !host.writes_anything(group, &roles, &grants)? {
         let no_more = "the member who signed this app in may no longer write anything as the group";
-        return Err(forbidden(no_more).into());
+        return Err(forbidden(no_more));
     }
     let mime = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default();
     if !acting.permissions.blob(mime) {
-        return Err(missing(format!("blob:{mime}")).into());
+        return Err(missing(format!("blob:{mime}")));
     }
     host.spend(&[crate::limits::BLOBS], group, 1)?;
     let limit = host.config.blob_upload_limit;
     let bytes = crate::xrpc::read_body(body, limit, "BlobTooLarge").await?;
     let blob = host.upload_blob(group, &bytes, mime)?;
-    Ok(Json(json!({ "blob": blob })))
+    let blob = lex::typed(blob)?;
+    Ok(in_repo::upload_blob::Output::new(blob))
 }
 
 // ---- the group's repos in its spaces ----
-
-/// The space a body names, as a scope is asked of it.
-fn space_of(body: &Value) -> Result<(String, SpaceRef), Error> {
-    let uri = text(body, "space")?;
-    let space = SpaceRef::parse(uri).map_err(|e| invalid(e.to_string()))?;
-    Ok((uri.to_string(), space))
-}
 
 impl Host {
     /// Whether the token's scope reaches each of `writes` in `space`.
@@ -585,44 +623,28 @@ impl Host {
     }
 }
 
-/// A write in a space as asked: who asks, its body, and the space it names.
+/// A write in a space as asked: who asks, and the space it names.
 struct Asking {
     acting: Acting,
-    body: Value,
     uri: String,
     space: SpaceRef,
 }
 
-/// The write in a space a request to `nsid` asks: its token, then its
-/// body, read once its caller is known to be let send one, of at most
-/// `limit` bytes of JSON, then the space it names.
-async fn asking(
-    host: &Host,
-    nsid: &str,
-    headers: &HeaderMap,
-    body: Body,
-    limit: u64,
-) -> Result<Asking, Refusal> {
-    let acting = host.acting(headers, "POST", &format!("/xrpc/{nsid}"))?;
-    let bytes = read_body(body, limit, "PayloadTooLargeError").await?;
-    let body: Value = serde_json::from_slice(&bytes).map_err(|e| invalid(e.to_string()))?;
-    let (uri, space) = space_of(&body)?;
+/// The write in a space `acting` asks, in `space`: a space-ref its
+/// lexicon's check holds, but none for one that names a part of a space
+/// (`#…`), which is no space to write in ([`space_of`]).
+fn asking(acting: Acting, space: &SpaceRefString) -> Result<Asking, Error> {
     Ok(Asking {
         acting,
-        body,
-        uri,
-        space,
+        space: space_of(space)?.clone(),
+        uri: space.as_str().to_string(),
     })
 }
 
 impl Asking {
-    /// Refuses a body whose `repo` is no DID, or not the group's.
-    fn own(&self) -> Result<(), Error> {
-        let repo = text(&self.body, "repo")?;
-        if !syntax::is_did(repo) {
-            return Err(invalid(format!("repo is a DID, not {repo}")));
-        }
-        if repo != self.acting.grant.group {
+    /// Refuses a write to a `repo` that is not the group's.
+    fn own(&self, repo: &Did) -> Result<(), Error> {
+        if repo.as_str() != self.acting.grant.group {
             return Err(forbidden("a token writes only its own group's repo"));
         }
         Ok(())
@@ -651,16 +673,16 @@ fn unpublished(collection: &str) -> Result<(), Error> {
 /// written an integer, as the record goes on with it; at most
 /// [`RECORD_MAX`] bytes of DRISL; and, if `validate` asks, of a lexicon
 /// the host knows.
-fn typed(collection: &str, mut value: Value, validate: Option<bool>) -> Result<Value, Error> {
-    let record = value
-        .as_object_mut()
-        .ok_or_else(|| invalid("a record is an object"))?;
+fn typed(collection: &str, value: Value, validate: Option<bool>) -> Result<Value, Error> {
+    // An object, as the lexicon's check holds a record (`unknown`).
+    let mut record: Map<String, Value> = serde_json::from_value(value).map_err(internal)?;
     let kind = record.entry("$type").or_insert_with(|| json!(collection));
     if kind.as_str() != Some(collection) {
         return Err(invalid(format!(
             "a record in {collection} has $type {collection}, not {kind}"
         )));
     }
+    let value = Value::Object(record);
     let model = atproto::Value::from_json(&value).map_err(|e| invalid(e.to_string()))?;
     let size = drisl::encode(&model).len();
     if size > RECORD_MAX {
@@ -701,19 +723,6 @@ fn prepared(write: Write, validate: Option<bool>) -> Result<Write, Error> {
     })
 }
 
-/// Refuses a write whose path is not a record's.
-fn paths(writes: &[Write]) -> Result<(), Error> {
-    for w in writes {
-        let (collection, rkey) = w.path();
-        if !syntax::is_nsid(collection) || !syntax::is_record_key(rkey) {
-            return Err(invalid(format!(
-                "{collection}/{rkey} is not a record's path"
-            )));
-        }
-    }
-    Ok(())
-}
-
 impl Host {
     /// Whether `writes`, as `put` has them, go on to be made in `space`,
     /// at `uri`. In a space of the group's own that is not here, never
@@ -749,22 +758,20 @@ impl Host {
     }
 }
 
-/// Makes the writes `make` reads from a body of at most `limit` bytes,
-/// in the space it names, as `put` has them: the request, the writes as
-/// made, and what its `validate` asked.
+/// Makes the writes `make` reads, in `space`, to `repo`, as `acting`, as
+/// `put` has them and `validate` asks: the request, and the writes as made.
 async fn space_writes(
     host: &Host,
-    nsid: &str,
-    headers: &HeaderMap,
-    (body, limit): (Body, u64),
-    make: impl FnOnce(&Host, &Value) -> Result<Vec<Write>, Error>,
+    acting: Acting,
+    space: &SpaceRefString,
+    repo: &Did,
+    make: impl FnOnce(&Host) -> Result<Vec<Write>, Error>,
+    validate: Option<bool>,
     put: bool,
-) -> Result<(Asking, Vec<Write>, Option<bool>), Refusal> {
-    let asking = asking(host, nsid, headers, body, limit).await?;
-    let writes = make(host, &asking.body)?;
-    paths(&writes)?;
-    let validate = validate_of(&asking.body)?;
-    asking.own()?;
+) -> Result<(Asking, Vec<Write>), Error> {
+    let asking = asking(acting, space)?;
+    let writes = make(host)?;
+    asking.own(repo)?;
     let writes: Vec<Write> = writes
         .into_iter()
         .map(|w| prepared(w, validate))
@@ -776,90 +783,83 @@ async fn space_writes(
     // Someone's inbox, where the group writes invites, is theirs.
     if is_inbox(space) {
         let made = host.write_invites(acting, space, writes).await?;
-        return Ok((asking, made, validate));
+        return Ok((asking, made));
     }
     if host.there(acting, uri, space, &writes, put)? {
         host.write_as(acting, uri, space, &writes, put, false)
             .await?;
     }
-    Ok((asking, writes, validate))
-}
-
-/// The one write a put or delete body asks for.
-fn one(body: &Value, delete: bool) -> Result<Write, Error> {
-    let (collection, rkey) = (
-        text(body, "collection")?.to_string(),
-        text(body, "rkey")?.to_string(),
-    );
-    Ok(match delete {
-        true => Write::Delete { collection, rkey },
-        false => Write::Update {
-            collection,
-            rkey,
-            value: body["record"].clone(),
-        },
-    })
+    Ok((asking, writes))
 }
 
 /// A record view of a space write: its URI, CID and validation, as
 /// `validate` asked.
-fn space_record_view(asking: &Asking, write: &Write, validate: Option<bool>) -> Answer {
+fn space_record_view(
+    asking: &Asking,
+    write: &Write,
+    validate: Option<bool>,
+) -> Result<in_space::create_record::Output, Error> {
     let (collection, rkey) = write.path();
     let value = write.value().expect("a record put holds its record");
-    let mut view = json!({
-        "uri": asking.record_uri(collection, rkey),
-        "cid": record_cid(collection, value)?.to_string(),
-    });
-    if let Some(status) = status(collection, validate) {
-        view["validationStatus"] = json!(status);
-    }
-    Ok(Json(view))
+    let uri = kept(&asking.record_uri(collection, rkey))?;
+    let cid = record_cid(collection, value)?.into();
+    let mut view = in_space::create_record::Output::new(uri, cid);
+    view.validation_status = status(collection, validate).map(String::from);
+    Ok(view)
 }
 
 pub async fn space_create_record(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    body: Body,
-) -> Answer {
-    let make = |h: &Host, body: &Value| {
-        let rkey = body["rkey"]
-            .as_str()
-            .map_or_else(|| h.clock.next(), String::from);
-        let collection = text(body, "collection")?.to_string();
+    Extension(acting): Extension<Acting>,
+    Sent(input): Sent<in_space::create_record::Input>,
+) -> Result<in_space::create_record::Output, Error> {
+    let validate = input.validate;
+    let make = |h: &Host| {
         Ok(vec![Write::Create {
-            collection,
-            rkey,
-            value: body["record"].clone(),
+            collection: input.collection.into(),
+            rkey: key_or_next(h, input.rkey),
+            value: input.record,
         }])
     };
-    let nsid = "com.atproto.space.createRecord";
-    let body = (body, RECORDS_AT_MOST);
-    let (asking, writes, validate) = space_writes(&host, nsid, &headers, body, make, false).await?;
+    let (space, repo) = (&input.space, &input.repo);
+    let made = space_writes(&host, acting, space, repo, make, validate, false).await;
+    let (asking, writes) = made?;
     space_record_view(&asking, &writes[0], validate)
 }
 
 pub async fn space_put_record(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    body: Body,
-) -> Answer {
-    let make = |_: &Host, body: &Value| Ok(vec![one(body, false)?]);
-    let nsid = "com.atproto.space.putRecord";
-    let body = (body, RECORDS_AT_MOST);
-    let (asking, writes, validate) = space_writes(&host, nsid, &headers, body, make, true).await?;
-    space_record_view(&asking, &writes[0], validate)
+    Extension(acting): Extension<Acting>,
+    Sent(input): Sent<in_space::put_record::Input>,
+) -> Result<in_space::put_record::Output, Error> {
+    let validate = input.validate;
+    let make = |_: &Host| {
+        Ok(vec![Write::Update {
+            collection: input.collection.into(),
+            rkey: input.rkey.into(),
+            value: input.record,
+        }])
+    };
+    let (space, repo) = (&input.space, &input.repo);
+    let made = space_writes(&host, acting, space, repo, make, validate, true).await;
+    let (asking, writes) = made?;
+    Ok(space_record_view(&asking, &writes[0], validate)?.into())
 }
 
 pub async fn space_delete_record(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    body: Body,
-) -> Answer {
-    let make = |_: &Host, body: &Value| Ok(vec![one(body, true)?]);
-    let nsid = "com.atproto.space.deleteRecord";
-    let body = (body, NAMES_AT_MOST);
-    space_writes(&host, nsid, &headers, body, make, true).await?;
-    Ok(Json(json!({})))
+    Extension(acting): Extension<Acting>,
+    Sent(input): Sent<in_space::delete_record::Input>,
+) -> Result<in_space::delete_record::Output, Error> {
+    let make = |_: &Host| {
+        Ok(vec![Write::Delete {
+            collection: input.collection.into(),
+            rkey: input.rkey.into(),
+        }])
+    };
+    let (space, repo) = (&input.space, &input.repo);
+    space_writes(&host, acting, space, repo, make, None, true).await?;
+    Ok(in_space::delete_record::Output::default())
 }
 
 impl Host {
@@ -889,19 +889,18 @@ impl Host {
 /// someone's inbox, each invite taken back. Nothing to delete, no commit.
 pub async fn space_clear_records(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    body: Body,
-) -> Answer {
-    let nsid = "com.atproto.space.clearRecords";
-    let asking = asking(&host, nsid, &headers, body, NAMES_AT_MOST).await?;
-    asking.own()?;
+    Extension(acting): Extension<Acting>,
+    Sent(input): Sent<in_space::clear_records::Input>,
+) -> Result<in_space::clear_records::Output, Error> {
+    let asking = asking(acting, &input.space)?;
+    asking.own(&input.repo)?;
     let Asking {
         acting, uri, space, ..
     } = &asking;
     let group = &acting.grant.group;
     let writes = host.clearing(group, uri, space)?;
     if writes.is_empty() {
-        return Ok(Json(json!({})));
+        return Ok(in_space::clear_records::Output::default());
     }
     host.spend_writes(group, &writes)?;
     if is_inbox(space) {
@@ -912,18 +911,19 @@ pub async fn space_clear_records(
         host.write_as(acting, uri, space, &writes, false, true)
             .await?;
     }
-    Ok(Json(json!({})))
+    Ok(in_space::clear_records::Output::default())
 }
 
 pub async fn space_apply_writes(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    body: Body,
-) -> Answer {
-    let make = |h: &Host, body: &Value| listed(h, "space", body);
-    let nsid = "com.atproto.space.applyWrites";
-    let body = (body, RECORDS_AT_MOST);
-    let (asking, writes, validate) = space_writes(&host, nsid, &headers, body, make, false).await?;
+    Extension(acting): Extension<Acting>,
+    Sent(input): Sent<in_space::apply_writes::Input>,
+) -> Result<in_space::apply_writes::Output, Error> {
+    let validate = input.validate;
+    let make = |h: &Host| listed(h, input.writes);
+    let (space, repo) = (&input.space, &input.repo);
+    let made = space_writes(&host, acting, space, repo, make, validate, false).await;
+    let (asking, writes) = made?;
     let results: Result<Vec<Value>, _> = writes
         .iter()
         .map(|w| {
@@ -932,19 +932,24 @@ pub async fn space_apply_writes(
         })
         .collect();
     let results = results?;
-    Ok(Json(json!({ "results": results })))
+    let mut out = in_space::apply_writes::Output::new();
+    out.results = Some(lex::typed(Value::Array(results))?);
+    Ok(out)
 }
 
 /// Who the token is for: the group, and that it is switched on.
-pub async fn get_session(State(host): State<Arc<Host>>, headers: HeaderMap) -> Answer {
-    let acting = host.acting(&headers, "GET", "/xrpc/com.atproto.server.getSession")?;
+pub async fn get_session(
+    State(host): State<Arc<Host>>,
+    Extension(acting): Extension<Acting>,
+) -> Result<get_session::Output, Error> {
     let group = &acting.grant.group;
     let account = host.store.account(group).map_err(internal)?;
     let handle = account.map(|a| a.handle).unwrap_or_default();
     let active = host.deactivation(group)?.is_none();
-    let mut out = json!({"did": group, "handle": handle, "active": active});
+    let mut out = get_session::Output::new(kept(&handle)?, kept(group)?);
+    out.active = Some(active);
     if !active {
-        out["status"] = json!("deactivated");
+        out.status = Some("deactivated".into());
     }
-    Ok(Json(out))
+    Ok(out)
 }

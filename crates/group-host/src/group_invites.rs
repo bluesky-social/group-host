@@ -13,30 +13,32 @@
 //! the group's join policy, with its default roles.
 
 use crate::Host;
-use crate::api::{Params, invalid, page, paged, param};
+use crate::api::invalid;
 use crate::group::meta_space;
-use crate::group_api::{group_of, signed_in};
-use crate::group_members::{Members, acting};
+use crate::group_api::{Member, group_of};
+use crate::group_members::Members;
 use crate::lexicons::check_record;
 use crate::mcp::McpGrant;
 use crate::oauth_resource::Acting;
 use crate::oauth_store::Grant;
-use crate::rbac::{INTERNAL, NS};
+use crate::rbac::NS;
 use crate::repo::Write;
+use crate::schema::org::atgrp::internal::{decline_invite, get_actor_invites, list_invites};
 use crate::scopes::Permissions;
 use crate::store::Invite;
 use crate::time::{iso, now_millis};
 use crate::token_writes::{action, missing, no_longer};
 use crate::xrpc::internal;
+use atproto::lex::typed;
 use atproto::space::SpaceRef;
 use atproto_server::Error;
-use axum::Json;
-use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use atproto_server::lexicon::Params;
+use atproto_server::methods::Sent;
+use axum::Extension;
+use axum::extract::State;
+use axum::http::StatusCode;
 use serde_json::{Value, json};
 use std::sync::Arc;
-
-type Answer = Result<Json<Value>, Error>;
 
 fn bad(error: &'static str, message: impl Into<String>) -> Error {
     Error::new(StatusCode::BAD_REQUEST, error, message)
@@ -368,20 +370,24 @@ impl Host {
 /// The group's invites waiting, newest first, for one holding `invite`.
 pub async fn list_invites(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
-    headers: HeaderMap,
-) -> Answer {
-    let body = json!({ "group": param(&p, "group")? });
-    let (members, _, _) = acting(
-        &host,
-        &headers,
-        &body,
-        &format!("{INTERNAL}.listInvites"),
-        Some("invite"),
-    )
-    .await?;
-    let limit = page(&p, 50, 100)?;
-    let before = match p.get("cursor") {
+    Extension(Member(me)): Extension<Member>,
+    Params(p): Params<list_invites::Params>,
+) -> Result<list_invites::Output, Error> {
+    let group = p.group.as_str();
+    group_of(&host, group)?;
+    let members = Members::of(&host, group)?;
+    let roles = members.membership(&me)?.unwrap_or_default();
+    if !members.can(&roles, "invite") {
+        return Err(Error::new(
+            StatusCode::FORBIDDEN,
+            "Forbidden",
+            "missing invite",
+        ));
+    }
+    // At most 100, as its lexicon holds it, which sets no least page.
+    let limit = u32::try_from(p.limit).ok().filter(|n| *n >= 1);
+    let limit = limit.ok_or_else(|| invalid("limit is 1 to 100"))?;
+    let before = match p.cursor {
         None => None,
         Some(c) => Some(
             c.parse::<i64>()
@@ -390,42 +396,37 @@ pub async fn list_invites(
     };
     let waiting = host
         .store
-        .invites(&members.group, before, now_millis(), limit)
+        .invites(group, before, now_millis(), limit)
         .map_err(internal)?;
     let cursor = waiting
         .last()
         .filter(|_| waiting.len() == limit as usize)
         .map(|i| i.seq.to_string());
     // Each with whom it invites, by their handle where it can be read.
-    let actors = waiting.iter().map(|i| host.actor_view(&i.invitee));
-    let actors = futures::future::join_all(actors).await;
-    let invites: Vec<Value> = waiting
-        .iter()
-        .zip(actors)
-        .map(|(i, actor)| {
-            let mut view = view(i);
-            view["actor"] = actor;
-            view
-        })
-        .collect();
-    Ok(Json(paged(json!({ "invites": invites }), cursor)))
+    let actors = host.actor_views(waiting.iter().map(|i| i.invitee.as_str()));
+    let actors = actors.await;
+    let mut invites = Vec::new();
+    for i in &waiting {
+        let mut view = view(i);
+        view["actor"] = json!(actors[&i.invitee]);
+        invites.push(typed(view)?);
+    }
+    let mut out = list_invites::Output::new(invites);
+    out.cursor = cursor;
+    Ok(out)
 }
 
 /// The caller's own invites waiting, from the groups here, newest first;
 /// with `group`, that group's only.
 pub async fn get_actor_invites(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
-    headers: HeaderMap,
-) -> Answer {
-    let me = signed_in(&host, &headers, &format!("{INTERNAL}.getActorInvites")).await?;
+    Extension(Member(me)): Extension<Member>,
+    Params(p): Params<get_actor_invites::Params>,
+) -> Result<get_actor_invites::Output, Error> {
     let waiting = host.store.invites_to(&me, now_millis()).map_err(internal)?;
-    let only = p.get("group");
+    let only = p.group.as_ref().map(atproto::format::Did::as_str);
     let mut invites = Vec::new();
-    for invite in waiting
-        .iter()
-        .filter(|i| only.is_none_or(|g| *g == i.group))
-    {
+    for invite in waiting.iter().filter(|i| only.is_none_or(|g| g == i.group)) {
         if host.deactivation(&invite.group)?.is_some() {
             continue;
         }
@@ -452,21 +453,20 @@ pub async fn get_actor_invites(
         }
         invites.push(shown);
     }
-    Ok(Json(json!({ "invites": invites })))
+    Ok(typed(json!({ "invites": invites }))?)
 }
 
 /// Turns down the group's invite to the caller: it goes from the group's
 /// list and their inbox. The group may invite them again.
 pub async fn decline_invite(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let me = signed_in(&host, &headers, &format!("{INTERNAL}.declineInvite")).await?;
-    let group = body["group"].as_str().expect("its lexicon requires it");
+    Extension(Member(me)): Extension<Member>,
+    Sent(input): Sent<decline_invite::Input>,
+) -> Result<decline_invite::Output, Error> {
+    let group = input.group.as_str();
     group_of(&host, group)?;
     let invited = host.store.invited(group, &me).map_err(internal)?;
     let invite = invited.ok_or_else(|| bad("InviteNotFound", "no invite to you waits"))?;
     host.take_back(&invite).await?;
-    Ok(Json(json!({})))
+    Ok(decline_invite::Output::new())
 }

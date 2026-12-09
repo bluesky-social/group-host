@@ -133,8 +133,14 @@ async fn token(h: &Running, form: &[(&str, &str)]) -> (u16, Json) {
 /// Connects an MCP client as `who`, in `group`: its client ID and tokens.
 async fn connect(h: &Running, who: &Authority, group: &str) -> (String, Json) {
     let client = register(h).await;
+    let tokens = connect_client(h, who, group, &client).await;
+    (client, tokens)
+}
+
+/// Connects `client` as `who`, in `group`: its tokens.
+async fn connect_client(h: &Running, who: &Authority, group: &str, client: &str) -> Json {
     let (verifier, challenge) = pkce();
-    let uri = requested(h, &client, &challenge).await;
+    let uri = requested(h, client, &challenge).await;
     let (status, approved) = call(
         h,
         who,
@@ -153,12 +159,12 @@ async fn connect(h: &Running, who: &Authority, group: &str) -> (String, Json) {
             ("code", &back["code"]),
             ("redirect_uri", BACK),
             ("code_verifier", &verifier),
-            ("client_id", &client),
+            ("client_id", client),
         ],
     )
     .await;
     assert_eq!(status, 200, "{tokens}");
-    (client, tokens)
+    tokens
 }
 
 /// What the MCP server answers `message`, sent with `token`.
@@ -207,7 +213,7 @@ async fn says_where_an_mcp_client_signs_in() {
     let res = mcp(&h, Some("nothing"), json!({})).await;
     let said = res.headers()["www-authenticate"].to_str().unwrap();
     assert!(
-        said.starts_with(r#"Bearer error="invalid_token""#),
+        said.starts_with("Bearer ") && said.contains(r#"error="invalid_token""#),
         "{said}"
     );
 }
@@ -741,31 +747,6 @@ async fn refreshes_lists_and_disconnects() {
     )
     .await;
     assert_eq!(status, 200, "{fresh}");
-    // A refresh token is used once, and only by its client.
-    let (status, said) = token(
-        &h,
-        &[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", refresh),
-            ("client_id", &client),
-        ],
-    )
-    .await;
-    assert_eq!(
-        (status, said["error"].as_str().unwrap()),
-        (400, "invalid_grant")
-    );
-    let next = fresh["refresh_token"].as_str().unwrap();
-    let (status, _) = token(
-        &h,
-        &[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", next),
-            ("client_id", "another"),
-        ],
-    )
-    .await;
-    assert_eq!(status, 400);
     let access = fresh["access_token"].as_str().unwrap();
     let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
     assert_eq!(mcp(&h, Some(access), ping.clone()).await.status(), 200);
@@ -791,7 +772,7 @@ async fn refreshes_lists_and_disconnects() {
     )
     .await;
     assert_eq!(said.0, 200, "{}", said.1);
-    assert_eq!(mcp(&h, Some(access), ping).await.status(), 401);
+    assert_eq!(mcp(&h, Some(access), ping.clone()).await.status(), 401);
     let (_, listed) = get(
         &h,
         &lxm,
@@ -803,6 +784,41 @@ async fn refreshes_lists_and_disconnects() {
     for body in [json!({"clientId": client}), json!({"group": group})] {
         assert_eq!(call(&h, &alice, "revokeConnectedApp", body).await.0, 400);
     }
+
+    // A refresh token is used once, and only by its client: used again,
+    // or by another, it is one someone else has seen, and its connection
+    // ends.
+    let refreshing = |refresh: &str, client: &str| {
+        let form = [
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh),
+            ("client_id", client),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()));
+        let h = &h;
+        async move {
+            let form: Vec<(&str, &str)> =
+                form.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            token(h, &form).await
+        }
+    };
+    let (client, tokens) = connect(&h, &alice, &group).await;
+    let refresh = tokens["refresh_token"].as_str().unwrap();
+    let (status, fresh) = refreshing(refresh, &client).await;
+    assert_eq!(status, 200, "{fresh}");
+    let (status, said) = refreshing(refresh, &client).await;
+    assert_eq!(
+        (status, said["error"].as_str().unwrap()),
+        (400, "invalid_grant")
+    );
+    let access = fresh["access_token"].as_str().unwrap();
+    assert_eq!(mcp(&h, Some(access), ping.clone()).await.status(), 401);
+    let (_, tokens) = connect(&h, &alice, &group).await;
+    let next = tokens["refresh_token"].as_str().unwrap();
+    let (status, _) = refreshing(next, "another").await;
+    assert_eq!(status, 400);
+    let access = tokens["access_token"].as_str().unwrap();
+    assert_eq!(mcp(&h, Some(access), ping).await.status(), 401);
 }
 
 #[tokio::test]
@@ -886,7 +902,7 @@ async fn refuses_a_request_it_cannot_trust() {
         ),
         (&[("code_challenge_method", "plain")], "invalid_request"),
         (&[("code_challenge", "short")], "invalid_request"),
-        (&[("resource", "https://other.test/mcp")], "invalid_request"),
+        (&[("resource", "https://other.test/mcp")], "invalid_target"),
         (&[("state", "")], "invalid_request"),
     ] {
         let mut extra = extra.to_vec();
@@ -944,10 +960,16 @@ async fn refuses_a_request_it_cannot_trust() {
     let form: Vec<(&str, &str)> = form.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let (status, _) = token(&h, &form).await;
     assert_eq!(status, 400);
-    let (status, said) = token(&h, &[("grant_type", "password")]).await;
+    let (status, said) = token(&h, &[("grant_type", "password"), ("client_id", &client)]).await;
     assert_eq!(
         (status, said["error"].as_str().unwrap()),
         (400, "unsupported_grant_type")
+    );
+    // One that names no client is refused: a public client names itself.
+    let (status, said) = token(&h, &[("grant_type", "refresh_token")]).await;
+    assert_eq!(
+        (status, said["error"].as_str().unwrap()),
+        (401, "invalid_client")
     );
 
     // Registered only to be sent back where it may be.
@@ -985,7 +1007,11 @@ async fn refuses_a_request_it_cannot_trust() {
             .unwrap();
         assert_eq!(res.status(), 201, "{uris}");
         let said: Json = res.json().await.unwrap();
-        assert_eq!(said["client_name"], "An AI app");
+        // Named nothing, it is kept as an AI app, as the console calls it.
+        assert_eq!(said.get("client_name"), None, "{said}");
+        let id = said["client_id"].as_str().unwrap();
+        let (name, _) = h.host.store.registered_mcp_client(id).unwrap().unwrap();
+        assert_eq!(name, "An AI app");
     }
 }
 
@@ -1010,9 +1036,15 @@ async fn takes_a_client_by_its_metadata_document() {
     // A host on http, as on a dev network, takes a document over http.
     let h = start_reachable(&[]).await;
     let (_, challenge) = pkce();
-    let id =
-        served(|url| json!({"client_id": url, "client_name": "Desk", "redirect_uris": [BACK]}))
-            .await;
+    let public = |doc: Json| {
+        let mut doc = doc;
+        doc["token_endpoint_auth_method"] = json!("none");
+        doc
+    };
+    let id = served(|url| {
+        public(json!({"client_id": url, "client_name": "Desk", "redirect_uris": [BACK]}))
+    })
+    .await;
     let res = authorize(&h, &id, &challenge, &[("resource", "")]).await;
     assert_eq!(res.status(), 303);
     let uri = query(&location(&res))["request_uri"].clone();
@@ -1028,14 +1060,21 @@ async fn takes_a_client_by_its_metadata_document() {
     assert_eq!(view["client"]["name"], "Desk");
     // One that names another client, or no way back, is no client.
     for doc in [
-        served(
-            |_| json!({"client_id": "http://elsewhere.test/client.json", "redirect_uris": [BACK]}),
-        )
+        served(|_| {
+            public(
+                json!({"client_id": "http://elsewhere.test/client.json", "redirect_uris": [BACK]}),
+            )
+        })
         .await,
-        served(|url| json!({"client_id": url})).await,
+        served(|url| public(json!({"client_id": url}))).await,
         // One it may not be sent back to, among them.
-        served(|url| json!({"client_id": url, "redirect_uris": [BACK, "javascript:alert(1)"]}))
-            .await,
+        served(|url| {
+            public(json!({"client_id": url, "redirect_uris": [BACK, "javascript:alert(1)"]}))
+        })
+        .await,
+        // One that does not say it is a public client, as one that may
+        // keep a secret is not.
+        served(|url| json!({"client_id": url, "redirect_uris": [BACK]})).await,
     ] {
         let res = authorize(&h, &doc, &challenge, &[("resource", "")]).await;
         assert_eq!(res.status(), 400, "{doc}");
@@ -1115,8 +1154,7 @@ async fn forgets_a_client_that_never_connected() {
 }
 
 #[tokio::test]
-async fn keeps_a_client_once_connected_and_forgets_a_lapsed_connection() {
-    use group_host::mcp::McpGrant;
+async fn keeps_a_client_once_connected() {
     let h = start(&[], false).await;
     let [alice, ..] = people(&h).await;
     let group = start_group(
@@ -1127,34 +1165,30 @@ async fn keeps_a_client_once_connected_and_forgets_a_lapsed_connection() {
     .await;
     let store = &h.host.store;
     let day = 24 * 60 * 60_000;
-    let now = 100 * day;
+    let now = group_host::time::now_millis();
     let back = vec![BACK.to_string()];
-    let connect = |id: &str, client: &str, at: i64| {
-        let c = McpGrant {
-            id: id.into(),
-            group: group.clone(),
-            member: alice.did.clone(),
-            client_id: client.into(),
-            client_name: "Kept".into(),
-            created_at: at,
-            used_at: at,
-        };
-        store
-            .connect_mcp_client(&c, &format!("a-{id}"), &format!("r-{id}"), at)
-            .unwrap();
-    };
-    // Connected, then disconnected: kept, to connect again.
+    // Connected, then disconnected: kept, to connect again, as another
+    // registers.
     store
         .register_mcp_client("kept", "Kept", &back, now - 2 * day)
         .unwrap();
-    connect("one", "kept", now - 2 * day);
-    store
-        .disconnect_mcp_client(&group, &alice.did, "kept")
-        .unwrap();
-    // A connection whose refresh token lapsed long ago.
-    connect("two", "lapsed", now - 40 * day);
+    connect_client(&h, &alice, &group, "kept").await;
+    let body = json!({"group": group, "clientId": "kept"});
+    assert_eq!(call(&h, &alice, "revokeConnectedApp", body).await.0, 200);
     store.register_mcp_client("new", "New", &back, now).unwrap();
     assert!(store.registered_mcp_client("kept").unwrap().is_some());
-    let lapsed = store.disconnect_mcp_client(&group, &alice.did, "lapsed");
-    assert_eq!(lapsed.unwrap(), 0);
+    // Both connected again, listed the most lately connected first.
+    connect_client(&h, &alice, &group, "kept").await;
+    connect_client(&h, &alice, &group, "new").await;
+    let lxm = format!("{INTERNAL}.listConnectedApps");
+    let q = format!("group={group}");
+    let (status, listed) = get(&h, &lxm, &q, &[auth(&h, &alice, &lxm)]).await;
+    assert_eq!(status, 200, "{listed}");
+    let ids: Vec<&str> = listed["apps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["clientId"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["new", "kept"]);
 }

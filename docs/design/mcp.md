@@ -32,29 +32,36 @@ group must be switched on. The approval page offers only such groups.
 ## Connecting and signing in
 
 The host answers MCP at `<PUBLIC_URL>/mcp` and runs the OAuth flow MCP's
-authorization spec describes. A client that calls `/mcp` without a token
-gets a `401` pointing to the host's metadata, and from there it finds
-where to sign in.
+authorization spec describes, through atproto-server's MCP issuer. A
+client that calls `/mcp` without a token gets a `401` pointing to the
+host's metadata, and from there it finds where to sign in.
 
 A client names itself in one of two ways. It can give the https URL of a
-client metadata document, a JSON file that describes it. The host
-fetches that document at each sign-in and stores nothing. Or it can
-register at `/mcp/register` as a public client, with no secret.
-Registration is open, and the host forgets a registered client that's
-never connected after a day. It keeps one a member has connected, so it
-can connect again, and forgets its connections once they lapse.
+client metadata document, a JSON file that describes it, which must say
+it's a public client (`token_endpoint_auth_method` `none`). The host
+fetches that document as a client signs in, and keeps it as long as its
+`Cache-Control` says, between a minute and a day. Or it can register at
+`/mcp/register` as a public client, with no secret. Registration is
+open, and the host forgets a registered client that's never connected
+after a day. It keeps one a member has connected, so it can connect
+again.
 
 The member approves on the console. The client sends the member's
-browser to `/mcp/authorize`, and the host passes them to the console's
-approval page. The member is signed in to the console as themselves.
-They see the client's name, the client ID it came from, and the roles it
-would act with, and then they pick a group or decline. The name is the
-client's own word for itself and the host doesn't check it. So the page
-says so and shows the client ID beside it.
+browser to `/mcp/authorize`, where the host checks the request, keeps
+it, and passes the browser to the console's approval page. The member is
+signed in to the console as themselves. They see the client's name, the
+client ID it came from, and the roles it would act with, and then they
+pick a group or decline. The name is the client's own word for itself
+and the host doesn't check it. So the page says so and shows the client
+ID beside it.
 
-Approval sends the browser back to the client with a code. The client
+Approval makes a connection: the client, the member, and the group they
+picked. It sends the browser back to the client with a code. The client
 exchanges it once for an access token and a refresh token, proving with
-PKCE that it started the flow.
+PKCE that it started the flow. A code tried with the wrong verifier,
+client or redirect, or tried a second time, ends its connection, since
+someone else may have seen it. The connection keeps nothing at the
+member's PDS: each call is the member's own, as the console's are.
 
 Apps sign in to a group through a different path, the host's atproto
 OAuth server, where they act as the group itself (see [signing
@@ -63,17 +70,28 @@ mix. The host keeps MCP clients' tokens apart from apps' tokens. `/mcp`
 accepts only an MCP client's token, and the XRPC methods never accept
 one.
 
+Clients registered with the host keep their client IDs, which the
+issuer reads from the host's table of them. The tokens the host gave
+before the issuer are not carried over: an MCP client connected then is
+refused at its next call, authorizes again as it does when a token is
+refused, and the member approves it once more.
+
 Details:
 
 - The metadata is at `/.well-known/oauth-protected-resource/mcp` and
   `/.well-known/oauth-authorization-server/mcp`. The issuer is
   `<PUBLIC_URL>/mcp`.
 - PKCE is `S256` only. Grants are `authorization_code` and
-  `refresh_token`.
-- A pending request lasts 10 minutes. An access token lasts an hour.
-- Refreshing rotates both tokens, and the old refresh token works once.
-  A refresh token lapses 30 days after it was issued, so a client that
-  hasn't refreshed for 30 days must be approved again.
+  `refresh_token`, and every client gets a refresh token.
+- A pending request, and its code, last 10 minutes. An access token
+  lasts an hour.
+- Refreshing rotates both tokens. A refresh token used a second time, or
+  by another client, ends its connection. A connection lapses 30 days
+  after its last refresh, so a client that hasn't refreshed for 30 days
+  must be approved again.
+- A client may bind its tokens to a DPoP key as it exchanges its code.
+  Its tokens are then `DPoP`, and each call needs a proof by that key.
+- A client revokes its own tokens at `/mcp/revoke`.
 - Tokens are random, and the host keeps them only as SHA-256 hashes.
 - Redirect URIs, limits and errors are in [the API
   reference](../reference/api.md).
@@ -129,7 +147,11 @@ Details:
 
 - `/mcp` takes one JSON-RPC 2.0 message per POST and answers it as JSON.
   A notification gets `202` with no body.
-- It answers `initialize`, `ping`, `tools/list` and `tools/call`.
+- It answers `initialize`, `ping` and the rest of JSON-RPC's errors
+  itself, and `tools/list` and `tools/call` through atproto-server's MCP
+  tools. Each tool is listed with MCP's hints: none reaches past the
+  host, a query only reads, and a record put, edited or deleted the
+  same way twice changes nothing more.
 - Signing out of the console doesn't stop a member's MCP clients, since
   each call makes its own session.
 
@@ -148,6 +170,6 @@ the member made with that client in that group, along with its tokens.
 A connection also ends when:
 
 - the member is removed from the group by ejection, or leaves it
-- the group is deleted, which also removes its connections and pending
-  requests
-- its refresh token lapses
+- the group is deleted, which also removes its connections
+- it lapses, 30 days after its last refresh
+- its client revokes it, or uses a refresh token a second time

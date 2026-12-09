@@ -215,20 +215,37 @@ person's PDS and asks for `atproto` alone, which proves the account and
 grants nothing. It takes the tokens only once the account's own
 authorization server, followed again from its DID, is the one that
 issued them ([atproto OAuth](https://atproto.com/specs/oauth)). Then it
-revokes the session, so it keeps none of a person's tokens.
+revokes the session, so it keeps none of a person's tokens. The flow is
+atproto-server's sign-in, at the console's own routes and with its own
+cookies.
+
+The client's key is derived from the host's rotation key, and its
+metadata, at its client id, lists it. A console at `https` under a public
+name serves the metadata any authorization server takes. Anywhere else
+no deployed server takes a client, so the console runs as one for
+development, against a stand-in server: on `http` at a loopback address
+it serves metadata that server reads over `http`, at a local name on
+`https` (under `test`, say) metadata for local names, and on `http`
+under any other name none at all.
 
 A sign-in under way is kept in the database by its `state`, so any
 process can answer the callback. The browser holds that `state` in a
-cookie, and the host honours the callback only there. So a link to
-someone else's approval can't sign a person in as them.
+cookie, and the host honours the callback only there, and only at the
+callback it was started for. So a link to someone else's approval can't
+sign a person in as them, and a sign-in started to move an account
+can't come back as a sign-in to the console, nor the other way round.
 
 A signed-in person holds a cookie with their DID and its expiry, signed
 with an HMAC, which lasts 30 days. The host stores no session for it,
 only the time of each DID's last sign-out. Any cookie signed before that
 names no one, in any browser. On https the cookie takes the `__Host-`
 prefix, so a group's address can't set one, and a request whose `Origin`
-isn't the console's names no one. Moving an account here asks a wider
-scope ([moving](moving.md)).
+isn't the console's names no one, and signs no one in, out or over to
+another account. Nor can a page elsewhere start a sign-in by sending the
+browser to `/console/login`: one the browser says another site sent
+(`Sec-Fetch-Site`) is refused. Moving an account here asks a wider
+scope, and keeps that account's session while it moves
+([moving](moving.md)).
 
 ## The console acting as the group
 

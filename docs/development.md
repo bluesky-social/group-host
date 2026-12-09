@@ -55,9 +55,10 @@ flows.
 
 `just test` runs every test, and `just t <cargo test args>` runs a
 selection. `just cov` runs all of them under the gate the `test` check
-holds, which is 100% of lines and functions, with tests and the harness
-left out. A test that starts the host or the command as a binary stops
-it with SIGTERM, so it exits cleanly and writes the coverage it counted.
+holds, which is 100% of lines and functions, with tests, the harness
+and the code made from the lexicons left out (below). A test that starts
+the host or the command as a binary stops it with SIGTERM, so it exits
+cleanly and writes the coverage it counted.
 
 `crates/group-host/tests/replay.rs` sends the host the requests its
 callers send, each written out as that caller sends it: the console's
@@ -67,6 +68,36 @@ member's PDS. For each answer it checks only the fields that caller
 reads. A change that alters how the host reads a request, or what a
 caller gets back, fails there. When a caller changes what it sends, or
 a new caller arrives, its requests go there too.
+
+## The lexicons' code
+
+The host routes each XRPC method it has the lexicon of by the Rust that
+lexicon makes, in `crates/group-host/src/schema`: one module for each
+NSID under `lexicons/`, ours and the others' in `lexicons/upstream`,
+each method a type `Methods` serves it by, and the root's `lexicons()`
+every lexicon the calls and records are checked against. atproto-lex
+writes it, as `lexicons.build.json` says, and it's checked in. Change a
+lexicon, never the code, then write the code again:
+
+```sh
+just codegen
+```
+
+`crates/group-host/tests/codegen.rs` is the check: it fails when the
+code isn't what the lexicons make, and when a lexicon under
+`lexicons/upstream` isn't as `lexicons.json` pins it, by its file and
+the CID of what it holds, as `lex install` pins one. `just codegen`
+runs it with `GROUP_HOST_LEX_BUILD` set, which writes both first, so a
+lexicon copied into `lexicons/upstream` is pinned by it too. atproto-lex
+lays the code out with rustfmt, so the test needs it (`rustup component
+add rustfmt`). The console's TypeScript is made from the same
+`lexicons/` by @atproto/lex (`npm run lex`).
+
+The coverage gate (`just cov`, the `test` check) leaves `src/schema/`
+out, as it does the tests and the harness. It's made, not written:
+mostly types, each with a `new`, limits and conversions the host never
+calls, which no test of the host's would run. Rust can't mark code
+uncovered on stable, so the gate names its directory instead.
 
 ## The console, end to end
 

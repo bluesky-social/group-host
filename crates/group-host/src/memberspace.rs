@@ -11,25 +11,25 @@
 //! of the group's repo in the space.
 
 use crate::Host;
-use crate::api::{Params, invalid_cursor, page, paged, param};
-use crate::group_spaces::{described, governs, scoped_to_manage, scoped_to_read, space_ref};
-use crate::oauth_resource::{Acting, Refusal};
+use crate::api::invalid_cursor;
+use crate::group_spaces::{governs, scoped_to_manage, scoped_to_read};
+use crate::oauth_resource::Acting;
+use crate::schema::com::atproto::memberspace::{defs, list_members, put_members, remove_members};
+use crate::space_api::space_of;
 use crate::space_policy::{MEMBER, publishes_members};
 use crate::xrpc::internal;
+use atproto::format::SpaceRefString;
+use atproto::lex::kept;
 use atproto::syntax;
 use atproto_server::Error;
-use axum::Json;
-use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode};
-use serde_json::{Value, json};
+use atproto_server::lexicon::Params;
+use atproto_server::methods::Sent;
+use axum::Extension;
+use axum::extract::State;
+use axum::http::StatusCode;
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-
-type Answer = Result<Json<Value>, Refusal>;
-
-const PUT: &str = "com.atproto.memberspace.putMembers";
-const REMOVE: &str = "com.atproto.memberspace.removeMembers";
-const LIST: &str = "com.atproto.memberspace.listMembers";
 
 impl Host {
     /// The group's memberspace at `uri`, as `acting` would change it:
@@ -38,12 +38,13 @@ impl Host {
     /// another account's space, `SpaceNotFound`; then `NotAuthorized` for
     /// a member whose roles may not, or, for a space under another
     /// policy, `PolicyMismatch`.
-    fn changing_members(&self, acting: &Acting, uri: &str) -> Result<Value, Error> {
+    fn changing_members(&self, acting: &Acting, uri: &SpaceRefString) -> Result<Value, Error> {
         let (group, member) = (&acting.grant.group, &acting.grant.member);
         self.active(group)?;
-        let space = space_ref(uri)?;
-        scoped_to_manage(acting, &space, "update")?;
-        governs(group, &space)?;
+        let space = space_of(uri)?;
+        let uri = uri.as_str();
+        scoped_to_manage(acting, space, "update")?;
+        governs(group, space)?;
         let now = self.kept_policy(uri)?;
         let roles = self.roles(group, member).map_err(internal)?;
         let asked = (&roles[..], "space.configure", "update");
@@ -75,17 +76,14 @@ fn memberspace(policy: Value) -> Result<Value, Error> {
 /// given twice counting.
 pub async fn put_members(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let acting = host.acting(&headers, "POST", &format!("/xrpc/{PUT}"))?;
-    described(PUT, &body)?;
-    let uri = body["space"].as_str().expect("its lexicon requires it");
-    let policy = host.changing_members(&acting, uri)?;
+    Extension(acting): Extension<Acting>,
+    Sent(input): Sent<put_members::Input>,
+) -> Result<(), Error> {
+    let policy = host.changing_members(&acting, &input.space)?;
+    let uri = input.space.as_str();
     let mut members = BTreeMap::new();
-    for m in body["members"].as_array().expect("its lexicon requires it") {
-        let did = m["did"].as_str().expect("its lexicon requires it");
-        members.insert(did.to_string(), (m["read"] == true, m["write"] == true));
+    for m in input.members {
+        members.insert(String::from(m.did), (m.read, m.write));
     }
     let mut put = Vec::new();
     for (did, (read, write)) in members {
@@ -106,23 +104,21 @@ pub async fn put_members(
         &format!("put members of space {uri}"),
     )
     .map_err(internal)?;
-    Ok(Json(json!({})))
+    Ok(())
 }
 
 /// `com.atproto.memberspace.removeMembers`, as the group: each DID on the
 /// list taken off it and out of the writer set; any other left as it is.
 pub async fn remove_members(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let acting = host.acting(&headers, "POST", &format!("/xrpc/{REMOVE}"))?;
-    described(REMOVE, &body)?;
-    let uri = body["space"].as_str().expect("its lexicon requires it");
-    host.changing_members(&acting, uri)?;
+    Extension(acting): Extension<Acting>,
+    Sent(input): Sent<remove_members::Input>,
+) -> Result<(), Error> {
+    host.changing_members(&acting, &input.space)?;
+    let uri = input.space.as_str();
     let mut gone = Vec::new();
-    for did in body["dids"].as_array().expect("its lexicon requires it") {
-        let did = did.as_str().expect("its lexicon requires it");
+    for did in &input.dids {
+        let did = did.as_str();
         let Some((read, write)) = host.store.granted(uri, did).map_err(internal)? else {
             continue;
         };
@@ -139,7 +135,7 @@ pub async fn remove_members(
         &format!("removed members of space {uri}"),
     )
     .map_err(internal)?;
-    Ok(Json(json!({})))
+    Ok(())
 }
 
 /// `com.atproto.memberspace.listMembers`, as the group: the members, by
@@ -147,31 +143,33 @@ pub async fn remove_members(
 /// who sees it. The cursor is the last member's DID on any page with one.
 pub async fn list_members(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
-    headers: HeaderMap,
-) -> Answer {
-    let uri = param(&p, "space")?;
-    let space = space_ref(uri)?;
-    let limit = page(&p, 100, 1000)?;
-    let acting = host.acting(&headers, "GET", &format!("/xrpc/{LIST}"))?;
+    Extension(acting): Extension<Acting>,
+    Params(p): Params<list_members::Params>,
+) -> Result<list_members::Output, Error> {
+    let space = space_of(&p.space)?;
+    let uri = p.space.as_str();
+    // 1 to 1000, as its lexicon holds it.
+    let limit = p.limit as u32;
     let (group, member) = (&acting.grant.group, &acting.grant.member);
-    scoped_to_read(&acting, &space)?;
-    governs(group, &space)?;
+    scoped_to_read(&acting, space)?;
+    governs(group, space)?;
     let policy = host.kept_policy(uri)?;
     let roles = host.roles(group, member).map_err(internal)?;
     if !host.sees(group, member, &roles, &policy)? {
-        return Err(not_authorized("you do not read this space").into());
+        return Err(not_authorized("you do not read this space"));
     }
     memberspace(host.hosted_space(uri)?.policy)?;
-    let after = p.get("cursor").map_or("", String::as_str);
+    let after = p.cursor.as_deref().unwrap_or_default();
     if !after.is_empty() && !syntax::is_did(after) {
-        return Err(invalid_cursor().into());
+        return Err(invalid_cursor());
     }
     let members = host.store.members(uri, after, limit).map_err(internal)?;
     let cursor = members.last().map(|(did, ..)| did.clone());
-    let members: Vec<Value> = members
-        .into_iter()
-        .map(|(did, read, write)| json!({"did": did, "read": read, "write": write}))
-        .collect();
-    Ok(Json(paged(json!({ "members": members }), cursor)))
+    let mut views = Vec::with_capacity(members.len());
+    for (did, read, write) in &members {
+        views.push(defs::Member::new(kept(did)?, *read, *write));
+    }
+    let mut out = list_members::Output::new(views);
+    out.cursor = cursor;
+    Ok(out)
 }

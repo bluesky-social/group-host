@@ -7,47 +7,46 @@
 
 use crate::Host;
 use crate::apps::{LOGO_AT_MOST, Logo, kept, served};
+use crate::schema::org::atgrp::internal::get_brand::{Backgrounds, Colors, Links, Output};
 use crate::time::now_millis;
-use axum::Json;
+use atproto::format::Uri;
+use atproto::lex;
+use atproto_server::Error;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use serde_json::{Map, Value, json};
 use std::sync::Arc;
 
 /// The most bytes a background may be: a photograph, larger than a logo.
 const BACKGROUND_AT_MOST: usize = 2 * 1024 * 1024;
 
-/// The fields of `fields` that are set, as an object.
-pub(crate) fn set<const N: usize>(fields: [(&str, &Option<String>); N]) -> Value {
-    let set = fields
-        .into_iter()
-        .filter_map(|(k, v)| Some((k.to_string(), json!(v.as_ref()?))));
-    Value::Object(set.collect::<Map<_, _>>())
+/// `url`, a page the operator set, as its lexicon's format, which it
+/// takes: the host's config checks it is http or https.
+pub(crate) fn uri(url: &Option<String>) -> Result<Option<Uri>, Error> {
+    Ok(url.as_deref().map(lex::kept).transpose()?)
 }
 
 /// How the host shows itself: its name and logo, the links to its
 /// operator's pages, its backgrounds, its colours and the console's
 /// palette it's in, each only when set.
-pub async fn get_brand(State(host): State<Arc<Host>>) -> Json<Value> {
+pub async fn get_brand(State(host): State<Arc<Host>>) -> Result<Output, Error> {
     let b = &host.config.brand;
-    let mut brand = set([
-        ("name", &b.name),
-        ("logo", &b.logo),
-        ("palette", &b.palette),
-    ]);
-    brand["links"] = set([
-        ("home", &b.home),
-        ("privacyPolicy", &b.privacy_policy),
-        ("termsOfService", &b.terms_of_service),
-        ("support", &b.support),
-    ]);
-    brand["backgrounds"] = set([("light", &b.background_light), ("dark", &b.background_dark)]);
-    brand["colors"] = set([
-        ("primary", &b.primary_color),
-        ("primaryDark", &b.primary_color_dark),
-    ]);
-    Json(brand)
+    let mut links = Links::new();
+    links.home = uri(&b.home)?;
+    links.privacy_policy = uri(&b.privacy_policy)?;
+    links.terms_of_service = uri(&b.terms_of_service)?;
+    links.support = uri(&b.support)?;
+    let mut backgrounds = Backgrounds::new();
+    backgrounds.light = uri(&b.background_light)?;
+    backgrounds.dark = uri(&b.background_dark)?;
+    let mut colors = Colors::new();
+    colors.primary = b.primary_color.clone();
+    colors.primary_dark = b.primary_color_dark.clone();
+    let mut brand = Output::new(links, backgrounds, colors);
+    brand.name = b.name.clone();
+    brand.logo = uri(&b.logo)?;
+    brand.palette = b.palette.clone();
+    Ok(brand)
 }
 
 impl Host {

@@ -255,6 +255,17 @@ async fn an_admin_makes_a_space() {
         .call(&h, "com.atproto.space.createSpace", &token, Some(&body))
         .await;
     assert_eq!(said.error(), (403, "NotAuthorized"));
+    // Who calls is checked before what they sent: an empty body, sent
+    // with a token the host never gave, is refused for the token.
+    let said = app
+        .call(
+            &h,
+            "com.atproto.space.createSpace",
+            "unknown",
+            Some(&json!({})),
+        )
+        .await;
+    assert_eq!(said.error(), (401, "invalid_token"), "{}", said.body);
 }
 
 #[tokio::test]
@@ -309,7 +320,7 @@ async fn a_space_changes_under_its_policy() {
     let said = method(&h, &bob, &did, &rides, "updateSpace", body).await;
     assert_eq!(said.error(), (403, "NotAuthorized"));
 
-    // Refusals, for Alice, who may change any space.
+    // What is refused, even to Alice, who may change any space.
     let elsewhere = format!("at:space/did:plc:elsewhere/{CALENDAR}/rides");
     for (space, body, refused) in [
         (
@@ -413,9 +424,10 @@ async fn a_space_changes_under_its_policy() {
     )
     .await;
     assert_eq!(said.error(), (403, "ScopeMissing"));
-    // Nor for what is no space.
-    let nsid = "com.atproto.space.getSpace?space=nowhere";
-    let said = as_group(&h, &alice, &did, &rides, nsid, None).await;
+    // Nor for what is no space: a space-ref with a fragment, which the
+    // lexicon's format takes.
+    let nsid = format!("com.atproto.space.getSpace?space={rides}%23/x");
+    let said = as_group(&h, &alice, &did, &rides, &nsid, None).await;
     assert_eq!(said.error(), (400, "InvalidRequest"));
     let token = app.token_for(&h, &bob, &did, &rides).await;
     set_roles(&h, &did, &bob, &[]).await;

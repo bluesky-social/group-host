@@ -47,10 +47,11 @@ pub fn not_published(e: anyhow::Error) -> Error {
 }
 
 impl Directory {
-    pub fn new(url: &str) -> Directory {
+    /// The directory at `url`, asked through `http`.
+    pub fn new(url: &str, http: reqwest::Client) -> Directory {
         Directory {
             url: url.trim_end_matches('/').to_string(),
-            http: crate::client(),
+            http,
             turn: Default::default(),
         }
     }

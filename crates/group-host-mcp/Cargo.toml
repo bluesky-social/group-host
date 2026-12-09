@@ -13,6 +13,3 @@ workspace = true
 [dependencies]
 atproto.workspace = true
 serde_json.workspace = true
-
-[dev-dependencies]
-tokio.workspace = true

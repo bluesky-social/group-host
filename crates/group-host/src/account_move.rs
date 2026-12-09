@@ -5,9 +5,11 @@
 //! The person, signed in to the console, signs in to the account too
 //! (`/console/move/login`), approving at its server what a move needs and
 //! no more: a `createAccount` token for this host, its identity, and
-//! reading its own repos and files in spaces. The console's OAuth client
-//! (`console_login::client`) keeps that session in the database,
-//! by the account ([`Moves`]), and the host keeps which account each
+//! reading its own repos and files in spaces. The console's sign-in
+//! (`console_login::sign_in`) begins it, and takes it back at the move's
+//! own callback; its OAuth client keeps that session in the database, in
+//! atproto-sqlite's sessions by the account, while its move is
+//! ([`MOVING`]), and the host keeps which account each
 //! person is moving, one at a time, until the move is finished or
 //! forgotten, and then gives the session back. Its calls to the account's
 //! server are that session's, DPoP-bound, refreshing it when it is about
@@ -28,60 +30,47 @@
 
 use crate::Host;
 use crate::api::{ANSWER_AT_MOST, REPO_AT_MOST};
-use crate::console_login::{come_back, done, sign_in, unstored};
-use crate::group_api::signed_in;
+use crate::config::Config;
+use crate::group_api::Member;
 use crate::migration::creds;
-use crate::rbac::INTERNAL;
+use crate::schema::org::atgrp::internal::{
+    cancel_account_move, finish_account_move, get_account_move, start_account_move,
+};
 use crate::store::Store;
 use crate::time::now_millis;
 use crate::xrpc::internal;
 use anyhow::Result;
 use atproto::did;
-use atproto_client::oauth::{self as login, Session, SessionStore, StoreError};
+use atproto::lex::typed;
+use atproto_client::oauth::{self as login, Session};
 use atproto_client::xrpc::{Auth, Malformed, Xrpc};
 use atproto_client::{service_auth, space};
 use atproto_server::Error;
-use axum::Json;
+use atproto_server::methods::Sent;
+use atproto_server::sign_in::{Arrived, Begin, Keep};
+use axum::Extension;
 use axum::extract::{Query, RawQuery, State};
-use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse, Redirect, Response};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-type Answer = Result<Json<Value>, Error>;
+/// Where a move's sign-in comes back to.
+pub(crate) const MOVE_CALLBACK: &str = "/console/move/callback";
 
 /// How long the host keeps an account's session for a move not finished.
 const KEPT_FOR: i64 = 24 * 60 * 60_000;
 
-/// The sessions of accounts being moved here, in the database, kept by the
-/// account's DID as the session id, one session per account: the store of
-/// the console's client for moves.
-pub(crate) struct Moves(pub Store);
+/// While the console's client keeps a session: while its account, the
+/// session's id (`?1`), is being moved here. One whose move was
+/// finished, cancelled or swept meanwhile has ended, and is forgotten
+/// (atproto-sqlite's `Sessions::kept_while`).
+pub(crate) const MOVING: &str = "EXISTS (SELECT 1 FROM account_move WHERE did = ?1)";
 
-impl SessionStore for Moves {
-    fn get(&self, did: &str) -> Result<Option<Session>, StoreError> {
-        self.0.oauth_session(did).map_err(unstored)
-    }
-
-    /// A session kept only while its account's move is: one whose move
-    /// was finished, cancelled or swept meanwhile has ended.
-    fn put(&self, did: &str, session: &Session) -> Result<(), StoreError> {
-        match self.0.keep_oauth_session(did, session).map_err(unstored)? {
-            true => Ok(()),
-            false => Err(StoreError::Ended),
-        }
-    }
-
-    fn forget(&self, did: &str) -> Result<(), StoreError> {
-        self.0.forget_oauth_session(did).map_err(unstored)
-    }
-}
-
-const MOVE_OF: &str = "SELECT s.session FROM account_move m JOIN move_session s ON s.did = m.did WHERE m.mover = ?1 AND m.started > ?2";
+const MOVE_OF: &str = "SELECT s.session FROM account_move m JOIN atproto_oauth_session s ON s.id = m.did WHERE m.mover = ?1 AND m.started > ?2";
 const KEEP_MOVE: &str = "INSERT INTO account_move (mover, did, started) VALUES (?1, ?2, ?3) ON CONFLICT (mover) DO UPDATE SET did = ?2, started = ?3";
-const KEEP_SESSION: &str = "INSERT INTO move_session (did, session) SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM account_move WHERE did = ?1) ON CONFLICT (did) DO UPDATE SET session = ?2";
 
 impl Store {
     /// The session of the account `mover` signed in to move, while it is
@@ -121,29 +110,6 @@ impl Store {
     pub fn forget_move(&self, mover: &str) -> Result<()> {
         let sql = "DELETE FROM account_move WHERE mover = ?1";
         self.conn().execute(sql, [mover])?;
-        Ok(())
-    }
-
-    /// The session kept for the account `did`, being moved here.
-    pub fn oauth_session(&self, did: &str) -> Result<Option<Session>> {
-        let sql = "SELECT session FROM move_session WHERE did = ?1";
-        let found = self.conn().query_row(sql, [did], |r| r.get(0));
-        let found: Option<String> = found.optional()?;
-        Ok(found.map(|s| serde_json::from_str(&s)).transpose()?)
-    }
-
-    /// Keeps `session` for the account `did`, in place of any before,
-    /// while the account is being moved: whether it is.
-    pub fn keep_oauth_session(&self, did: &str, session: &Session) -> Result<bool> {
-        let kept = serde_json::to_string(session)?;
-        let conn = self.conn();
-        Ok(conn.execute(KEEP_SESSION, params![did, kept])? == 1)
-    }
-
-    /// Forgets the session kept for `did`.
-    pub fn forget_oauth_session(&self, did: &str) -> Result<()> {
-        let sql = "DELETE FROM move_session WHERE did = ?1";
-        self.conn().execute(sql, [did])?;
         Ok(())
     }
 }
@@ -200,39 +166,62 @@ fn set_aside(did: &str, nsid: &str, malformed: &[Malformed]) {
     }
 }
 
-impl Host {
-    /// What a move asks of the account, beyond `atproto`: a token for
-    /// this host's `createAccount`, its identity, and reading its own
-    /// repos and files in spaces, read_self reaching nobody else's.
-    pub(crate) fn move_scope(&self) -> String {
-        let aud = escaped(&format!("{}#atgrp", self.config.service_did));
-        format!(
-            "rpc:com.atproto.server.createAccount?aud={aud} identity:* space:*?authority=*&action=read_self"
-        )
-    }
+/// What a move asks of the account, beyond `atproto`: a token for this
+/// host's `createAccount`, its identity, and reading its own repos and
+/// files in spaces, read_self reaching nobody else's.
+pub(crate) fn move_scope(config: &Config) -> String {
+    let aud = escaped(&format!("{}#atgrp", config.service_did));
+    format!(
+        "rpc:com.atproto.server.createAccount?aud={aud} identity:* space:*?authority=*&action=read_self"
+    )
+}
 
+/// Gives `did`'s session back to its server, as far as it hears, and
+/// forgets it.
+async fn give_back(oauth: &login::Client, did: &str) {
+    let given = oauth.revoke(did).await;
+    tracing::debug!(?given, did, "gave back a moving account's session");
+}
+
+/// A move's sign-in come back, before its session is kept: only while the
+/// one moving it, whom it carries, is still the one signed in to the
+/// console. The move is kept for them, in place of any account they signed
+/// in to move before, which is given back, and of anyone else's move of
+/// it; its session is then kept while the move is.
+pub(crate) async fn arrived(
+    store: &Store,
+    oauth: &login::Client,
+    arrived: Arrived,
+) -> Result<Value, Error> {
+    let mover = arrived.app_state.unwrap_or_default();
+    if arrived.signed_in.as_deref() != Some(mover.as_str()) {
+        return Err(Error::forbidden("sign in to the console again first"));
+    }
+    let did = arrived.session.did.as_str();
+    let before = store.keep_move(&mover, did, now_millis());
+    if let Some(before) = before.map_err(internal)? {
+        give_back(oauth, &before).await;
+    }
+    tracing::info!(did, mover, "signed in to an account to move");
+    Ok(Value::Null)
+}
+
+impl Host {
     /// Forgets the moves kept longer than a host keeps one, by `now`, and
     /// gives their sessions back: how many.
     pub async fn sweep_moves(&self, now: i64) -> Result<usize> {
         let lapsed = self.store.sweep_moves(now - KEPT_FOR)?;
         for did in &lapsed {
-            self.give_back(did).await;
+            give_back(self.console.oauth(), did).await;
         }
         Ok(lapsed.len())
-    }
-
-    /// Gives `did`'s session back to its server, as far as it hears, and
-    /// forgets it.
-    async fn give_back(&self, did: &str) {
-        let given = self.console.revoke(did).await;
-        tracing::debug!(?given, did, "gave back a moving account's session");
     }
 
     /// `did`'s session, refreshed if it is about to lapse, or `now_anyway`.
     async fn moving_session(&self, did: &str, now_anyway: bool) -> Result<Session, Error> {
         let session = match now_anyway {
-            true => self.console.refresh(did).await.map(|r| r.session),
-            false => self.console.session(did).await,
+            true => self.console.oauth().refresh(did).await.map(|r| r.session),
+            false => self.console.oauth().session(did).await,
         };
         session.map_err(|e| match e {
             login::Error::NoRefresh(_) => sign_in_again(),
@@ -253,7 +242,7 @@ impl Host {
         at_most: usize,
     ) -> Result<(Xrpc, Auth), Error> {
         let session = self.moving_session(did, renew).await?;
-        let auth = self.console.auth(&session).map_err(upstream)?;
+        let auth = self.console.oauth().auth(&session).map_err(upstream)?;
         let pds = Xrpc::new(self.reading.clone(), &session.pds);
         Ok((pds.at_most(at_most), auth))
     }
@@ -339,47 +328,47 @@ impl Host {
 }
 
 /// Signs in to an account to move here, for the person signed in to the
-/// console: its server asked for what a move needs.
+/// console: its server asked for what a move needs, the session kept by
+/// the account ([`arrived`]), and the browser back at the move's
+/// callback.
 pub async fn login(
     State(host): State<Arc<Host>>,
     headers: HeaderMap,
     Query(q): Query<HashMap<String, String>>,
 ) -> Result<Response, Error> {
-    let me = host.console_caller(&headers).map_err(internal)?;
-    let Some(me) = me else {
+    let Some(me) = host.console_caller(&headers).await? else {
         let why = "Signing in failed: sign in to the console first";
         return Ok((StatusCode::UNAUTHORIZED, why).into_response());
     };
-    Ok(sign_in(&host, &q, Some(me)).await)
+    let scope = format!("atproto {}", move_scope(&host.config));
+    let begin = Begin {
+        input: q.get("handle").map(String::as_str),
+        back: q.get("back").map(String::as_str),
+        app_state: Some(&me),
+        redirect: Some(MOVE_CALLBACK),
+        scopes: &[&scope],
+        keep: Some(Keep::Account),
+        ..Begin::default()
+    };
+    Ok(match host.console.begin(begin).await {
+        Ok(started) => started.into_response(),
+        Err(setback) => host.console.failed(setback),
+    })
 }
 
 /// The browser comes back from approving a move's sign-in: the account's
-/// session kept for the one moving it, who stays signed in as themselves,
-/// in place of any account they signed in to move before, which is given
-/// back.
+/// session kept for the one moving it ([`arrived`]), who stays signed in
+/// as themselves.
 pub async fn callback(
     State(host): State<Arc<Host>>,
     headers: HeaderMap,
     RawQuery(query): RawQuery,
-) -> Result<Response, Error> {
+) -> Response {
     let query = query.unwrap_or_default();
-    let (session, started) = match come_back(&host, &headers, &query, true).await? {
-        Ok(back) => back,
-        Err(refused) => return Ok(refused),
-    };
-    // A move's sign-in carries who moves it. Its session is kept while the
-    // move is, in place of any kept for the account before, which is given
-    // back, as is the account they were moving before, if another.
-    let mover = started.mover.unwrap_or_default();
-    let before = host.store.keep_move(&mover, &session.did, now_millis());
-    if let Some(before) = before.map_err(internal)? {
-        host.give_back(&before).await;
+    match host.console.arrive(MOVE_CALLBACK, &headers, &query).await {
+        Ok(arrival) => host.console.back(&arrival),
+        Err(setback) => host.console.failed(setback),
     }
-    let kept = host.console.replace(&session.did, &session).await;
-    kept.map_err(internal)?;
-    tracing::info!(did = session.did, mover, "signed in to an account to move");
-    let done = [(header::SET_COOKIE, done(&host))];
-    Ok((done, Redirect::to(&started.back)).into_response())
 }
 
 /// The session of the account `me` signed in to move.
@@ -389,10 +378,12 @@ fn moving(host: &Host, me: &str) -> Result<Session, Error> {
 }
 
 /// The account signed in for the caller to move, if any.
-pub async fn get_account_move(State(host): State<Arc<Host>>, headers: HeaderMap) -> Answer {
-    let me = signed_in(&host, &headers, &format!("{INTERNAL}.getAccountMove")).await?;
+pub async fn get_account_move(
+    State(host): State<Arc<Host>>,
+    Extension(Member(me)): Extension<Member>,
+) -> Result<get_account_move::Output, Error> {
     let Some(m) = host.store.move_of(&me, now_millis()).map_err(internal)? else {
-        return Ok(Json(json!({})));
+        return Ok(get_account_move::Output::new());
     };
     let doc = host.identity.document_now(&m.did).await.ok();
     let handle = doc.as_deref().and_then(did::handle);
@@ -402,17 +393,16 @@ pub async fn get_account_move(State(host): State<Arc<Host>>, headers: HeaderMap)
     if let Some(handle) = handle {
         out["handle"] = json!(handle);
     }
-    Ok(Json(out))
+    Ok(typed(out)?)
 }
 
 /// Copies the account the caller signed in to move, its spaces with it,
 /// and has its server email the code that lets its identity move.
 pub async fn start_account_move(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let me = signed_in(&host, &headers, &format!("{INTERNAL}.startAccountMove")).await?;
+    Extension(Member(me)): Extension<Member>,
+    Sent(input): Sent<start_account_move::Input>,
+) -> Result<start_account_move::Output, Error> {
     let m = moving(&host, &me)?;
     let aud = format!("{}#atgrp", host.config.service_did);
     let lxm = "com.atproto.server.createAccount";
@@ -422,26 +412,24 @@ pub async fn start_account_move(
     };
     let nsid = "com.atproto.server.getServiceAuth";
     let token = host.as_moving((&m.did, nsid, ANSWER_AT_MOST), ask).await?;
-    let mut copied = host
-        .import_as(&me, &token, body["address"].as_str())
-        .await?;
+    let address = input.address.as_deref();
+    let mut copied = host.import_as(&me, &token, address).await?;
     let (spaces, records, files) = host.bring_spaces(&m).await?;
     let ask = "com.atproto.identity.requestPlcOperationSignature";
     host.moving_procedure(&m.did, ask, &Value::Null).await?;
     copied["spaces"] = json!({"spaces": spaces, "records": records, "blobs": files});
-    Ok(Json(copied))
+    Ok(typed(copied)?)
 }
 
 /// With the code the account's server emailed, has it sign its identity
 /// over, and finishes the move; the account's session is given back.
 pub async fn finish_account_move(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let me = signed_in(&host, &headers, &format!("{INTERNAL}.finishAccountMove")).await?;
+    Extension(Member(me)): Extension<Member>,
+    Sent(input): Sent<finish_account_move::Input>,
+) -> Result<finish_account_move::Output, Error> {
     let m = moving(&host, &me)?;
-    let code = body["code"].as_str().map(str::trim).unwrap_or_default();
+    let code = input.code.trim();
     let pending = host.store.pending_import(&m.did).map_err(internal)?;
     if !pending.is_some_and(|p| p.founder == me) {
         return Err(Error::new(
@@ -459,20 +447,22 @@ pub async fn finish_account_move(
         .complete_import_as(&me, &m.did, &signed["operation"])
         .await?;
     host.store.forget_move(&me).map_err(internal)?;
-    host.give_back(&m.did).await;
-    Ok(Json(done))
+    give_back(host.console.oauth(), &m.did).await;
+    Ok(typed(done)?)
 }
 
 /// Forgets the account the caller signed in to move, its session given
 /// back, and discards a copy of it not yet finished.
-pub async fn cancel_account_move(State(host): State<Arc<Host>>, headers: HeaderMap) -> Answer {
-    let me = signed_in(&host, &headers, &format!("{INTERNAL}.cancelAccountMove")).await?;
+pub async fn cancel_account_move(
+    State(host): State<Arc<Host>>,
+    Extension(Member(me)): Extension<Member>,
+) -> Result<cancel_account_move::Output, Error> {
     let m = moving(&host, &me)?;
     let pending = host.store.pending_import(&m.did).map_err(internal)?;
     if pending.is_some_and(|p| p.founder == me) {
         host.forget(&m.did);
     }
     host.store.forget_move(&me).map_err(internal)?;
-    host.give_back(&m.did).await;
-    Ok(Json(json!({})))
+    give_back(host.console.oauth(), &m.did).await;
+    Ok(cancel_account_move::Output::new())
 }

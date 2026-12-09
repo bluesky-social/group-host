@@ -14,22 +14,25 @@
 //! the group's repo in it.
 
 use crate::Host;
-use crate::api::{Params, invalid, param};
+use crate::api::invalid;
 use crate::group::{members_space, meta_space};
-use crate::group_spaces::{archived_space, governs, scoped_to_manage, scoped_to_read, space_ref};
+use crate::group_spaces::{archived_space, governs, scoped_to_manage, scoped_to_read};
 use crate::import_space::{ARCHIVE_AT_MOST, star_writes};
 use crate::migration::{space_meta, star_answer};
-use crate::oauth_resource::{Acting, Refusal};
+use crate::oauth_resource::Acting;
+use crate::schema::com::atproto::space::export_space_meta;
+use crate::space_api::space_of;
 use crate::token_writes::missing;
 use crate::xrpc::{internal, read_body};
+use atproto::lex::Raw;
 use atproto::space::{read_space_meta, read_star};
 use atproto_server::Error;
-use axum::Json;
+use atproto_server::lexicon::Params;
+use atproto_server::methods::Reply;
+use axum::Extension;
 use axum::body::Body;
-use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
-use serde_json::{Value, json};
+use axum::extract::State;
+use axum::http::StatusCode;
 use std::sync::Arc;
 
 /// The most bytes the group's repo in a space may come as, as atproto's
@@ -48,19 +51,18 @@ fn not_authorized(message: &str) -> Error {
 /// set whole, the group too.
 pub async fn export_space_meta(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
-    headers: HeaderMap,
-) -> Result<Response, Refusal> {
-    let uri = param(&p, "space")?;
-    let space = space_ref(uri)?;
-    let acting = host.acting(&headers, "GET", "/xrpc/com.atproto.space.exportSpaceMeta")?;
+    Extension(acting): Extension<Acting>,
+    Params(p): Params<export_space_meta::Params>,
+) -> Result<Reply<Raw>, Error> {
+    let space = space_of(&p.space)?;
+    let uri = p.space.as_str();
     let (group, member) = (&acting.grant.group, &acting.grant.member);
-    scoped_to_read(&acting, &space)?;
-    governs(group, &space)?;
+    scoped_to_read(&acting, space)?;
+    governs(group, space)?;
     let policy = host.kept_policy(uri)?;
     let roles = host.roles(group, member).map_err(internal)?;
     if !host.sees(group, member, &roles, &policy)? {
-        return Err(not_authorized("you do not read this space").into());
+        return Err(not_authorized("you do not read this space"));
     }
     let hosted = host.hosted_space(uri)?;
     Ok(star_answer(space_meta(&host, uri, &hosted, true)?))
@@ -101,10 +103,9 @@ fn as_meta(e: Error) -> Error {
 /// spaces, which come with it.
 pub async fn import_space_meta(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
+    Extension(acting): Extension<Acting>,
     body: Body,
-) -> Result<Json<Value>, Refusal> {
-    let acting = host.acting(&headers, "POST", "/xrpc/com.atproto.space.importSpaceMeta")?;
+) -> Result<(), Error> {
     let bytes = archive(body, ARCHIVE_AT_MOST).await?;
     let meta = read_space_meta(&bytes).map_err(|e| bad("InvalidSpaceMeta", e.to_string()))?;
     let group = &acting.grant.group;
@@ -123,7 +124,7 @@ pub async fn import_space_meta(
         &format!("brought space {uri}"),
     );
     logged.map_err(internal)?;
-    Ok(Json(json!({})))
+    Ok(())
 }
 
 /// `com.atproto.space.importRepo`, as the group: its repo in a space, its
@@ -133,10 +134,9 @@ pub async fn import_space_meta(
 /// here, its policy published again as it says.
 pub async fn import_repo(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
+    Extension(acting): Extension<Acting>,
     body: Body,
-) -> Result<Json<Value>, Refusal> {
-    let acting = host.acting(&headers, "POST", "/xrpc/com.atproto.space.importRepo")?;
+) -> Result<(), Error> {
     let bytes = archive(body, REPO_AT_MOST).await?;
     let (commit, records) = read_star(&bytes).map_err(|e| bad("InvalidRepoFile", e.to_string()))?;
     let (writes, whole) = star_writes(&commit, &records);
@@ -144,23 +144,26 @@ pub async fn import_repo(
         return Err(bad(
             "InvalidRepoFile",
             "its records are not what its commit says",
-        )
-        .into());
+        ));
     }
     let group = &acting.grant.group;
     if commit.repo != *group {
-        return Err(bad("RepoMismatch", "that repo is not the group's").into());
+        return Err(bad("RepoMismatch", "that repo is not the group's"));
     }
     let space = archived_space(&commit.space)?;
     // The group's own two spaces hold the group itself: never replaced whole.
     if [meta_space(group), members_space(group)].contains(&commit.space) {
-        return Err(invalid(format!("{} is the group's own, made with it", commit.space)).into());
+        return Err(invalid(format!(
+            "{} is the group's own, made with it",
+            commit.space
+        )));
     }
     for action in ["read", "create", "update", "delete"] {
         if !acting.permissions.space(&space, Some("*"), action) {
-            return Err(
-                missing(format!("space:{}?collection=*&action={action}", space.kind)).into(),
-            );
+            return Err(missing(format!(
+                "space:{}?collection=*&action={action}",
+                space.kind
+            )));
         }
     }
     host.bringing(&acting)?;
@@ -193,5 +196,5 @@ pub async fn import_repo(
         &format!("brought its repo in space {uri}"),
     );
     logged.map_err(internal)?;
-    Ok(Json(json!({})))
+    Ok(())
 }

@@ -13,60 +13,16 @@ use crate::time::now_millis;
 use crate::xrpc::internal;
 use atproto::jose;
 use atproto_server::Error;
-use axum::Json;
-use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse, Response};
-use serde_json::json;
+use axum::extract::FromRequestParts;
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+use std::sync::Arc;
 
 /// A request made with a token: the grant it is of, and what it may do.
+#[derive(Clone)]
 pub struct Acting {
     pub grant: Grant,
     pub permissions: Permissions,
-}
-
-/// Why a request was not answered: its token refused, or the method's own
-/// failure.
-#[derive(Debug)]
-pub enum Refusal {
-    Token {
-        error: &'static str,
-        description: String,
-        nonce: String,
-    },
-    Xrpc(Error),
-}
-
-impl From<Error> for Refusal {
-    fn from(e: Error) -> Refusal {
-        Refusal::Xrpc(e)
-    }
-}
-
-impl IntoResponse for Refusal {
-    fn into_response(self) -> Response {
-        let (error, description, nonce) = match self {
-            Refusal::Xrpc(e) => return e.into_response(),
-            Refusal::Token {
-                error,
-                description,
-                nonce,
-            } => (error, description, nonce),
-        };
-        let challenge = format!(
-            r#"DPoP error="{error}", error_description="{}""#,
-            description.replace('"', "'")
-        );
-        let headers = [
-            (header::WWW_AUTHENTICATE, challenge),
-            (header::HeaderName::from_static("dpop-nonce"), nonce),
-            (
-                header::ACCESS_CONTROL_EXPOSE_HEADERS,
-                "dpop-nonce, www-authenticate".into(),
-            ),
-        ];
-        let body = json!({"error": error, "message": description});
-        (StatusCode::UNAUTHORIZED, headers, Json(body)).into_response()
-    }
 }
 
 impl Host {
@@ -87,17 +43,29 @@ impl Host {
         self.store.record_activity(group, &activity)
     }
 
-    pub(crate) fn refuse(&self, error: &'static str, description: impl Into<String>) -> Refusal {
-        Refusal::Token {
-            error,
-            description: description.into(),
-            nonce: self.dpop_nonce(now_millis()),
-        }
+    /// A refused token as XRPC's error: a 401 with its DPoP challenge and
+    /// the nonce for the next proof, as headers a page on another origin
+    /// may read.
+    pub(crate) fn refuse(&self, error: &'static str, description: impl Into<String>) -> Error {
+        let description = description.into();
+        let challenge = format!(
+            r#"DPoP error="{error}", error_description="{}""#,
+            description.replace('"', "'")
+        );
+        // Header text by its making: printable, the description's quotes
+        // swapped out, and the nonce base64url.
+        let challenge =
+            HeaderValue::from_str(&challenge).unwrap_or(HeaderValue::from_static("DPoP"));
+        let nonce = self.dpop_nonce(now_millis());
+        let nonce = HeaderValue::from_str(&nonce).unwrap_or(HeaderValue::from_static(""));
+        Error::new(StatusCode::UNAUTHORIZED, error, description)
+            .header(header::WWW_AUTHENTICATE, challenge)
+            .header(HeaderName::from_static("dpop-nonce"), nonce)
     }
 
     /// The grant the token on a request of `method` to `path` is of, once
     /// the token is current and the request proved by its key.
-    pub fn acting(&self, headers: &HeaderMap, method: &str, path: &str) -> Result<Acting, Refusal> {
+    pub fn acting(&self, headers: &HeaderMap, method: &str, path: &str) -> Result<Acting, Error> {
         let authorization = headers
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok());
@@ -106,8 +74,7 @@ impl Host {
                 StatusCode::UNAUTHORIZED,
                 "AuthMissing",
                 "a token is required",
-            )
-            .into());
+            ));
         };
         let now = now_millis();
         if scheme.eq_ignore_ascii_case("Bearer") {
@@ -131,5 +98,16 @@ impl Host {
         self.store.touch(&grant.id, now).map_err(internal)?;
         let permissions = Permissions::new(&grant.scope, &grant.group);
         Ok(Acting { grant, permissions })
+    }
+}
+
+/// A group session's call, found before the call's lexicon check
+/// (`Methods::auth_first_for`), as the reference checks who calls before
+/// what they sent, then taken by the handler as `Extension<Acting>`.
+impl FromRequestParts<Arc<Host>> for Acting {
+    type Rejection = Error;
+
+    async fn from_request_parts(parts: &mut Parts, host: &Arc<Host>) -> Result<Acting, Error> {
+        host.acting(&parts.headers, parts.method.as_str(), parts.uri.path())
     }
 }

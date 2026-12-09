@@ -83,9 +83,9 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "atproto"
-version = "0.8.1"
+version = "0.9.0"
 source = "sparse+https://knotless.dev/cargo/did:plc:bcgltzqazw5tb6k2g3ttenbj/3mzr5vldibtui/"
-checksum = "46a2b74da026bacda0659844e2f52895b0f1b91d6dd47709b209da69722e0ffb"
+checksum = "fb39a6e4936cf800f8532804b5801925b00a145050d5b6d6919fd142ab822a53"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -94,6 +94,7 @@ dependencies = [
  "hmac 0.13.0",
  "k256",
  "p256",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -102,9 +103,9 @@ dependencies = [
 
 [[package]]
 name = "atproto-client"
-version = "0.14.0"
+version = "0.15.0"
 source = "sparse+https://knotless.dev/cargo/did:plc:bcgltzqazw5tb6k2g3ttenbj/3mzr5vldibtui/"
-checksum = "5f3a8180ecb332f7b9c81ce95d33ac9ace0d603775559321d8fd9293323b693d"
+checksum = "78c9880ce4bda5ad230e6e1d0d9e6ff99f54b39b04609a8456562b1d6b1988e9"
 dependencies = [
  "atproto",
  "bytes",
@@ -121,10 +122,21 @@ dependencies = [
 ]
 
 [[package]]
-name = "atproto-server"
-version = "0.6.0"
+name = "atproto-lex"
+version = "0.3.0"
 source = "sparse+https://knotless.dev/cargo/did:plc:bcgltzqazw5tb6k2g3ttenbj/3mzr5vldibtui/"
-checksum = "952112873b711ca3b1206246b06b23de482ebc40b34763d61b11176493d4a11c"
+checksum = "2972133d63db5574cbe09cff47e9d7928442747aa1ec9729fd49e3c1076ee41f"
+dependencies = [
+ "atproto",
+ "atproto-client",
+ "serde_json",
+]
+
+[[package]]
+name = "atproto-server"
+version = "0.7.0"
+source = "sparse+https://knotless.dev/cargo/did:plc:bcgltzqazw5tb6k2g3ttenbj/3mzr5vldibtui/"
+checksum = "5f9e1ea57c0cd05d869ea07558d19986ad8f43ff9fbad9f448acb4ecb1467e1c"
 dependencies = [
  "atproto",
  "atproto-client",
@@ -134,7 +146,24 @@ dependencies = [
  "http-body-util",
  "serde",
  "serde_json",
+ "tokio",
  "tower-service",
+ "tungstenite",
+]
+
+[[package]]
+name = "atproto-sqlite"
+version = "0.3.0"
+source = "sparse+https://knotless.dev/cargo/did:plc:bcgltzqazw5tb6k2g3ttenbj/3mzr5vldibtui/"
+checksum = "6edd9042a3c7aa4ffe681f3555cf1cd61b64b35367a4e169888cd0575be10404"
+dependencies = [
+ "atproto",
+ "atproto-client",
+ "atproto-server",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -801,7 +830,9 @@ dependencies = [
  "anyhow",
  "atproto",
  "atproto-client",
+ "atproto-lex",
  "atproto-server",
+ "atproto-sqlite",
  "axum",
  "futures",
  "group-host-mcp",
@@ -826,7 +857,6 @@ version = "0.15.0"
 dependencies = [
  "atproto",
  "serde_json",
- "tokio",
 ]
 
 [[package]]

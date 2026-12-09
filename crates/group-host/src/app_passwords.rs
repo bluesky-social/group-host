@@ -14,21 +14,29 @@
 //! for a privileged one): the group's repo and blobs, never a space.
 
 use crate::Host;
-use crate::api::{Params, invalid, param};
-use crate::group_api::{group_of, signed_in};
+use crate::group_api::{Member, group_of};
 use crate::limits::{Client, SESSIONS, key};
 use crate::oauth_dpop::hmac;
-use crate::oauth_resource::{Acting, Refusal};
+use crate::oauth_resource::Acting;
 use crate::oauth_store::{AppPassword, Grant, Tokens, app_password_client};
-use crate::rbac::{INTERNAL, repo_collections_for};
+use crate::rbac::repo_collections_for;
+use crate::schema::com::atproto::server::{create_session, refresh_session};
+use crate::schema::org::atgrp::internal::{
+    create_app_password, list_app_passwords, revoke_app_password,
+};
 use crate::scopes::Permissions;
-use crate::time::{iso, now_millis};
+use crate::time::now_millis;
 use crate::xrpc::internal;
+use atproto::format::Datetime;
 use atproto::jose;
+use atproto::lex::typed;
 use atproto_server::Error;
-use axum::extract::{Query, State};
+use atproto_server::lexicon::Params;
+use atproto_server::methods::Sent;
+use axum::Extension;
+use axum::extract::{FromRequestParts, State};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::{Extension, Json};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -40,8 +48,6 @@ const ACCESS_TTL: i64 = 2 * 60 * 60_000;
 const SESSION_TTL: i64 = 90 * 86_400_000;
 /// What a session is, as `listGroupTokens` names it.
 pub const SOURCE: &str = "appPassword";
-
-type Answer = Result<Json<Value>, Error>;
 
 fn forbidden(message: impl Into<String>) -> Error {
     Error::new(StatusCode::FORBIDDEN, "Forbidden", message)
@@ -160,7 +166,7 @@ impl Host {
     }
 
     /// What createSession and refreshSession answer, as a PDS does.
-    async fn session_view(&self, group: &str, access: &str, refresh: &str) -> Answer {
+    async fn session_view(&self, group: &str, access: &str, refresh: &str) -> Result<Value, Error> {
         let handle = group_of(self, group)?;
         let doc = self.plc.document(group).await.ok();
         let active = self.deactivation(group)?.is_none();
@@ -179,12 +185,12 @@ impl Host {
         if !active {
             out["status"] = json!("deactivated");
         }
-        Ok(Json(out))
+        Ok(out)
     }
 
     /// The session a bearer access token names, while it and its app
     /// password last.
-    pub(crate) fn session(&self, token: &str, now: i64) -> Result<Acting, Refusal> {
+    pub(crate) fn session(&self, token: &str, now: i64) -> Result<Acting, Error> {
         let found = self.store.grant_by_access(&jose::sha256(token), now);
         let grant = found.map_err(internal)?.filter(|g| g.source == SOURCE);
         let Some(grant) = grant else {
@@ -194,12 +200,12 @@ impl Host {
             let lapsed = any.map_err(internal)?.is_some_and(|g| g.source == SOURCE);
             if lapsed {
                 let said = "the token has expired";
-                return Err(Error::new(StatusCode::BAD_REQUEST, "ExpiredToken", said).into());
+                return Err(Error::new(StatusCode::BAD_REQUEST, "ExpiredToken", said));
             }
-            return Err(refused("InvalidToken", "the token is invalid").into());
+            return Err(refused("InvalidToken", "the token is invalid"));
         };
         if !self.stands(&grant)? {
-            return Err(refused("InvalidToken", "the token is invalid").into());
+            return Err(refused("InvalidToken", "the token is invalid"));
         }
         self.store.touch(&grant.id, now).map_err(internal)?;
         let permissions = Permissions::new(&grant.scope, &grant.group);
@@ -221,21 +227,37 @@ impl Host {
     }
 }
 
+/// Who calls with a session's refresh token, as `refreshSession` and
+/// `deleteSession` are called: the session's grant and the token's hash,
+/// found before the call's lexicon check (`Methods::auth_first_for`), as
+/// the reference checks who calls before what they sent, then taken by
+/// the handler as `Extension<Refreshing>`.
+#[derive(Clone)]
+pub struct Refreshing(pub Grant, pub String);
+
+impl FromRequestParts<Arc<Host>> for Refreshing {
+    type Rejection = Error;
+
+    async fn from_request_parts(parts: &mut Parts, host: &Arc<Host>) -> Result<Self, Error> {
+        let (grant, hash) = host.refreshing(&parts.headers)?;
+        Ok(Refreshing(grant, hash))
+    }
+}
+
 /// Signs in to a group with one of its app passwords, as often as
 /// [`crate::limits::SESSIONS`] lets one handle from one address.
 pub async fn create_session(
     State(host): State<Arc<Host>>,
     client: Option<Extension<Client>>,
-    Json(body): Json<Value>,
-) -> Answer {
+    Sent(input): Sent<create_session::Input>,
+) -> Result<create_session::Output, Error> {
     let no = || refused("AuthenticationRequired", "Invalid identifier or password");
-    let identifier = body["identifier"]
-        .as_str()
-        .ok_or_else(|| invalid("identifier is required"))?;
-    let password = body["password"]
-        .as_str()
-        .ok_or_else(|| invalid("password is required"))?;
-    let identifier = identifier.trim().trim_start_matches('@').to_lowercase();
+    let password = input.password.as_str();
+    let identifier = input
+        .identifier
+        .trim()
+        .trim_start_matches('@')
+        .to_lowercase();
     let from = client.map_or_else(String::new, |Extension(Client(ip))| key(ip));
     host.spend(&SESSIONS, &format!("{identifier} {from}"), 1)?;
     let account = host.store.account(&identifier).map_err(internal)?;
@@ -277,13 +299,16 @@ pub async fn create_session(
     let signed_in = format!("signed in with the app password \"{}\"", p.name);
     host.record(&group, &p.member, Some(&grant.client_id), &signed_in)
         .map_err(internal)?;
-    host.session_view(&group, &access, &refresh).await
+    let view = host.session_view(&group, &access, &refresh).await?;
+    Ok(typed(view)?)
 }
 
 /// A session's new pair of tokens, for its refresh token: the old pair
 /// stops working.
-pub async fn refresh_session(State(host): State<Arc<Host>>, headers: HeaderMap) -> Answer {
-    let (grant, old) = host.refreshing(&headers)?;
+pub async fn refresh_session(
+    State(host): State<Arc<Host>>,
+    Extension(Refreshing(grant, old)): Extension<Refreshing>,
+) -> Result<refresh_session::Output, Error> {
     if !host.stands(&grant)? {
         return Err(refused("InvalidToken", "the token is invalid"));
     }
@@ -301,35 +326,38 @@ pub async fn refresh_session(State(host): State<Arc<Host>>, headers: HeaderMap) 
         .then_some(())
         .ok_or(refused("InvalidToken", "the token is invalid"));
     fresh?;
-    host.session_view(&grant.group, &access, &refresh).await
+    let view = host.session_view(&grant.group, &access, &refresh).await?;
+    Ok(typed(view)?)
 }
 
 /// Signs a session out.
-pub async fn delete_session(State(host): State<Arc<Host>>, headers: HeaderMap) -> Answer {
-    let (grant, _) = host.refreshing(&headers)?;
+pub async fn delete_session(
+    State(host): State<Arc<Host>>,
+    Extension(Refreshing(grant, _)): Extension<Refreshing>,
+) -> Result<(), Error> {
     host.store.end_grant(&grant.id).map_err(internal)?;
     let bought = host.end_grant_reads(&grant.group).await;
     bought.map_err(internal)?;
-    Ok(Json(json!({})))
+    Ok(())
 }
 
 /// Makes an app password for the group, for one who may do anything as
 /// it. The password is in the answer and nowhere else, ever again.
 pub async fn create_app_password(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let me = signed_in(&host, &headers, &format!("{INTERNAL}.createAppPassword")).await?;
-    let group = body["group"].as_str().expect("its lexicon requires it");
+    Extension(Member(me)): Extension<Member>,
+    Sent(input): Sent<create_app_password::Input>,
+) -> Result<create_app_password::Output, Error> {
+    let group = input.group.as_str();
     group_of(&host, group)?;
     if !host.may_issue(group, &me)? {
         return Err(forbidden(
             "an app password is for whoever may do anything as the group",
         ));
     }
-    let name = body["name"].as_str().unwrap_or_default().trim();
-    if name.is_empty() || name.chars().count() > 64 {
+    // No longer than 64, as the lexicon's check holds it; not blank.
+    let name = input.name.trim();
+    if name.is_empty() {
         return Err(Error::new(
             StatusCode::BAD_REQUEST,
             "InvalidName",
@@ -349,7 +377,7 @@ pub async fn create_app_password(
     let made = AppPassword {
         name: name.into(),
         member: me.clone(),
-        privileged: body["privileged"] == true,
+        privileged: input.privileged == Some(true),
         created_at: now_millis(),
     };
     let kept = host
@@ -361,23 +389,22 @@ pub async fn create_app_password(
     }
     let action = format!("made the app password \"{name}\"");
     host.record(group, &me, None, &action).map_err(internal)?;
-    Ok(Json(json!({
-        "name": made.name,
-        "password": password,
-        "privileged": made.privileged,
-        "createdAt": iso(made.created_at),
-    })))
+    Ok(create_app_password::Output::new(
+        made.name,
+        password,
+        made.privileged,
+        Datetime::from_millis(made.created_at),
+    ))
 }
 
 /// The group's app passwords, never the passwords: every one for its
 /// configurers, and their own for whoever may make them.
 pub async fn list_app_passwords(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
-    headers: HeaderMap,
-) -> Answer {
-    let me = signed_in(&host, &headers, &format!("{INTERNAL}.listAppPasswords")).await?;
-    let group = param(&p, "group")?;
+    Extension(Member(me)): Extension<Member>,
+    Params(p): Params<list_app_passwords::Params>,
+) -> Result<list_app_passwords::Output, Error> {
+    let group = p.group.as_str();
     group_of(&host, group)?;
     let configures = host.may_do(group, &me, "group.configure")?;
     if !configures && !host.may_issue(group, &me)? {
@@ -396,41 +423,33 @@ pub async fn list_app_passwords(
     let actors = host
         .actor_views(held.iter().map(|p| p.member.as_str()))
         .await;
-    let passwords: Vec<Value> = held
-        .iter()
-        .map(|p| {
-            let client = app_password_client(&p.name);
-            let used = sessions
-                .iter()
-                .filter(|s| s.client_id == client)
-                .filter_map(|s| s.used_at)
-                .max();
-            let mut view = json!({
-                "name": p.name,
-                "member": p.member,
-                "actor": actors[&p.member],
-                "privileged": p.privileged,
-                "createdAt": iso(p.created_at),
-            });
-            if let Some(used) = used {
-                view["lastUsedAt"] = json!(iso(used));
-            }
-            view
-        })
-        .collect();
-    Ok(Json(json!({ "passwords": passwords })))
+    let mut passwords = Vec::new();
+    for p in held {
+        let client = app_password_client(&p.name);
+        let used = sessions
+            .iter()
+            .filter(|s| s.client_id == client)
+            .filter_map(|s| s.used_at)
+            .max();
+        let at = Datetime::from_millis(p.created_at);
+        let actor = actors[&p.member].clone();
+        let mut view =
+            list_app_passwords::AppPassword::new(p.name, actor.did.clone(), p.privileged, at);
+        view.actor = Some(actor);
+        view.last_used_at = used.map(Datetime::from_millis);
+        passwords.push(view);
+    }
+    Ok(list_app_passwords::Output::new(passwords))
 }
 
 /// Revokes one of the group's app passwords, and signs out every app
 /// signed in with it: its maker's own, or anyone's for its configurers.
 pub async fn revoke_app_password(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let me = signed_in(&host, &headers, &format!("{INTERNAL}.revokeAppPassword")).await?;
-    let group = body["group"].as_str().expect("its lexicon requires it");
-    let name = body["name"].as_str().expect("its lexicon requires it");
+    Extension(Member(me)): Extension<Member>,
+    Sent(input): Sent<revoke_app_password::Input>,
+) -> Result<revoke_app_password::Output, Error> {
+    let (group, name) = (input.group.as_str(), input.name.as_str());
     group_of(&host, group)?;
     let found = host
         .store
@@ -451,5 +470,5 @@ pub async fn revoke_app_password(
         .map_err(internal)?;
     let action = format!("revoked the app password \"{name}\"");
     host.record(group, &me, None, &action).map_err(internal)?;
-    Ok(Json(json!({})))
+    Ok(revoke_app_password::Output::new())
 }

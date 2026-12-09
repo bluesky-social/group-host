@@ -5,24 +5,27 @@
 //! `!takedown` label (`takedown.rs`) it serves to nobody.
 
 use crate::Host;
-use crate::api::{Params, invalid, page, paged, param};
+use crate::api::invalid;
 use crate::authority::Access::Write;
-use crate::group_api::{group_of, signed_in};
-use crate::rbac::INTERNAL;
+use crate::blobs::sandboxed;
+use crate::group_api::{Member, group_of};
+use crate::schema::org::atgrp::internal::{get_space_blob, list_space_records};
 use crate::store::Indexed;
-use crate::time::iso;
 use crate::xrpc::internal;
+use atproto::format::Datetime;
+use atproto::lex::{Raw, kept};
 use atproto::space::SpaceRef;
 use atproto::{Cid, drisl};
 use atproto_client::identity;
 use atproto_client::space;
 use atproto_client::xrpc::Xrpc;
 use atproto_server::Error;
-use axum::Json;
-use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse, Response};
-use serde_json::{Value, json};
+use atproto_server::lexicon::Params;
+use atproto_server::methods::Reply;
+use axum::Extension;
+use axum::extract::State;
+use axum::http::{HeaderValue, StatusCode, header};
+use serde_json::Value;
 use std::sync::Arc;
 
 /// How long a list waits on the index to read the space's writers.
@@ -35,27 +38,19 @@ fn not_found(message: &str) -> Error {
     Error::new(StatusCode::BAD_REQUEST, "NotFound", message)
 }
 
-/// The space a read names, once it is one of the group's and the caller
-/// may read it by its policy.
-async fn readable(
-    host: &Host,
-    p: &Params,
-    headers: &HeaderMap,
-    lxm: &str,
-) -> Result<(String, String), Error> {
-    let group = param(p, "group")?;
-    let space = param(p, "space")?;
+/// The space a read names, once it is one of the group's and `me`, who
+/// calls, may read it by its policy. Someone not signed in reads no
+/// space, a public one included: who calls is found first (`Member`).
+fn readable(host: &Host, me: &str, group: &str, space: &str) -> Result<(String, String), Error> {
     group_of(host, group).map_err(|_| not_found("unknown group"))?;
     host.active(group).map_err(|_| not_found("unknown group"))?;
-    // Someone not signed in reads no space, a public one included.
-    let me = signed_in(host, headers, &format!("{INTERNAL}.{lxm}")).await?;
     let named = SpaceRef::parse(space).ok().filter(|s| s.authority == group);
     let policy = match named {
         Some(_) => host.policy(space).map_err(internal)?,
         None => None,
     };
     let policy = policy.ok_or_else(|| not_found("not one of this group's spaces"))?;
-    let roles = host.roles(group, &me).map_err(internal)?;
+    let roles = host.roles(group, me).map_err(internal)?;
     if !policy.can_read(&roles) {
         return Err(Error::new(
             StatusCode::UNAUTHORIZED,
@@ -84,32 +79,35 @@ fn text_of(value: &Value) -> String {
 /// taken down (`takedown.rs`).
 pub async fn list_space_records(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, Error> {
-    let (group, space) = readable(&host, &p, &headers, "listSpaceRecords").await?;
+    Extension(Member(me)): Extension<Member>,
+    Params(p): Params<list_space_records::Params>,
+) -> Result<list_space_records::Output, Error> {
+    let (group, space) = readable(&host, &me, p.group.as_str(), &p.space)?;
     // A space with writes the index has not read yet is read first.
     // Read at most a few seconds: past that, the index as it is.
     let synced = tokio::time::timeout(SYNC_AT_MOST, host.sync_space(&space)).await;
     tracing::debug!(space, ?synced, "read before listing");
-    let limit = page(&p, 50, 100)?;
+    // 1 to 100, as its lexicon holds it.
+    let limit = p.limit as u32;
     let down = host.taken_down(&group, &space).map_err(internal)?;
     let uri_of = |r: &Indexed| format!("{space}/{}/{}/{}", r.did, r.collection, r.rkey);
     let hidden = |r: &Indexed| down.hides(&uri_of(r), &r.did, &r.cid.to_string());
-    let view = |r: &Indexed| {
+    let view = |r: &Indexed| -> Result<list_space_records::SpaceRecord, Error> {
         let value = drisl::decode(&r.value)
             .expect("a record the host indexed")
             .to_json();
-        json!({
-            "uri": uri_of(r),
-            "cid": r.cid.to_string(),
-            "repo": r.did,
-            "value": value,
-            "createdAt": iso(r.indexed_at),
-        })
+        let created = Datetime::from_millis(r.indexed_at);
+        let (cid, repo) = (r.cid.into(), kept(&r.did)?);
+        Ok(list_space_records::SpaceRecord::new(
+            uri_of(r),
+            cid,
+            repo,
+            value,
+            created,
+        ))
     };
-    if let Some(uri) = p.get("uri") {
-        let rest = uri.strip_prefix(&format!("{space}/"));
+    if let Some(uri) = &p.uri {
+        let rest = uri.as_str().strip_prefix(&format!("{space}/"));
         let parts: Vec<&str> = rest.unwrap_or_default().splitn(3, '/').collect();
         let [did, collection, rkey] = parts[..] else {
             return Err(not_found("not a record in this space"));
@@ -118,11 +116,12 @@ pub async fn list_space_records(
             .store
             .indexed_one(&space, did, &format!("{collection}/{rkey}"))
             .map_err(internal)?;
-        let records: Vec<Value> = one.iter().filter(|r| !hidden(r)).map(view).collect();
-        return Ok(Json(json!({ "records": records })));
+        let records = one.iter().filter(|r| !hidden(r)).map(view);
+        let records = records.collect::<Result<_, _>>()?;
+        return Ok(list_space_records::Output::new(records));
     }
-    let collection = p.get("collection").map(String::as_str);
-    let mut before = match p.get("cursor") {
+    let collection = p.collection.as_ref().map(|c| c.as_str());
+    let mut before = match &p.cursor {
         None => None,
         Some(c) => Some(
             c.parse::<i64>()
@@ -130,8 +129,9 @@ pub async fn list_space_records(
         ),
     };
     let wanted = p
-        .get("field")
-        .map(|f| (f.as_str(), p.get("equals").map_or("", String::as_str)));
+        .field
+        .as_deref()
+        .map(|f| (f, p.equals.as_deref().unwrap_or_default()));
     let mut records = Vec::new();
     let mut cursor = None;
     // A page of what matches: read on through the index until it is full.
@@ -146,9 +146,9 @@ pub async fn list_space_records(
             if hidden(r) {
                 continue;
             }
-            let shown = view(r);
+            let shown = view(r)?;
             let matches = wanted.is_none_or(|(field, equals)| {
-                at_path(&shown["value"], field).is_some_and(|v| text_of(v) == equals)
+                at_path(&shown.value, field).is_some_and(|v| text_of(v) == equals)
             });
             if matches {
                 records.push(shown);
@@ -162,20 +162,24 @@ pub async fn list_space_records(
             break;
         }
     }
-    Ok(Json(paged(json!({ "records": records }), cursor)))
+    let mut out = list_space_records::Output::new(records);
+    out.cursor = cursor;
+    Ok(out)
 }
 
 /// A picture or file in one of the group's spaces, read from whoever wrote
 /// it, as the space's authority: a page never reaches anyone's own
 /// server for it. Served as a download.
+/// Its CID, as the lexicon's check holds it, may be one atproto does not
+/// bless (version 0, say): `InvalidRequest`.
 pub async fn get_space_blob(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
-    headers: HeaderMap,
-) -> Result<Response, Error> {
-    let (group, space) = readable(&host, &p, &headers, "getSpaceBlob").await?;
-    let repo = param(&p, "repo")?;
-    let cid = Cid::parse(param(&p, "cid")?).map_err(|e| invalid(format!("cid: {e}")))?;
+    Extension(Member(me)): Extension<Member>,
+    Params(p): Params<get_space_blob::Params>,
+) -> Result<Reply<Raw>, Error> {
+    let (group, space) = readable(&host, &me, p.group.as_str(), &p.space)?;
+    let repo = p.repo.as_str();
+    let cid = Cid::parse(p.cid.as_str()).map_err(|e| invalid(format!("cid: {e}")))?;
     // One the group has taken down is not served, as though not there.
     let down = host.taken_down(&group, &space).map_err(internal)?;
     let gone = host.file_taken_down(&down, &space, repo, &cid);
@@ -189,17 +193,10 @@ pub async fn get_space_blob(
 
 /// A file of a space's, as the host serves it: its own type, and nothing
 /// in it run, kept by the browser that asked and no cache between.
-pub(crate) fn served(mime: String, bytes: Vec<u8>) -> Response {
-    let headers = [
-        (header::CONTENT_TYPE, mime),
-        (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
-        (
-            header::CONTENT_SECURITY_POLICY,
-            "default-src 'none'; sandbox".to_string(),
-        ),
-        (header::CACHE_CONTROL, "private, max-age=3600".to_string()),
-    ];
-    (headers, bytes).into_response()
+pub(crate) fn served(mime: String, bytes: Vec<u8>) -> Reply<Raw> {
+    let reply = sandboxed(Reply::bytes(mime, bytes));
+    let kept = HeaderValue::from_static("private, max-age=3600");
+    reply.header(header::CACHE_CONTROL, kept)
 }
 
 impl Host {
@@ -241,7 +238,9 @@ impl Host {
         let credential = self.own_credential(group, space).ok()?;
         // What the writer sent must be the file asked for.
         let blob = space::get_blob(&at, &credential, repo, cid).await.ok()?;
-        let mime = blob.mime_type.unwrap_or("application/octet-stream".into());
+        // A type its server sent empty is none, as the reference reads one.
+        let mime = blob.mime_type.filter(|m| !m.is_empty());
+        let mime = mime.unwrap_or("application/octet-stream".into());
         Some((mime, blob.bytes.to_vec()))
     }
 }

@@ -588,7 +588,9 @@ async fn the_space_methods_refuse_as_atproto_refuses() {
         .call(&h, "com.atproto.space.removeWriter", token, Some(&body))
         .await;
     assert_eq!(said.error(), (400, "InvalidRequest"));
-    // A query's input is read before who asks it.
+    // Who asks a query is checked before what they asked, as the
+    // reference checks its caller first: no one, asking for no space, is
+    // refused for who asks.
     for nsid in [
         "space.getSpace",
         "memberspace.listMembers",
@@ -597,7 +599,7 @@ async fn the_space_methods_refuse_as_atproto_refuses() {
     ] {
         let url = format!("{}/xrpc/com.atproto.{nsid}?space=nope", h.url);
         let said = app.said(h.http.get(url)).await;
-        assert_eq!(said.error(), (400, "InvalidRequest"), "{nsid}");
+        assert_eq!(said.error(), (401, "AuthMissing"), "{nsid}");
         let url = format!("{}/xrpc/com.atproto.{nsid}?space={forum}", h.url);
         let said = app.said(h.http.get(url)).await;
         assert_eq!(said.error(), (401, "AuthMissing"), "{nsid}");

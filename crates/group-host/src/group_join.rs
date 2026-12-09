@@ -12,24 +12,27 @@
 //! ask again and the group need not say.
 
 use crate::Host;
-use crate::api::{Params, invalid_cursor, page, paged, param};
+use crate::api::invalid_cursor;
 use crate::group::meta_space;
-use crate::group_api::{doing, group_of, signed_in};
+use crate::group_api::{Doer, Member, group_of};
 use crate::group_invites::invite_uri;
 use crate::group_members::Members;
-use crate::oauth_resource::Refusal;
-use crate::rbac::{INTERNAL, NS};
+use crate::rbac::NS;
+use crate::schema::org::atgrp::internal::get_join_request;
+use crate::schema::org::atgrp::{
+    cancel_join_request, defs, deny_join_request, list_join_requests, request_join,
+};
 use crate::store::JoinRequest;
-use crate::time::{iso, now_millis};
+use crate::time::now_millis;
 use crate::xrpc::internal;
+use atproto::lex::{kept, typed};
 use atproto_server::Error;
-use axum::Json;
-use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode};
-use serde_json::{Value, json};
+use atproto_server::lexicon::Params;
+use atproto_server::methods::Sent;
+use axum::Extension;
+use axum::extract::State;
+use axum::http::StatusCode;
 use std::sync::Arc;
-
-type Answer = Result<Json<Value>, Error>;
 
 fn bad(error: &'static str, message: impl Into<String>) -> Error {
     Error::new(StatusCode::BAD_REQUEST, error, message)
@@ -40,24 +43,23 @@ fn no_request() -> Error {
 }
 
 /// A request as the lexicons' `joinRequest` has it.
-pub fn request_view(r: &JoinRequest) -> Value {
-    let mut view = json!({"member": r.did, "createdAt": iso(r.created_at)});
-    if let Some(message) = &r.message {
-        view["message"] = json!(message);
-    }
-    view
+pub(crate) fn join_request(r: &JoinRequest) -> Result<defs::JoinRequest, Error> {
+    let at = atproto::format::Datetime::from_millis(r.created_at);
+    let mut view = defs::JoinRequest::new(kept(&r.did)?, at);
+    view.message = r.message.clone();
+    Ok(view)
 }
 
 /// `did` admitted to `group` with its default roles, a request they made
 /// before waiting no more: the answer, naming their membership.
-async fn admitted(members: &Members<'_>, did: &str) -> Answer {
+async fn admitted(members: &Members<'_>, did: &str) -> Result<request_join::Output, Error> {
     let roles = members.default_roles()?;
     let membership = members.put_membership(did, &roles).await?;
     let decided = members.host.store.decide(&members.group, did);
     decided.map_err(internal)?;
-    Ok(Json(
-        json!({"status": "admitted", "membership": membership}),
-    ))
+    let mut out = request_join::Output::new("admitted".into());
+    out.membership = Some(typed(membership)?);
+    Ok(out)
 }
 
 /// Asks to join: admitted at once to a group open to all, queued for one
@@ -67,23 +69,24 @@ async fn admitted(members: &Members<'_>, did: &str) -> Answer {
 /// that is not open, with that request.
 pub async fn request_join(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let me = signed_in(&host, &headers, &format!("{NS}.requestJoin")).await?;
+    Extension(Member(me)): Extension<Member>,
+    Sent(input): Sent<request_join::Input>,
+) -> Result<request_join::Output, Error> {
     host.spend(&crate::limits::JOINS, &me, 1)?;
-    let group = body["group"].as_str().expect("its lexicon requires it");
+    let group = input.group.as_str();
     group_of(&host, group)?;
     host.active(group)?;
     let members = Members::of(&host, group)?;
     if let Some(membership) = members.membership_ref(&me)? {
-        return Ok(Json(
-            json!({"status": "admitted", "membership": membership}),
-        ));
+        let mut out = request_join::Output::new("admitted".into());
+        out.membership = Some(typed(membership)?);
+        return Ok(out);
     }
     let waiting = host.waiting_invite(group, &me).await?;
-    if let Some(named) = body["invite"].as_str()
-        && waiting.as_ref().is_none_or(|w| invite_uri(w) != named)
+    if let Some(named) = &input.invite
+        && waiting
+            .as_ref()
+            .is_none_or(|w| invite_uri(w) != named.as_str())
     {
         return Err(bad(
             "InvalidInvite",
@@ -106,52 +109,50 @@ pub async fn request_join(
         return admitted(&members, &me).await;
     }
     let pending = |asked: Option<JoinRequest>| {
-        let request = request_view(&asked.expect("a request waiting"));
-        Json(json!({"status": "pending", "request": request}))
+        let mut out = request_join::Output::new("pending".into());
+        out.request = Some(join_request(&asked.expect("a request waiting"))?);
+        Ok(out)
     };
     let asked = host.store.asked(group, &me).map_err(internal)?;
     if asked.is_some() {
-        return Ok(pending(asked));
+        return pending(asked);
     }
     if config["joinPolicy"] == "invite" {
         return Err(bad("JoinClosed", "this group joins by invite"));
     }
-    let message = body["message"].as_str();
     host.store
-        .ask(group, &me, message, now_millis())
+        .ask(group, &me, input.message.as_deref(), now_millis())
         .map_err(internal)?;
     let asked = host.store.asked(group, &me).map_err(internal)?;
-    Ok(pending(asked))
+    pending(asked)
 }
 
 /// The caller's own request to join, while it waits.
 pub async fn get_join_request(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
-    headers: HeaderMap,
-) -> Answer {
-    let me = signed_in(&host, &headers, &format!("{INTERNAL}.getJoinRequest")).await?;
-    let group = param(&p, "group")?;
+    Extension(Member(me)): Extension<Member>,
+    Params(p): Params<get_join_request::Params>,
+) -> Result<get_join_request::Output, Error> {
+    let group = p.group.as_str();
     group_of(&host, group)?;
     let asked = host.store.asked(group, &me).map_err(internal)?;
-    Ok(Json(match asked {
-        Some(r) => json!({ "request": request_view(&r) }),
-        None => json!({}),
-    }))
+    let mut out = get_join_request::Output::new();
+    out.request = asked.as_ref().map(join_request).transpose()?;
+    Ok(out)
 }
 
 /// The requests waiting to join, newest first, for one holding `admit`,
 /// or an app signed in as the group with its `rpc:` scope.
 pub async fn list_join_requests(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, Refusal> {
-    let lxm = format!("{NS}.listJoinRequests");
-    let asked = p.get("group").map(String::as_str);
-    let (group, _) = doing(&host, &headers, "GET", &lxm, asked, "admit").await?;
-    let limit = page(&p, 50, 100)?;
-    let before = match p.get("cursor") {
+    Extension(doer): Extension<Doer>,
+    Params(p): Params<list_join_requests::Params>,
+) -> Result<list_join_requests::Output, Error> {
+    let lxm = list_join_requests::NSID;
+    let asked = p.group.as_ref().map(|g| g.as_str());
+    let (group, _) = doer.doing(&host, lxm, asked, "admit")?;
+    let limit = u32::try_from(p.limit).expect("the lexicon bounds it");
+    let before = match p.cursor {
         None => None,
         Some(c) => Some(c.parse::<i64>().map_err(|_| invalid_cursor())?),
     };
@@ -160,39 +161,39 @@ pub async fn list_join_requests(
         .last()
         .filter(|_| waiting.len() == limit as usize)
         .map(|r| r.seq.to_string());
-    let requests: Vec<Value> = waiting.iter().map(request_view).collect();
-    Ok(Json(paged(json!({ "requests": requests }), cursor)))
+    let requests = waiting.iter().map(join_request);
+    let mut out = list_join_requests::Output::new(requests.collect::<Result<_, _>>()?);
+    out.cursor = cursor;
+    Ok(out)
 }
 
 /// Turns down one who asked, for one holding `admit`, or an app signed in
 /// as the group with its `rpc:` scope. They may ask again.
 pub async fn deny_join_request(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, Refusal> {
-    let lxm = format!("{NS}.denyJoinRequest");
-    let asked = body["group"].as_str();
-    let (group, _) = doing(&host, &headers, "POST", &lxm, asked, "admit").await?;
-    let did = body["member"].as_str().expect("its lexicon requires it");
-    let decided = host.store.decide(&group, did);
+    Extension(doer): Extension<Doer>,
+    Sent(input): Sent<deny_join_request::Input>,
+) -> Result<(), Error> {
+    let lxm = deny_join_request::NSID;
+    let asked = input.group.as_ref().map(|g| g.as_str());
+    let (group, _) = doer.doing(&host, lxm, asked, "admit")?;
+    let decided = host.store.decide(&group, input.member.as_str());
     if !decided.map_err(internal)? {
-        return Err(no_request().into());
+        return Err(no_request());
     }
-    Ok(Json(json!({})))
+    Ok(())
 }
 
 /// Withdraws the caller's own request to join.
 pub async fn cancel_join_request(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let me = signed_in(&host, &headers, &format!("{NS}.cancelJoinRequest")).await?;
-    let group = body["group"].as_str().expect("its lexicon requires it");
+    Extension(Member(me)): Extension<Member>,
+    Sent(input): Sent<cancel_join_request::Input>,
+) -> Result<(), Error> {
+    let group = input.group.as_str();
     group_of(&host, group)?;
     if !host.store.decide(group, &me).map_err(internal)? {
         return Err(no_request());
     }
-    Ok(Json(json!({})))
+    Ok(())
 }

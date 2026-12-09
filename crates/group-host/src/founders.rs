@@ -7,25 +7,29 @@
 //! as they are, and disabling a code the founders it admitted.
 
 use crate::Host;
-use crate::admin::operator;
-use crate::api::{Params, invalid, page, paged};
-use crate::group_api::{for_host, signed_in};
-use crate::rbac::INTERNAL;
+use crate::admin::Operator;
+use crate::api::invalid;
+use crate::group_api::{Member, for_host};
+use crate::schema::org::atgrp::internal::{
+    add_founder, create_invite_code, disable_invite_code, list_founders, list_invite_codes,
+    redeem_admission, redeem_invite_code, remove_founder,
+};
 use crate::store::Store;
-use crate::time::{iso, now_millis};
+use crate::time::now_millis;
 use crate::xrpc::internal;
 use anyhow::Result;
+use atproto::format::Datetime;
+use atproto::lex::kept;
 use atproto::{jose, service_auth};
 use atproto_client::service_auth::verify_with;
 use atproto_server::Error;
-use axum::Json;
-use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use atproto_server::lexicon::Params;
+use atproto_server::methods::Sent;
+use axum::Extension;
+use axum::extract::State;
+use axum::http::StatusCode;
 use rusqlite::{OptionalExtension, params};
-use serde_json::{Value, json};
 use std::sync::Arc;
-
-type Answer = Result<Json<Value>, Error>;
 
 /// Someone the host starts groups for, as it admitted them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,8 +191,7 @@ impl Store {
 
 /// A code as someone typed it: without the spaces around it, in lower
 /// case, as the host makes them.
-fn typed(body: &Value) -> String {
-    let code = body["code"].as_str().expect("its lexicon requires it");
+fn as_made(code: &str) -> String {
     code.trim().to_lowercase()
 }
 
@@ -216,8 +219,8 @@ pub fn new_code(public_url: &str) -> String {
 
 /// Where a page of a list begins: after the cursor the last page gave, or
 /// at the newest.
-fn before(p: &Params) -> Result<i64, Error> {
-    match p.get("cursor") {
+fn before(cursor: Option<&str>) -> Result<i64, Error> {
+    match cursor {
         None => Ok(i64::MAX),
         Some(c) => c.parse().map_err(|_| invalid("a cursor this host gave")),
     }
@@ -236,23 +239,22 @@ fn page_of<T>(mut rows: Vec<T>, limit: usize, id: impl Fn(&T) -> i64) -> (Vec<T>
 /// nothing is spent for a caller the host starts groups for already.
 pub async fn redeem_invite_code(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let me = signed_in(&host, &headers, &format!("{INTERNAL}.redeemInviteCode")).await?;
+    Extension(Member(me)): Extension<Member>,
+    Sent(input): Sent<redeem_invite_code::Input>,
+) -> Result<redeem_invite_code::Output, Error> {
     if host.founds_anyway(&me) {
-        return Ok(Json(json!({})));
+        return Ok(redeem_invite_code::Output::new());
     }
     let redeemed = host
         .store
-        .redeem_invite_code(&typed(&body), &me, now_millis());
+        .redeem_invite_code(&as_made(&input.code), &me, now_millis());
     if !redeemed.map_err(internal)? {
         return Err(invalid_code(
             "no such invite code, or it is disabled or used up, or you used it before",
         ));
     }
     tracing::info!(did = me, "founder admitted by an invite code");
-    Ok(Json(json!({})))
+    Ok(redeem_invite_code::Output::new())
 }
 
 /// The method an admission is for, as its `lxm` names it.
@@ -291,12 +293,10 @@ async fn admission(host: &Host, token: &str) -> Result<(String, String), Error> 
 /// already; either way, it answers who vouched.
 pub async fn redeem_admission(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let me = signed_in(&host, &headers, ADMISSION).await?;
-    let token = body["token"].as_str().expect("its lexicon requires it");
-    let (issuer, sub) = admission(&host, token).await?;
+    Extension(Member(me)): Extension<Member>,
+    Sent(input): Sent<redeem_admission::Input>,
+) -> Result<redeem_admission::Output, Error> {
+    let (issuer, sub) = admission(&host, &input.token).await?;
     if sub != me {
         return Err(Error::new(
             StatusCode::BAD_REQUEST,
@@ -309,125 +309,121 @@ pub async fn redeem_admission(
         added.map_err(internal)?;
         tracing::info!(did = me, issuer, "founder admitted by an app");
     }
-    Ok(Json(json!({ "issuer": issuer })))
+    Ok(redeem_admission::Output::new(kept(&issuer)?))
 }
 
 /// Makes an invite code admitting `useCount` people.
 pub async fn create_invite_code(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let me = operator(&host, &headers, &format!("{INTERNAL}.createInviteCode")).await?;
-    let uses = body["useCount"].as_i64().expect("its lexicon requires it");
+    Extension(Operator(me)): Extension<Operator>,
+    Sent(input): Sent<create_invite_code::Input>,
+) -> Result<create_invite_code::Output, Error> {
+    let uses = input.use_count;
     let code = new_code(&host.config.public_url);
     let made = host
         .store
         .create_invite_code(&code, uses, &me, now_millis());
     made.map_err(internal)?;
     tracing::info!(did = me, uses, "invite code made");
-    Ok(Json(json!({ "code": code })))
+    Ok(create_invite_code::Output::new(code))
 }
 
 /// Stops an invite code admitting anyone more.
 pub async fn disable_invite_code(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let me = operator(&host, &headers, &format!("{INTERNAL}.disableInviteCode")).await?;
-    let disabled = host.store.disable_invite_code(&typed(&body));
+    Extension(Operator(me)): Extension<Operator>,
+    Sent(input): Sent<disable_invite_code::Input>,
+) -> Result<disable_invite_code::Output, Error> {
+    let disabled = host.store.disable_invite_code(&as_made(&input.code));
     if !disabled.map_err(internal)? {
         return Err(invalid_code("no such invite code"));
     }
     tracing::info!(did = me, "invite code disabled");
-    Ok(Json(json!({})))
+    Ok(disable_invite_code::Output::new())
 }
 
 /// The invite codes made, newest first, with who used each.
 pub async fn list_invite_codes(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Query(p): Query<Params>,
-) -> Answer {
-    operator(&host, &headers, &format!("{INTERNAL}.listInviteCodes")).await?;
-    let limit = page(&p, 50, 100)? as usize;
-    let rows = host.store.invite_codes(before(&p)?, limit + 1);
+    Extension(_): Extension<Operator>,
+    Params(p): Params<list_invite_codes::Params>,
+) -> Result<list_invite_codes::Output, Error> {
+    let limit = usize::try_from(p.limit).expect("the lexicon bounds it");
+    let rows = host
+        .store
+        .invite_codes(before(p.cursor.as_deref())?, limit + 1);
     let (codes, cursor) = page_of(rows.map_err(internal)?, limit, |c| c.id);
-    let codes: Vec<Value> = codes
-        .iter()
-        .map(|c| {
-            let uses: Vec<Value> = c
-                .uses
-                .iter()
-                .map(|(by, at)| json!({"usedBy": by, "usedAt": iso(*at)}))
-                .collect();
-            json!({
-                "code": c.code,
-                "useCount": c.use_count,
-                "disabled": c.disabled,
-                "createdBy": c.created_by,
-                "createdAt": iso(c.created_at),
-                "uses": uses,
-            })
-        })
-        .collect();
-    Ok(Json(paged(json!({ "codes": codes }), cursor)))
+    let mut listed = Vec::new();
+    for c in codes {
+        let mut uses = Vec::new();
+        for (by, at) in &c.uses {
+            uses.push(list_invite_codes::Use::new(
+                kept(by)?,
+                Datetime::from_millis(*at),
+            ));
+        }
+        listed.push(list_invite_codes::InviteCode::new(
+            c.code,
+            c.use_count,
+            c.disabled,
+            kept(&c.created_by)?,
+            Datetime::from_millis(c.created_at),
+            uses,
+        ));
+    }
+    let mut out = list_invite_codes::Output::new(listed);
+    out.cursor = cursor;
+    Ok(out)
 }
 
 /// Makes someone a founder, with no code.
 pub async fn add_founder(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let me = operator(&host, &headers, &format!("{INTERNAL}.addFounder")).await?;
-    let did = body["did"].as_str().expect("its lexicon requires it");
+    Extension(Operator(me)): Extension<Operator>,
+    Sent(input): Sent<add_founder::Input>,
+) -> Result<add_founder::Output, Error> {
+    let did = input.did.as_str();
     let added = host.store.add_founder(did, &me, now_millis());
     added.map_err(internal)?;
     tracing::info!(did = me, founder = did, "founder added");
-    Ok(Json(json!({})))
+    Ok(add_founder::Output::new())
 }
 
 /// Stops starting groups for someone; their groups stay.
 pub async fn remove_founder(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let me = operator(&host, &headers, &format!("{INTERNAL}.removeFounder")).await?;
-    let did = body["did"].as_str().expect("its lexicon requires it");
+    Extension(Operator(me)): Extension<Operator>,
+    Sent(input): Sent<remove_founder::Input>,
+) -> Result<remove_founder::Output, Error> {
+    let did = input.did.as_str();
     host.store.remove_founder(did).map_err(internal)?;
     tracing::info!(did = me, founder = did, "founder removed");
-    Ok(Json(json!({})))
+    Ok(remove_founder::Output::new())
 }
 
 /// The founders admitted, newest first, and how.
 pub async fn list_founders(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Query(p): Query<Params>,
-) -> Answer {
-    operator(&host, &headers, &format!("{INTERNAL}.listFounders")).await?;
-    let limit = page(&p, 50, 100)? as usize;
-    let rows = host.store.founders(before(&p)?, limit + 1);
+    Extension(_): Extension<Operator>,
+    Params(p): Params<list_founders::Params>,
+) -> Result<list_founders::Output, Error> {
+    let limit = usize::try_from(p.limit).expect("the lexicon bounds it");
+    let rows = host.store.founders(before(p.cursor.as_deref())?, limit + 1);
     let (founders, cursor) = page_of(rows.map_err(internal)?, limit, |f| f.id);
     let views = host
         .actor_views(founders.iter().map(|f| f.did.as_str()))
         .await;
-    let founders: Vec<Value> = founders
-        .iter()
-        .map(|f| {
-            let mut view = views[&f.did].clone();
-            view["admittedAt"] = json!(iso(f.admitted_at));
-            if let Some(by) = &f.admitted_by {
-                view["admittedBy"] = json!(by);
-            }
-            if let Some(code) = &f.invite_code {
-                view["inviteCode"] = json!(code);
-            }
-            view
-        })
-        .collect();
-    Ok(Json(paged(json!({ "founders": founders }), cursor)))
+    let mut listed = Vec::new();
+    for f in founders {
+        let actor = &views[&f.did];
+        let at = Datetime::from_millis(f.admitted_at);
+        let mut founder = list_founders::Founder::new(actor.did.clone(), at);
+        founder.handle = actor.handle.clone();
+        founder.admitted_by = f.admitted_by.as_deref().map(kept).transpose()?;
+        founder.invite_code = f.invite_code;
+        listed.push(founder);
+    }
+    let mut out = list_founders::Output::new(listed);
+    out.cursor = cursor;
+    Ok(out)
 }

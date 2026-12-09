@@ -1,0 +1,422 @@
+{
+  "version": 2,
+  "lexicons": [
+    "app.bsky.actor.defs",
+    "app.bsky.actor.getPreferences",
+    "app.bsky.actor.putPreferences",
+    "app.bsky.embed.defs",
+    "app.bsky.embed.external",
+    "app.bsky.embed.gallery",
+    "app.bsky.embed.images",
+    "app.bsky.embed.record",
+    "app.bsky.embed.recordWithMedia",
+    "app.bsky.embed.video",
+    "app.bsky.feed.defs",
+    "app.bsky.feed.postgate",
+    "app.bsky.feed.threadgate",
+    "app.bsky.graph.defs",
+    "app.bsky.labeler.defs",
+    "app.bsky.notification.defs",
+    "app.bsky.richtext.facet",
+    "com.atproto.admin.defs",
+    "com.atproto.identity.resolveHandle",
+    "com.atproto.label.defs",
+    "com.atproto.label.record",
+    "com.atproto.managedspace.policy",
+    "com.atproto.memberspace.defs",
+    "com.atproto.memberspace.listMembers",
+    "com.atproto.memberspace.member",
+    "com.atproto.memberspace.policy",
+    "com.atproto.memberspace.putMembers",
+    "com.atproto.memberspace.removeMembers",
+    "com.atproto.moderation.defs",
+    "com.atproto.personalspace.policy",
+    "com.atproto.repo.applyWrites",
+    "com.atproto.repo.createRecord",
+    "com.atproto.repo.defs",
+    "com.atproto.repo.deleteRecord",
+    "com.atproto.repo.describeRepo",
+    "com.atproto.repo.getRecord",
+    "com.atproto.repo.listRecords",
+    "com.atproto.repo.putRecord",
+    "com.atproto.repo.strongRef",
+    "com.atproto.repo.uploadBlob",
+    "com.atproto.server.createSession",
+    "com.atproto.server.defs",
+    "com.atproto.server.deleteSession",
+    "com.atproto.server.describeServer",
+    "com.atproto.server.getServiceAuth",
+    "com.atproto.server.getSession",
+    "com.atproto.server.refreshSession",
+    "com.atproto.space.applyWrites",
+    "com.atproto.space.authorizeSpaceSync",
+    "com.atproto.space.clearRecords",
+    "com.atproto.space.createRecord",
+    "com.atproto.space.createSpace",
+    "com.atproto.space.defs",
+    "com.atproto.space.deleteRecord",
+    "com.atproto.space.deleteSpace",
+    "com.atproto.space.exportSpaceMeta",
+    "com.atproto.space.getBlob",
+    "com.atproto.space.getDelegationToken",
+    "com.atproto.space.getLatestCommit",
+    "com.atproto.space.getRecord",
+    "com.atproto.space.getRepo",
+    "com.atproto.space.getSpace",
+    "com.atproto.space.importRepo",
+    "com.atproto.space.importSpaceMeta",
+    "com.atproto.space.listBlobs",
+    "com.atproto.space.listRecords",
+    "com.atproto.space.listRepoOps",
+    "com.atproto.space.listSpaces",
+    "com.atproto.space.listWriters",
+    "com.atproto.space.notifyCredentialsRevoked",
+    "com.atproto.space.notifyRepoUpdate",
+    "com.atproto.space.policy",
+    "com.atproto.space.putRecord",
+    "com.atproto.space.removeWriter",
+    "com.atproto.space.updateSpace",
+    "com.atproto.sync.getBlob",
+    "com.atproto.sync.getLatestCommit",
+    "com.atproto.sync.getRecord",
+    "com.atproto.sync.getRepo",
+    "com.atproto.sync.getRepoStatus",
+    "com.atproto.sync.listBlobs",
+    "com.atproto.sync.listRepos",
+    "com.atproto.sync.subscribeRepos"
+  ],
+  "resolutions": {
+    "app.bsky.actor.defs": {
+      "uri": "file://./lexicons/upstream/app/bsky/actor/defs.json",
+      "cid": "bafyreidyjvyaakb5qtem5ibd7zv4djynlgihcd3qpchr65pilvlx6oo2yu"
+    },
+    "app.bsky.actor.getPreferences": {
+      "uri": "file://./lexicons/upstream/app/bsky/actor/getPreferences.json",
+      "cid": "bafyreiftuoh6n5npkyelejxbzettltmgl46xm3qot5nkn7lm365ej2ahii"
+    },
+    "app.bsky.actor.putPreferences": {
+      "uri": "file://./lexicons/upstream/app/bsky/actor/putPreferences.json",
+      "cid": "bafyreietfhhwbwb3ltcffsonhw5p62z233frhe6edls67su5a3evqrykju"
+    },
+    "app.bsky.embed.defs": {
+      "uri": "file://./lexicons/upstream/app/bsky/embed/defs.json",
+      "cid": "bafyreia42uud4qil67wknywzbxfyxc3b7woewsii54cakq2ould3ldetei"
+    },
+    "app.bsky.embed.external": {
+      "uri": "file://./lexicons/upstream/app/bsky/embed/external.json",
+      "cid": "bafyreidhctlel6ogjn5tamcdtuviu7rtdezt6ern7pkubpcin2actwxbym"
+    },
+    "app.bsky.embed.gallery": {
+      "uri": "file://./lexicons/upstream/app/bsky/embed/gallery.json",
+      "cid": "bafyreia4tixag4sadkirfo63qfma6fz3ifbqanify4e6ce6swkl5lwjnfq"
+    },
+    "app.bsky.embed.images": {
+      "uri": "file://./lexicons/upstream/app/bsky/embed/images.json",
+      "cid": "bafyreifw77mkqkzlvm5csjwutkrnaivsjvlhg2qxdlwwabqpahlyyjrpwi"
+    },
+    "app.bsky.embed.record": {
+      "uri": "file://./lexicons/upstream/app/bsky/embed/record.json",
+      "cid": "bafyreiapx2wu6p4ydvx5l2krhy6lgyh25m5btcnqou47dbw4adearedkem"
+    },
+    "app.bsky.embed.recordWithMedia": {
+      "uri": "file://./lexicons/upstream/app/bsky/embed/recordWithMedia.json",
+      "cid": "bafyreidszvpeqf7copdmowm4ln4eyhahlqxktlvootjjjdmtkwy6s62jya"
+    },
+    "app.bsky.embed.video": {
+      "uri": "file://./lexicons/upstream/app/bsky/embed/video.json",
+      "cid": "bafyreihoxb7lvczityqcv2s5od3rllmkee7tn3m4qg6wn34kd6m45p6v24"
+    },
+    "app.bsky.feed.defs": {
+      "uri": "file://./lexicons/upstream/app/bsky/feed/defs.json",
+      "cid": "bafyreigqymem5fqdg3u2aj7rfvmt2j4cmuqjjk4nsx6ft6dq6xcyv2gdkq"
+    },
+    "app.bsky.feed.postgate": {
+      "uri": "file://./lexicons/upstream/app/bsky/feed/postgate.json",
+      "cid": "bafyreiai5efexyluyptv5tbl6kqbqlnneczqzexcqnxmitmulyjfaftgva"
+    },
+    "app.bsky.feed.threadgate": {
+      "uri": "file://./lexicons/upstream/app/bsky/feed/threadgate.json",
+      "cid": "bafyreiht77wd6duduz4yqp62m6dwma5dy7gdihps4g2nd73acfzqlglvdi"
+    },
+    "app.bsky.graph.defs": {
+      "uri": "file://./lexicons/upstream/app/bsky/graph/defs.json",
+      "cid": "bafyreief2f7zpllyicjugbn7faohmnzwujeiytfzj76uckxmrqmtdvechy"
+    },
+    "app.bsky.labeler.defs": {
+      "uri": "file://./lexicons/upstream/app/bsky/labeler/defs.json",
+      "cid": "bafyreicxx5i36v5dbqk5vvfzhnta5gajrvc544mnepux4wksrkid7mw3q4"
+    },
+    "app.bsky.notification.defs": {
+      "uri": "file://./lexicons/upstream/app/bsky/notification/defs.json",
+      "cid": "bafyreifzktxnol5rafjoznauk5j7ub2gsxxm7qjskg3vqmcgn6krrsz55u"
+    },
+    "app.bsky.richtext.facet": {
+      "uri": "file://./lexicons/upstream/app/bsky/richtext/facet.json",
+      "cid": "bafyreidg56eo7zynf6ihz4xb627vwoqf5idnevkmwp7sxc4tijg6xngbu4"
+    },
+    "com.atproto.admin.defs": {
+      "uri": "file://./lexicons/upstream/com/atproto/admin/defs.json",
+      "cid": "bafyreiak73emfcmcmityemkvldgbbvi3dgxszlg6qvm6r73s2qofu3rkc4"
+    },
+    "com.atproto.identity.resolveHandle": {
+      "uri": "file://./lexicons/upstream/com/atproto/identity/resolveHandle.json",
+      "cid": "bafyreihmqiz5zcvbed5ydtu7souaqkmtphzjnzrii6qesczxpixzhy52gu"
+    },
+    "com.atproto.label.defs": {
+      "uri": "file://./lexicons/upstream/com/atproto/label/defs.json",
+      "cid": "bafyreianoilzgo2njqfwuuwcv3trfsvc452wtmmfo4jgfq7ypkkysi2kdi"
+    },
+    "com.atproto.label.record": {
+      "uri": "file://./lexicons/upstream/com/atproto/label/record.json",
+      "cid": "bafyreiekntlzu6pbxk72zsflqrnwu65cjxpwaddvunfcq2w5uhkqjazak4"
+    },
+    "com.atproto.managedspace.policy": {
+      "uri": "file://./lexicons/upstream/com/atproto/managedspace/policy.json",
+      "cid": "bafyreibxc62arav6464xvkevkra2kkq2ffuk4rijrqv5jhmqe2qmn5dxiu"
+    },
+    "com.atproto.memberspace.defs": {
+      "uri": "file://./lexicons/upstream/com/atproto/memberspace/defs.json",
+      "cid": "bafyreibhc4m5u4wccikxsaadw7x2wosxbp75onb3ojq6rvjvtxandkfkmi"
+    },
+    "com.atproto.memberspace.listMembers": {
+      "uri": "file://./lexicons/upstream/com/atproto/memberspace/listMembers.json",
+      "cid": "bafyreifpoqw3sqqzybtbl4lqqxgw5wy2u4274k74vueetsksgwclm3gi2e"
+    },
+    "com.atproto.memberspace.member": {
+      "uri": "file://./lexicons/upstream/com/atproto/memberspace/member.json",
+      "cid": "bafyreigai25aolbvawkunkxm3hqoblb7lxaz4xdrpcalz7q3edwgdl7k6m"
+    },
+    "com.atproto.memberspace.policy": {
+      "uri": "file://./lexicons/upstream/com/atproto/memberspace/policy.json",
+      "cid": "bafyreicee27qdtvxxegh45qg4jxb4dampdiej3h3ojpbxc2dojuwltmw3e"
+    },
+    "com.atproto.memberspace.putMembers": {
+      "uri": "file://./lexicons/upstream/com/atproto/memberspace/putMembers.json",
+      "cid": "bafyreigr7e2wkrmd7xo3msvucztwxfc3v76jwglpbeio2t3lp3ts7mcwbe"
+    },
+    "com.atproto.memberspace.removeMembers": {
+      "uri": "file://./lexicons/upstream/com/atproto/memberspace/removeMembers.json",
+      "cid": "bafyreihruwcsrkcophwa4twd3g3yo3adwcmma4euhoyoygavdhjpewu6vy"
+    },
+    "com.atproto.moderation.defs": {
+      "uri": "file://./lexicons/upstream/com/atproto/moderation/defs.json",
+      "cid": "bafyreibecurmetfii4q7oa7ki5qi2uuaimjqe6phdlxmy3rlypsvvolstm"
+    },
+    "com.atproto.personalspace.policy": {
+      "uri": "file://./lexicons/upstream/com/atproto/personalspace/policy.json",
+      "cid": "bafyreief7vtisztpiva4oonxiookp2y74uhrumflzanesgfmqmbqq5eduq"
+    },
+    "com.atproto.repo.applyWrites": {
+      "uri": "file://./lexicons/upstream/com/atproto/repo/applyWrites.json",
+      "cid": "bafyreigserrq6z46d7vgnxf3m2c4sgld2itq7eyapwfoc7gudfjry3h5ca"
+    },
+    "com.atproto.repo.createRecord": {
+      "uri": "file://./lexicons/upstream/com/atproto/repo/createRecord.json",
+      "cid": "bafyreian2jwdclnou5pwhoy23sous7qzkj5jqzdsnhso7aou26nwt5ziw4"
+    },
+    "com.atproto.repo.defs": {
+      "uri": "file://./lexicons/upstream/com/atproto/repo/defs.json",
+      "cid": "bafyreig6nmxec7j7ph2zx7shaljsugmndy7garsoi7td3x5bird6gllbpa"
+    },
+    "com.atproto.repo.deleteRecord": {
+      "uri": "file://./lexicons/upstream/com/atproto/repo/deleteRecord.json",
+      "cid": "bafyreigptpsppdmu6z2todwq6jbdslnx2s37rghzhieagfgtkhgw77ykh4"
+    },
+    "com.atproto.repo.describeRepo": {
+      "uri": "file://./lexicons/upstream/com/atproto/repo/describeRepo.json",
+      "cid": "bafyreiadrjarwkytntdjfcpjlsrju6avmrvlaqo24u67hdtpaxcj3uoro4"
+    },
+    "com.atproto.repo.getRecord": {
+      "uri": "file://./lexicons/upstream/com/atproto/repo/getRecord.json",
+      "cid": "bafyreiho5nshry2twf7p2emfsxyx22vjidufpef65c7khunteasgdxf37u"
+    },
+    "com.atproto.repo.listRecords": {
+      "uri": "file://./lexicons/upstream/com/atproto/repo/listRecords.json",
+      "cid": "bafyreiex5tdyevi7e4emkgnnngb36koqegu5zqxssnoq5xa4pln22nldau"
+    },
+    "com.atproto.repo.putRecord": {
+      "uri": "file://./lexicons/upstream/com/atproto/repo/putRecord.json",
+      "cid": "bafyreiarzlpc43cmf5zccaomgk5eaujipkgaxnlpyyhg4twbt3zrlzvv64"
+    },
+    "com.atproto.repo.strongRef": {
+      "uri": "file://./lexicons/upstream/com/atproto/repo/strongRef.json",
+      "cid": "bafyreifbx7dk2lqddlzbar7n5sihedkz5b5ganyrbpcme7yyah65iv62ce"
+    },
+    "com.atproto.repo.uploadBlob": {
+      "uri": "file://./lexicons/upstream/com/atproto/repo/uploadBlob.json",
+      "cid": "bafyreiewhhnp2wiprruttkzd7fu52c5wxzkjislb3trn7whhn33aplxdoi"
+    },
+    "com.atproto.server.createSession": {
+      "uri": "file://./lexicons/upstream/com/atproto/server/createSession.json",
+      "cid": "bafyreig3p3umilvktnf5cdlzcfcs46pj5qcqb5tg5vqftlskxmqszhop2i"
+    },
+    "com.atproto.server.defs": {
+      "uri": "file://./lexicons/upstream/com/atproto/server/defs.json",
+      "cid": "bafyreid5wvwnmztjivuvu7j5a6hzch26kdtsx5qs4yup7e2qjoddpwcs4y"
+    },
+    "com.atproto.server.deleteSession": {
+      "uri": "file://./lexicons/upstream/com/atproto/server/deleteSession.json",
+      "cid": "bafyreihf7louq2vhkmswy6qeyrixk2fr52olshivc4mtjkm7v447oljfue"
+    },
+    "com.atproto.server.describeServer": {
+      "uri": "file://./lexicons/upstream/com/atproto/server/describeServer.json",
+      "cid": "bafyreicz4vk2yexjgofg3hu367c3zc2dyin5msn2vo6gamtzroyhpdbuf4"
+    },
+    "com.atproto.server.getServiceAuth": {
+      "uri": "file://./lexicons/upstream/com/atproto/server/getServiceAuth.json",
+      "cid": "bafyreig62bx32vrjvsllzrdmz53dgeck3ngjr2536u7jpp3wuh5zyulovy"
+    },
+    "com.atproto.server.getSession": {
+      "uri": "file://./lexicons/upstream/com/atproto/server/getSession.json",
+      "cid": "bafyreiemqus6i7fomp2pkzqm5772hr52x354ni6sqrumigqga57kgicy2y"
+    },
+    "com.atproto.server.refreshSession": {
+      "uri": "file://./lexicons/upstream/com/atproto/server/refreshSession.json",
+      "cid": "bafyreidba6hc2j7iqdon24oq7xjfdko6qru3yxdgtkhrul5a5ntf5cg2fy"
+    },
+    "com.atproto.space.applyWrites": {
+      "uri": "file://./lexicons/upstream/com/atproto/space/applyWrites.json",
+      "cid": "bafyreigeyanka5svdubo5qpkmdr7j5jm6y3mmzzhmwyuhrkg36y7oj6sem"
+    },
+    "com.atproto.space.authorizeSpaceSync": {
+      "uri": "file://./lexicons/upstream/com/atproto/space/authorizeSpaceSync.json",
+      "cid": "bafyreie4v3dgbpfnxp2wzvrjdxmi2ebcewfpyuaz5ies6rvgi75jhxm5qy"
+    },
+    "com.atproto.space.clearRecords": {
+      "uri": "file://./lexicons/upstream/com/atproto/space/clearRecords.json",
+      "cid": "bafyreiewazkjbblcolxrbbx4nlo275ai3j5xvijicvbirxp6hxmzz67adu"
+    },
+    "com.atproto.space.createRecord": {
+      "uri": "file://./lexicons/upstream/com/atproto/space/createRecord.json",
+      "cid": "bafyreietzls7e4wvzqj7f6adrzfvur34g6duenmqoekidparm5nywhumsu"
+    },
+    "com.atproto.space.createSpace": {
+      "uri": "file://./lexicons/upstream/com/atproto/space/createSpace.json",
+      "cid": "bafyreia235eughpxupi4zu2wm2alcjct3pzkzgakdaeayyg5u3kiimigze"
+    },
+    "com.atproto.space.defs": {
+      "uri": "file://./lexicons/upstream/com/atproto/space/defs.json",
+      "cid": "bafyreiflowwhes7l7k2boa74kqveal5yhncdxtqot4xapvgj72yee2fybm"
+    },
+    "com.atproto.space.deleteRecord": {
+      "uri": "file://./lexicons/upstream/com/atproto/space/deleteRecord.json",
+      "cid": "bafyreigtwlrpetzb7t3ba666uuiy4glvmnbqxbzupk2fseo3iytjrwkktu"
+    },
+    "com.atproto.space.deleteSpace": {
+      "uri": "file://./lexicons/upstream/com/atproto/space/deleteSpace.json",
+      "cid": "bafyreiegxk2fe3be4ocnnxj4xfxuxgygwigmnzyekoqklzkvhki5e3llzi"
+    },
+    "com.atproto.space.exportSpaceMeta": {
+      "uri": "file://./lexicons/upstream/com/atproto/space/exportSpaceMeta.json",
+      "cid": "bafyreihmsjosfmrdu2ivveibt26hikyzh6yrmzxfpsfcm7eq4vjs3vwwgm"
+    },
+    "com.atproto.space.getBlob": {
+      "uri": "file://./lexicons/upstream/com/atproto/space/getBlob.json",
+      "cid": "bafyreidny2kcwhbzjojgc3hjjggq6n7oqm7m2lwzoekbn4mb5fx7ldkxvi"
+    },
+    "com.atproto.space.getDelegationToken": {
+      "uri": "file://./lexicons/upstream/com/atproto/space/getDelegationToken.json",
+      "cid": "bafyreia6rcr3nhm57bf27ixznrphvugkc7rmyy4yukwhyppphyqd7454fi"
+    },
+    "com.atproto.space.getLatestCommit": {
+      "uri": "file://./lexicons/upstream/com/atproto/space/getLatestCommit.json",
+      "cid": "bafyreihgxyzmssneqzfhzkukg3mwicwb5af7uwiifi477o74labyiuknxm"
+    },
+    "com.atproto.space.getRecord": {
+      "uri": "file://./lexicons/upstream/com/atproto/space/getRecord.json",
+      "cid": "bafyreiciqnpetdi3kn4yr7klldlokvlacvokbize22tg4exmzst4fsipdy"
+    },
+    "com.atproto.space.getRepo": {
+      "uri": "file://./lexicons/upstream/com/atproto/space/getRepo.json",
+      "cid": "bafyreibymrtcis4egmyw32rjlois4vzbngt2sbuhf64hgijyjh36j3wiey"
+    },
+    "com.atproto.space.getSpace": {
+      "uri": "file://./lexicons/upstream/com/atproto/space/getSpace.json",
+      "cid": "bafyreibt5jonspofubfedslmgendjlqx752r7zczgrvpligqle4hdxyt44"
+    },
+    "com.atproto.space.importRepo": {
+      "uri": "file://./lexicons/upstream/com/atproto/space/importRepo.json",
+      "cid": "bafyreia6wmqrtwd3k5gvff23bggzq47z3nuq2c4i2k5h2hpxp4lqh67654"
+    },
+    "com.atproto.space.importSpaceMeta": {
+      "uri": "file://./lexicons/upstream/com/atproto/space/importSpaceMeta.json",
+      "cid": "bafyreib3qk4u3sowl3q6gtotg3voby5phcmdshh76qsoouwopqcuknp754"
+    },
+    "com.atproto.space.listBlobs": {
+      "uri": "file://./lexicons/upstream/com/atproto/space/listBlobs.json",
+      "cid": "bafyreigzmkjkh3zsaxazet7ihy7jhh7bi3mok2zsewxhp7ky7zyitys464"
+    },
+    "com.atproto.space.listRecords": {
+      "uri": "file://./lexicons/upstream/com/atproto/space/listRecords.json",
+      "cid": "bafyreiebbgwvucfvwbtcwzjzagxmxkur6jh2axz4hro5gn3wjifn67dswq"
+    },
+    "com.atproto.space.listRepoOps": {
+      "uri": "file://./lexicons/upstream/com/atproto/space/listRepoOps.json",
+      "cid": "bafyreicgmp4t6klouphppridgz6wd6fyfjymlzlxc7sgin5oseobtxmqau"
+    },
+    "com.atproto.space.listSpaces": {
+      "uri": "file://./lexicons/upstream/com/atproto/space/listSpaces.json",
+      "cid": "bafyreifo4ompndojkin5mrf24sz7si625yignwt6uehv6kjsssm6az2qwm"
+    },
+    "com.atproto.space.listWriters": {
+      "uri": "file://./lexicons/upstream/com/atproto/space/listWriters.json",
+      "cid": "bafyreif2r43lwwiobe6asnr66lxh7rc25monaf6srn6jvshjz73c7ysmwu"
+    },
+    "com.atproto.space.notifyCredentialsRevoked": {
+      "uri": "file://./lexicons/upstream/com/atproto/space/notifyCredentialsRevoked.json",
+      "cid": "bafyreif4kbrsenm7zkwuvf5eyjsjizkp6ut3fwvjbfrodxdhruj45sgv34"
+    },
+    "com.atproto.space.notifyRepoUpdate": {
+      "uri": "file://./lexicons/upstream/com/atproto/space/notifyRepoUpdate.json",
+      "cid": "bafyreifb4qui4bv4mbv544fmyohtgyxxfszrveqzv3jlrlwwuzwhdezhzu"
+    },
+    "com.atproto.space.policy": {
+      "uri": "file://./lexicons/upstream/com/atproto/space/policy.json",
+      "cid": "bafyreicfsq53wzv7dqdun4txo4lavx7ht6fvp6fw7oafcf6dhknkd3yrri"
+    },
+    "com.atproto.space.putRecord": {
+      "uri": "file://./lexicons/upstream/com/atproto/space/putRecord.json",
+      "cid": "bafyreidhqc7nmlxowakahezkzjwt7xkovmph62mnr7g7d7z226qjswhxoe"
+    },
+    "com.atproto.space.removeWriter": {
+      "uri": "file://./lexicons/upstream/com/atproto/space/removeWriter.json",
+      "cid": "bafyreibzc26n6psgxe4nlxfafco4n2ibu5yp5iijplviqvlqgwv7nasgom"
+    },
+    "com.atproto.space.updateSpace": {
+      "uri": "file://./lexicons/upstream/com/atproto/space/updateSpace.json",
+      "cid": "bafyreibnjiyowpkppq4xawchcuobj6natdx53todqayz2rdd6kwv5tryti"
+    },
+    "com.atproto.sync.getBlob": {
+      "uri": "file://./lexicons/upstream/com/atproto/sync/getBlob.json",
+      "cid": "bafyreifdvysv4cqey5zcsc6kwvzseu6lrazbkhw2nk7zojkjryqcbxjcp4"
+    },
+    "com.atproto.sync.getLatestCommit": {
+      "uri": "file://./lexicons/upstream/com/atproto/sync/getLatestCommit.json",
+      "cid": "bafyreihapl53y44hsrfyqbxtv7ifodph2hmqhsylhd2q3alwl3awo5655i"
+    },
+    "com.atproto.sync.getRecord": {
+      "uri": "file://./lexicons/upstream/com/atproto/sync/getRecord.json",
+      "cid": "bafyreiaqangr7wierobeonshlwcg6c2n7q6ighuudrrtvjedh5hfwj4oi4"
+    },
+    "com.atproto.sync.getRepo": {
+      "uri": "file://./lexicons/upstream/com/atproto/sync/getRepo.json",
+      "cid": "bafyreiasybkrbueat6mhm7syxspm3wdqs4mbed2vq47yt4awafdobnb2g4"
+    },
+    "com.atproto.sync.getRepoStatus": {
+      "uri": "file://./lexicons/upstream/com/atproto/sync/getRepoStatus.json",
+      "cid": "bafyreicqktondarcqoftzl6kleji2w5q6qwirfbxa3elsg4lzqeedkjg3q"
+    },
+    "com.atproto.sync.listBlobs": {
+      "uri": "file://./lexicons/upstream/com/atproto/sync/listBlobs.json",
+      "cid": "bafyreihqhkdaa5jx33466fjdbwzhylsv7qsxqzz4somnpbhcw5mt3777du"
+    },
+    "com.atproto.sync.listRepos": {
+      "uri": "file://./lexicons/upstream/com/atproto/sync/listRepos.json",
+      "cid": "bafyreiarzlu4gul274w5klq3ws643onjohcv4n4xtsatmshso34ee3njai"
+    },
+    "com.atproto.sync.subscribeRepos": {
+      "uri": "file://./lexicons/upstream/com/atproto/sync/subscribeRepos.json",
+      "cid": "bafyreic6fm5atifiaq67u44dtxc3ufjbq3z7yysryjrzrw37hkb32yajbi"
+    }
+  }
+}

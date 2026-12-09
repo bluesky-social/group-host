@@ -6,6 +6,7 @@
 use anyhow::{Context, Result};
 use atproto::stream::{Body, Frame, RepoEvent};
 use atproto::{Cid, Curve, Keypair, Value, drisl};
+use atproto_sqlite::{Part, Stores};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::BTreeMap;
@@ -622,7 +623,38 @@ pub const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX preference_did ON preference (did, id);
 ",
+    // atproto-sqlite's stores keep what the console's OAuth client keeps:
+    // the requests waiting for the browser to come back, and the sessions
+    // of accounts being moved here. The host's own go: a sign-in waiting
+    // as the host starts begins again, and a move signs in to its account
+    // again.
+    "
+    DROP TABLE console_request;
+    DROP TABLE move_session;
+",
+    // atproto-server's sign-in keeps when each account last signed out of
+    // the console, in atproto-sqlite's sign-outs, which refuse every
+    // cookie of theirs signed before as `console_logout` did.
+    "
+    INSERT INTO atproto_import_signed_out (did, at) SELECT did, at FROM console_logout;
+    DROP TABLE console_logout;
+",
+    // atproto-server's MCP issuer keeps MCP clients' connections, and the
+    // requests waiting on the console's approval page, in atproto-sqlite's
+    // stores. The host's own grants and requests go: an MCP client
+    // connected before authorizes again, as it does when a token is
+    // refused. The clients registered here stay, the issuer's
+    // registrations (`mcp::McpClients`).
+    "
+    DROP TABLE mcp_request;
+    DROP TABLE mcp_grant;
+",
 ];
+
+/// The host's own tables, migrated with atproto-sqlite's stores in one
+/// transaction: the part taking over [`MIGRATIONS`], which a database
+/// from before ran by its `user_version`.
+pub const SCHEMA: Part = Part::new("group_host", MIGRATIONS).adopting_user_version();
 
 const NEW_ACCOUNT: &str = "INSERT INTO account (did, handle, signing_key, kem_key, created_at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (handle) DO NOTHING";
 const PUT_RECORD: &str = "INSERT INTO record (did, collection, rkey, cid, value, rev) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (did, collection, rkey) DO UPDATE SET cid = ?4, value = ?5, rev = ?6";
@@ -777,8 +809,7 @@ const DEACTIVATION: &str = "SELECT at, by, stewards FROM deactivation WHERE did 
 const ACTIVATE: &str = "DELETE FROM deactivation WHERE did = ?1";
 /// What goes with an account, in an order its references allow.
 const FORGET_ACCOUNT: &[&str] = &[
-    "DELETE FROM mcp_grant WHERE grp = ?1",
-    "DELETE FROM mcp_request WHERE grp = ?1",
+    "DELETE FROM atproto_mcp_connection WHERE json_extract(connection, '$.app.group') = ?1",
     "DELETE FROM account_import WHERE did = ?1",
     "DELETE FROM migration_export WHERE did = ?1",
     "DELETE FROM recovery_key WHERE grp = ?1",
@@ -822,6 +853,8 @@ const COLLECTIONS: &str =
 #[derive(Clone)]
 pub struct Store {
     conn: Arc<Mutex<Connection>>,
+    /// atproto-sqlite's stores, on the same connection.
+    stores: Stores,
 }
 
 /// An account the host keeps.
@@ -1158,24 +1191,26 @@ pub(crate) fn migration_functions(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 impl Store {
-    /// The database at `path`, made or brought up to date. `:memory:` for
-    /// one that lasts as long as the process.
+    /// The database at `path`, made or brought up to date with
+    /// atproto-sqlite's stores ([`SCHEMA`]). `:memory:` for one that lasts
+    /// as long as the process.
     pub fn open(path: &Path) -> Result<Store> {
         let opening = format!("opening {}", path.display());
-        let mut conn = Connection::open(path).context(opening)?;
+        let conn = Connection::open(path).context(opening)?;
         conn.pragma_update(None, "journal_mode", "wal")?;
         conn.pragma_update(None, "foreign_keys", true)?;
         migration_functions(&conn)?;
-        let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        let tx = conn.transaction()?;
-        for (i, migration) in (0..).zip(MIGRATIONS).skip(version as usize) {
-            tx.execute_batch(migration)?;
-            tx.pragma_update(None, "user_version", i + 1_i64)?;
-        }
-        tx.commit()?;
-        Ok(Store {
-            conn: Arc::new(Mutex::new(conn)),
-        })
+        let conn = Arc::new(Mutex::new(conn));
+        let stores = Stores::shared(conn.clone())?;
+        stores.migrate(&[SCHEMA])?;
+        Ok(Store { conn, stores })
+    }
+
+    /// atproto-sqlite's stores: the console's requests waiting for the
+    /// browser, when each account last signed out of it, and the sessions
+    /// of accounts being moved here.
+    pub fn stores(&self) -> &Stores {
+        &self.stores
     }
 
     pub(crate) fn conn(&self) -> MutexGuard<'_, Connection> {

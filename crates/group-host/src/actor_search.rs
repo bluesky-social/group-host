@@ -10,12 +10,12 @@
 //! directory's `/export`, read a page at a time and kept for a minute.
 
 use crate::Host;
-use crate::api::Params;
+use crate::schema::org::atgrp::internal::search_actors::{self, Actor};
 use atproto::did;
 use atproto_server::Error;
-use axum::Json;
-use axum::extract::{Query, State};
-use serde_json::{Value, json};
+use atproto_server::lexicon::Params;
+use axum::extract::State;
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -85,7 +85,7 @@ impl Host {
 
     /// Who the directory names whose handle begins with `q`, then whose
     /// handle holds it, shortest first: at most `limit`.
-    async fn in_directory(&self, q: &str, limit: usize) -> Vec<Value> {
+    async fn in_directory(&self, q: &str, limit: usize) -> Vec<Actor> {
         let handles = self.directory_handles().await;
         let mut found: Vec<(bool, &String, &String)> = handles
             .iter()
@@ -95,13 +95,14 @@ impl Host {
         found.sort_by_key(|(later, h, _)| (*later, h.len(), *h));
         let found = found.into_iter().take(limit);
         found
-            .map(|(_, h, d)| json!({"did": d, "handle": h}))
+            .filter_map(|(_, h, d)| Some(Actor::new(d.parse().ok()?, h.parse().ok()?)))
             .collect()
     }
 
     /// Who the typeahead service at `url` says matches `q`: none, when it
-    /// cannot say.
-    async fn asking_service(&self, url: &str, q: &str, limit: usize) -> Vec<Value> {
+    /// cannot say. One it names with no DID, or no handle that is one, is
+    /// left out.
+    async fn asking_service(&self, url: &str, q: &str, limit: usize) -> Vec<Actor> {
         let limit = limit.to_string();
         let asked = self.http.get(url).query(&[("q", q), ("limit", &limit)]);
         let said: Value = match asked.send().await {
@@ -109,36 +110,29 @@ impl Host {
             Err(_) => Value::Null,
         };
         let actors = said["actors"].as_array().into_iter().flatten();
-        let shown = actors.filter(|a| {
-            a["did"].is_string() && a["handle"].as_str().is_some_and(|h| h != "handle.invalid")
-        });
         let kept = |a: &Value| {
-            let mut out = json!({"did": a["did"], "handle": a["handle"]});
-            for key in ["displayName", "avatar"] {
-                if a[key].is_string() {
-                    out[key] = a[key].clone();
-                }
-            }
-            out
+            let did = a["did"].as_str()?.parse().ok()?;
+            let handle = a["handle"].as_str().filter(|h| *h != "handle.invalid")?;
+            let mut actor = Actor::new(did, handle.parse().ok()?);
+            actor.display_name = a["displayName"].as_str().map(String::from);
+            actor.avatar = a["avatar"].as_str().map(str::parse).and_then(Result::ok);
+            Some(actor)
         };
-        shown.map(kept).collect()
+        actors.filter_map(kept).collect()
     }
 }
 
 pub async fn search_actors(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
-) -> Result<Json<Value>, Error> {
-    let q = p
-        .get("q")
-        .map_or("", |q| q.trim().trim_start_matches('@'))
-        .to_ascii_lowercase();
-    // Its lexicon has checked it is a number, from 1 to 25.
-    let limit = p.get("limit").and_then(|l| l.parse().ok()).unwrap_or(6);
+    Params(p): Params<search_actors::Params>,
+) -> Result<search_actors::Output, Error> {
+    let q = p.q.trim().trim_start_matches('@').to_ascii_lowercase();
+    // 1 to 25, as its lexicon holds it.
+    let limit = p.limit as usize;
     let actors = match (q.chars().count() >= 2, host.config.actor_search.as_str()) {
         (false, _) => Vec::new(),
         (true, "plc") => host.in_directory(&q, limit).await,
         (true, url) => host.asking_service(url, &q, limit).await,
     };
-    Ok(Json(json!({ "actors": actors })))
+    Ok(search_actors::Output::new(actors))
 }

@@ -52,13 +52,16 @@ fn asking(app: &App, extra: Json) -> Json {
 #[tokio::test]
 async fn makes_a_group_and_a_session_on_it_for_the_app() {
     let h = start(&[("PROVISIONING_CLIENTS", "*")], false).await;
-    let [alice, ..] = people(&h).await;
+    let [alice, bob, ..] = people(&h).await;
     let app = App::loopback(SCOPE);
     let said = provision(
         &h,
         &app,
         Some(&alice),
-        &asking(&app, json!({"joinPolicy": "invite"})),
+        &asking(
+            &app,
+            json!({"joinPolicy": "invite", "stewards": [{"did": bob.did}]}),
+        ),
     )
     .await;
     assert_eq!(said.status, 200, "{}", said.body);
@@ -71,9 +74,15 @@ async fn makes_a_group_and_a_session_on_it_for_the_app() {
     assert_eq!(session["token_type"], "DPoP");
     assert_eq!(session["sub"], did.as_str());
     assert_eq!(session["scope"], SCOPE);
-    // Alice founded it.
-    let roles = h.host.roles(&did, &alice.did).unwrap();
-    assert!(roles.contains(&"admin".to_string()), "{roles:?}");
+    // Alice founded it, and Bob, its steward, runs it beside her.
+    for who in [&alice, &bob] {
+        let roles = h.host.roles(&did, &who.did).unwrap();
+        assert!(
+            roles.contains(&"admin".to_string()),
+            "{}: {roles:?}",
+            who.did
+        );
+    }
     // Its join policy is the group's config.
     let meta = group_host::group::meta_space(&did);
     let config = h.host.group_record(&did, &meta, "org.atgrp.config", "self");

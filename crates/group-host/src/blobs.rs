@@ -19,9 +19,11 @@ use crate::time::now_millis;
 use crate::xrpc::internal;
 use anyhow::Result;
 use atproto::Cid;
+use atproto::lex::Raw;
 use atproto_server::Error;
+use atproto_server::methods::Reply;
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use rusqlite::OptionalExtension;
 use serde_json::{Value, json};
@@ -185,7 +187,7 @@ pub async fn image(
     let Ok(cid) = Cid::parse(&cid) else {
         return gone();
     };
-    let who = host.console_caller(&headers).ok().flatten();
+    let who = host.console_caller(&headers).await.ok().flatten();
     if !host.may_see(&did, &cid, who.as_deref()).unwrap_or(false) {
         return gone();
     }
@@ -208,4 +210,17 @@ pub async fn image(
         ),
     ];
     (headers, bytes).into_response()
+}
+
+/// `reply`, a blob, answered so a browser neither sniffs nor runs it.
+pub(crate) fn sandboxed(reply: Reply<Raw>) -> Reply<Raw> {
+    reply
+        .header(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        )
+        .header(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("default-src 'none'; sandbox"),
+        )
 }

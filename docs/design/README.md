@@ -46,13 +46,13 @@ under `org.atgrp.internal.*`, and may change.
 
 | Crate or directory | What it is |
 | --- | --- |
-| `atproto`, from [its own repository](https://knotless.dev/chadtmiller.com/atproto) | DRISL and CIDs, keys, the MST, CAR files, PLC operations, service auth, JOSE, lexicon data validation, and the space alpha's set hash, commits, MACs, STAR archives and tokens. It's checked against atproto's interop test vectors and its reference implementation, and published to that repository's Cargo registry. |
+| `atproto`, from [its own repository](https://knotless.dev/chadtmiller.com/atproto) | DRISL and CIDs, keys, the MST, CAR files, PLC operations, service auth, JOSE, lexicon data validation, and the space alpha's set hash, commits, MACs, STAR archives and tokens; and, built on it there, the client (`atproto-client`), XRPC server, sign-in and MCP issuer and tools (`atproto-server`) and SQLite stores (`atproto-sqlite`) the host reaches other servers, answers, signs people and MCP clients in, and keeps sign-ins with, and the Rust made from its lexicons (`atproto-lex`) that its methods are routed by. It's checked against atproto's interop test vectors and its reference implementation, and published to that repository's Cargo registry. |
 | `crates/group-host` | the server, over SQLite. It holds accounts and repos, spaces, membership and roles, OAuth, moderation, moving, and the console's queries. |
 | `crates/group-host-mcp` | the MCP tools, each the twin of an `atgrp` command, and what each call comes to. The host carries a call out as the member who connected an MCP client, and the command carries it out as the person running it. |
 | `crates/atgrp` | a client for group hosts, and the `atgrp` command ([commands](../reference/cli.md)) |
 | `web/` | the console, a SvelteKit app where people start and run groups and approve apps. |
 | `Dockerfile`, `deploy/` | one image of the host, the console and the command, and the compose file that runs it ([deploying](../deploying.md)) |
-| `lexicons/` | the schemas of the records and methods. The host checks every `org.atgrp.*` method's parameters and input against its schema before the handler runs. It also checks a record of our own collections that an app writes as a group before it keeps it. |
+| `lexicons/` | the schemas of the records and methods: ours, and under `upstream` the others' the host answers, as the reference PDS holds them. The host checks every method's parameters and input against its schema before the handler runs. It also checks a record of our own collections that an app writes as a group before it keeps it. |
 | `examples/read-a-group` | an app that reads a group as anyone may, then signs in as the group, as an app built on atproto's TypeScript packages does, and reads its spaces and the host's methods. Its README says how to run it. |
 | `examples/join-a-group` | an app that joins a group for a person, signed in at their own PDS: it makes their inbox, reads the group's invite there, asks the host to let them in, and confirms the membership in their own repo. Its README says how to run it. |
 

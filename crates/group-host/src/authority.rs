@@ -34,6 +34,7 @@ use crate::store::{Notice, Registration, Space, Store, SyncerNotice, SyncerUpdat
 use crate::time::now_millis;
 use crate::xrpc::internal;
 use anyhow::{Context, Result};
+use atproto::format::SpaceRefString;
 use atproto::service_auth::{self, Claims, LIFETIME};
 use atproto::space::SpaceRef;
 use atproto::space_auth::{self, space_host_aud};
@@ -825,18 +826,19 @@ impl Host {
         Ok(())
     }
 
-    /// Whether `body` names a space of `acting`'s group that was deleted,
+    /// Whether `uri` names a space of `acting`'s group that was deleted,
     /// and not made again, for a scope that may delete it: deleting it
-    /// again is done already, and tells no syncer anything.
-    pub fn deleted_already(&self, acting: &Acting, body: &Json) -> Result<bool, Error> {
+    /// again is done already, and tells no syncer anything. One with a
+    /// `#fragment` names no space, and is refused as the deletion is.
+    pub fn deleted_already(&self, acting: &Acting, uri: &SpaceRefString) -> Result<bool, Error> {
         let group = &acting.grant.group;
-        let uri = body["space"].as_str().unwrap_or_default();
-        let space = SpaceRef::parse(uri).ok().filter(|s| &s.authority == group);
-        if !space.is_some_and(|s| acting.permissions.manages(&s, "delete")) {
+        let space = uri.space();
+        let ours = uri.fragment().is_none() && &space.authority == group;
+        if !(ours && acting.permissions.manages(space, "delete")) {
             return Ok(false);
         }
         self.active(group)?;
-        self.store.space_deleted(uri).map_err(internal)
+        self.store.space_deleted(uri.as_str()).map_err(internal)
     }
 
     /// Ends `authority`'s space at `space`: its state and the authority's

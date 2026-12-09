@@ -18,42 +18,34 @@
 //! spend its certificate limits.
 
 use crate::Host;
-use crate::group_api::{group_of, signed_in};
-use crate::rbac::INTERNAL;
+use crate::group_api::{Member, group_of};
+use crate::schema::org::atgrp::internal::{delete_group_domain, put_group_domain};
 use crate::time::now_millis;
 use crate::xrpc::internal;
 use atproto_client::identity::LOOKUP;
 use atproto_server::Error;
-use axum::Json;
+use atproto_server::methods::Sent;
+use axum::Extension;
 use axum::extract::{Query, Request, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use futures::future::OptionFuture;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
-
-type Answer = Result<Json<Value>, Error>;
 
 fn bad(error: &'static str, message: String) -> Error {
     Error::new(StatusCode::BAD_REQUEST, error, message)
 }
 
-/// The group a body names, once its caller of `lxm` may configure it.
-async fn configuring(
-    host: &Host,
-    headers: &HeaderMap,
-    body: &Value,
-    lxm: &str,
-) -> Result<String, Error> {
-    let me = signed_in(host, headers, &format!("{INTERNAL}.{lxm}")).await?;
-    let group = body["group"].as_str().expect("its lexicon requires it");
+/// `group`, once `me` may configure it.
+fn configuring(host: &Host, group: &str, me: &str) -> Result<(), Error> {
     group_of(host, group)?;
-    if !host.may_configure(group, &me)? {
+    if !host.may_configure(group, me)? {
         return Err(crate::group_config::forbidden());
     }
-    Ok(group.to_string())
+    Ok(())
 }
 
 impl Host {
@@ -184,12 +176,13 @@ pub async fn serve(State(host): State<Arc<Host>>, req: Request, next: Next) -> R
 /// this host.
 pub async fn put_group_domain(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let group = configuring(&host, &headers, &body, "putGroupDomain").await?;
-    host.active(&group)?;
-    let Some(domain) = host.own_domain(&group)? else {
+    Extension(Member(me)): Extension<Member>,
+    Sent(input): Sent<put_group_domain::Input>,
+) -> Result<put_group_domain::Output, Error> {
+    let group = input.group.as_str();
+    configuring(&host, group, &me)?;
+    host.active(group)?;
+    let Some(domain) = host.own_domain(group)? else {
         let why = "the group's handle is its address: take a handle on a domain of its own first";
         return Err(bad("NoOwnDomain", why.into()));
     };
@@ -199,21 +192,22 @@ pub async fn put_group_domain(
         );
         return Err(bad("NotReaching", why));
     }
-    let set = host.store.set_domain(&group, Some(&domain), now_millis());
+    let set = host.store.set_domain(group, Some(&domain), now_millis());
     set.map_err(internal)?;
-    Ok(Json(json!({ "domain": domain })))
+    Ok(put_group_domain::Output::new(domain))
 }
 
 /// Serves the group at its address alone again.
 pub async fn delete_group_domain(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let group = configuring(&host, &headers, &body, "deleteGroupDomain").await?;
-    let set = host.store.set_domain(&group, None, now_millis());
+    Extension(Member(me)): Extension<Member>,
+    Sent(input): Sent<delete_group_domain::Input>,
+) -> Result<delete_group_domain::Output, Error> {
+    let group = input.group.as_str();
+    configuring(&host, group, &me)?;
+    let set = host.store.set_domain(group, None, now_millis());
     set.map_err(internal)?;
-    Ok(Json(json!({})))
+    Ok(delete_group_domain::Output::new())
 }
 
 /// Whether a proxy in front may get a certificate for `domain`, for a

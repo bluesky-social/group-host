@@ -28,16 +28,19 @@
 //! `com.atproto.memberspace.member` policy state; and its writers.
 
 use crate::Host;
-use crate::api::{ANSWER_AT_MOST, Params, REPO_AT_MOST, invalid, param};
+use crate::api::{ANSWER_AT_MOST, REPO_AT_MOST, invalid};
 use crate::group::did_rkey;
-use crate::group_api::signed_in;
-use crate::rbac::INTERNAL;
+use crate::group_api::Member;
 use crate::repo::{Asked, Write};
+use crate::schema::org::atgrp::internal::{
+    migrate_activate, migrate_complete, migrate_export, migrate_prepare, migrate_receive,
+};
 use crate::space_policy::MEMBER_RECORD;
 use crate::store::{Account, Space, Store};
 use crate::time::now_millis;
 use crate::xrpc::internal;
 use anyhow::Result;
+use atproto::lex::Raw;
 use atproto::mst::{Blocks, Tree};
 use atproto::service_auth::{self, Claims};
 use atproto::space::{
@@ -48,17 +51,16 @@ use atproto::{Cid, Curve, Keypair, PublicKey, did, drisl, jose};
 use atproto_client::sync;
 use atproto_client::xrpc::Xrpc;
 use atproto_server::Error;
-use axum::Json;
+use atproto_server::lexicon::Params;
+use atproto_server::methods::{Reply, Sent};
+use axum::Extension;
 use axum::body::Bytes;
-use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::extract::State;
+use axum::http::StatusCode;
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
-
-type Answer = Result<Json<Value>, Error>;
 
 /// How long the destination may pull the group with its export token.
 const EXPORT_FOR: i64 = 60 * 60_000;
@@ -127,41 +129,29 @@ impl Store {
 }
 
 impl Host {
-    /// The group a request names, for `me`, who may configure it.
-    async fn mover(
-        &self,
-        headers: &HeaderMap,
-        lxm: &str,
-        group: Option<&str>,
-    ) -> Result<(String, String), Error> {
-        let me = signed_in(self, headers, &format!("{INTERNAL}.{lxm}")).await?;
-        let group = group.expect("its lexicon requires it");
+    /// Refuses `me` unless they may configure `group`.
+    fn mover(&self, group: &str, me: &str) -> Result<(), Error> {
         crate::group_api::group_of(self, group)?;
-        if !self.may_do(group, &me, "group.configure")? {
+        if !self.may_do(group, me, "group.configure")? {
             return Err(Error::new(
                 StatusCode::FORBIDDEN,
                 "Forbidden",
                 "missing group.configure",
             ));
         }
-        Ok((group.to_string(), me))
+        Ok(())
     }
 }
 
 /// Step 1, at the source: what the destination needs to take the group.
 pub async fn migrate_prepare(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let (group, _) = host
-        .mover(&headers, "migratePrepare", body["group"].as_str())
-        .await?;
-    let dest = body["destDid"]
-        .as_str()
-        .filter(|d| atproto::syntax::is_did(d));
-    let dest = dest.expect("its lexicon requires it");
-    let last = host.plc.last_op(&group).await.map_err(internal)?;
+    Extension(Member(me)): Extension<Member>,
+    Sent(input): Sent<migrate_prepare::Input>,
+) -> Result<migrate_prepare::Output, Error> {
+    let (group, dest) = (input.group.as_str(), input.dest_did.as_str());
+    host.mover(group, &me)?;
+    let last = host.plc.last_op(group).await.map_err(internal)?;
     let ours = host.secrets.rotation.public().did_key();
     let holds = matches!(&last, atproto::plc::Signed::Update { op, .. } if op.rotation_keys.contains(&ours));
     if !holds {
@@ -172,33 +162,33 @@ pub async fn migrate_prepare(
     }
     let account = host
         .store
-        .account(&group)
+        .account(group)
         .map_err(internal)?
         .expect("a group here");
     let now = now_millis();
     let token = jose::random(32);
     host.store
-        .allow_export(&group, &jose::sha256(&token), now + EXPORT_FOR)
+        .allow_export(group, &jose::sha256(&token), now + EXPORT_FOR)
         .map_err(internal)?;
     let (secs, ttl) = ((now / 1000) as u64, (EXPORT_FOR / 1000) as u64);
-    let claims = Claims::new(&group, dest, Some(RECEIVE), secs, ttl);
+    let claims = Claims::new(group, dest, Some(RECEIVE), secs, ttl);
     let jwt = service_auth::sign(&account.signing, &claims);
-    let spaces = host.store.spaces_of(&group).map_err(internal)?;
-    let address = host.store.address(&group).map_err(internal)?;
+    let spaces = host.store.spaces_of(group).map_err(internal)?;
+    let address = host.store.address(group).map_err(internal)?;
     let snapshot = json!({"handle": account.handle, "address": address, "spaces": spaces});
-    Ok(Json(
-        json!({"serviceJwt": jwt, "exportToken": token, "snapshot": snapshot}),
-    ))
+    Ok(migrate_prepare::Output::new(jwt, snapshot, token))
 }
 
 /// At the source, for the destination: a part of the group nothing public
-/// serves whole, with the export token.
+/// serves whole, with the export token. Its output is any type: the list
+/// of blobs is JSON, a blob its own type, a space's parts STAR archives.
 pub async fn migrate_export(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
-) -> Result<Response, Error> {
-    let group = param(&p, "group")?;
-    let token = param(&p, "token")?;
+    Params(p): Params<migrate_export::Params>,
+) -> Result<Reply<Raw>, Error> {
+    let (group, token) = (p.group.as_str(), p.token.as_str());
+    // The lexicon leaves `cid` and `space` optional, one part needing each.
+    let required = |name: &str| invalid(format!("{name} is required"));
     let allowed = host
         .store
         .may_export(group, &jose::sha256(token), now_millis());
@@ -209,24 +199,27 @@ pub async fn migrate_export(
             "not a token to export this group with",
         ));
     }
-    match param(&p, "part")? {
+    match p.part.as_str() {
         "blobs" => {
             let held = host.store.held_blobs(group).map_err(internal)?;
             let blobs: Vec<Value> = held
                 .iter()
                 .map(|(cid, mime)| json!({"cid": cid, "mimeType": mime}))
                 .collect();
-            Ok(Json(json!({ "blobs": blobs })).into_response())
+            let listed = json!({ "blobs": blobs }).to_string();
+            Ok(Reply::bytes("application/json", listed))
         }
         "blob" => {
-            let cid = Cid::parse(param(&p, "cid")?).map_err(|e| invalid(format!("cid: {e}")))?;
+            let cid = p.cid.as_ref().ok_or_else(|| required("cid"))?;
+            let cid = Cid::parse(cid.as_str()).map_err(|e| invalid(format!("cid: {e}")))?;
             let read = host.read_blob(group, &cid).map_err(internal)?;
             let (blob, bytes) =
                 read.ok_or_else(|| refused("BlobNotFound", "no such file of the group's"))?;
-            Ok(([(header::CONTENT_TYPE, blob.mime_type)], bytes).into_response())
+            Ok(Reply::bytes(blob.mime_type, bytes))
         }
         part => {
-            let space = param(&p, "space")?;
+            let space = p.space.as_ref().ok_or_else(|| required("space"))?;
+            let space = space.as_str();
             let hosted = host.store.space(space).map_err(internal)?;
             let hosted = hosted.filter(|s| s.authority == group);
             let hosted = hosted.ok_or_else(|| invalid("not one of the group's spaces"))?;
@@ -262,12 +255,8 @@ pub async fn migrate_export(
 }
 
 /// A STAR archive, as an answer.
-pub(crate) fn star_answer(archive: Vec<u8>) -> Response {
-    (
-        [(header::CONTENT_TYPE, "application/vnd.dasl.star")],
-        archive,
-    )
-        .into_response()
+pub(crate) fn star_answer(archive: Vec<u8>) -> Reply<Raw> {
+    Reply::bytes("application/vnd.dasl.star", archive)
 }
 
 /// The space at `uri`, `hosted` here, as a space meta archive
@@ -483,18 +472,12 @@ impl Host {
 /// the PLC operation should name.
 pub async fn migrate_receive(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let me = signed_in(&host, &headers, &format!("{INTERNAL}.migrateReceive")).await?;
+    Extension(Member(me)): Extension<Member>,
+    Sent(input): Sent<migrate_receive::Input>,
+) -> Result<migrate_receive::Output, Error> {
     host.founding(&me)?;
-    let group = body["did"].as_str().expect("its lexicon requires it");
-    let token = body["exportToken"]
-        .as_str()
-        .expect("its lexicon requires it");
-    let jwt = body["serviceJwt"]
-        .as_str()
-        .expect("its lexicon requires it");
+    let group = input.did.as_str();
+    let (token, jwt) = (input.export_token.as_str(), input.service_jwt.as_str());
     if host.store.account(group).map_err(internal)?.is_some() {
         return Err(refused("AlreadyHere", "the group is on this host already"));
     }
@@ -511,7 +494,7 @@ pub async fn migrate_receive(
             "not the group's token for moving here",
         ));
     }
-    let snapshot = &body["snapshot"];
+    let snapshot = &input.snapshot;
     let handle = snapshot["handle"]
         .as_str()
         .ok_or_else(|| invalid("snapshot.handle is required"))?;
@@ -554,9 +537,10 @@ pub async fn migrate_receive(
     };
     tracing::info!(group, from = pds, "a group taken in, switched off");
     let creds = creds(&host, &account);
-    Ok(Json(
-        json!({"recommendedCreds": creds, "records": counts.0, "blobs": counts.1, "spaces": counts.2}),
-    ))
+    let mut out = migrate_receive::Output::new(creds);
+    let count = |n: usize| Some(n as i64);
+    (out.records, out.blobs, out.spaces) = (count(counts.0), count(counts.1), count(counts.2));
+    Ok(out)
 }
 
 /// Takes the group's files, repo and spaces in, as `me`, who must be one
@@ -641,13 +625,12 @@ async fn receive(
 /// sent, its stewards' keys kept ahead, and the group switched off here.
 pub async fn migrate_complete(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let (group, me) = host
-        .mover(&headers, "migrateComplete", body["group"].as_str())
-        .await?;
-    let creds = &body["recommendedCreds"];
+    Extension(Member(me)): Extension<Member>,
+    Sent(input): Sent<migrate_complete::Input>,
+) -> Result<migrate_complete::Output, Error> {
+    let group = input.group.as_str();
+    host.mover(group, &me)?;
+    let creds = &input.recommended_creds;
     let strings = |v: &Value| -> Vec<String> {
         v.as_array()
             .into_iter()
@@ -664,7 +647,7 @@ pub async fn migrate_complete(
         return Err(invalid("recommendedCreds names no rotation key"));
     }
     let turn = host.plc.turn().await;
-    let last = host.plc.last_op(&group).await.map_err(internal)?;
+    let last = host.plc.last_op(group).await.map_err(internal)?;
     let ours = host.secrets.rotation.public().did_key();
     let atproto::plc::Signed::Update { op, .. } = &last else {
         return Err(refused("NotController", "the group's DID is ended"));
@@ -705,33 +688,34 @@ pub async fn migrate_complete(
     );
     let signed = next.sign(Some(last.cid()), &host.secrets.rotation);
     host.plc
-        .publish(&group, &signed)
+        .publish(group, &signed)
         .await
         .map_err(crate::plc::not_published)?;
     drop(turn);
-    let off = host.store.deactivate(&group, now_millis(), &me, &[], &[]);
+    let off = host.store.deactivate(group, now_millis(), &me, &[], &[]);
     off.map_err(internal)?;
     // Handed over, there is nothing more to pull.
-    host.store.end_export(&group).map_err(internal)?;
-    host.record(&group, &me, None, &format!("moved the group to {endpoint}"))
+    host.store.end_export(group).map_err(internal)?;
+    host.record(group, &me, None, &format!("moved the group to {endpoint}"))
         .map_err(internal)?;
-    Ok(Json(json!({ "movedTo": endpoint })))
+    let mut out = migrate_complete::Output::new();
+    out.moved_to = Some(endpoint.into());
+    Ok(out)
 }
 
 /// Step 4, at the destination: once the directory names this host, the
 /// group switched on.
 pub async fn migrate_activate(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let (group, _) = host
-        .mover(&headers, "migrateActivate", body["did"].as_str())
-        .await?;
-    let doc = host.identity.document_now(&group).await.map_err(source)?;
+    Extension(Member(me)): Extension<Member>,
+    Sent(input): Sent<migrate_activate::Input>,
+) -> Result<migrate_activate::Output, Error> {
+    let group = input.did.as_str();
+    host.mover(group, &me)?;
+    let doc = host.identity.document_now(group).await.map_err(source)?;
     let account = host
         .store
-        .account(&group)
+        .account(group)
         .map_err(internal)?
         .expect("a group here");
     let here = did::pds(&doc).as_deref() == Some(host.config.public_url.as_str());
@@ -742,12 +726,12 @@ pub async fn migrate_activate(
             "the directory does not name this host for the group yet",
         ));
     }
-    let on = host.activate_arrived(&group, &account.handle);
+    let on = host.activate_arrived(group, &account.handle);
     on.map_err(internal)?;
     // Its repos in spaces were written while it was off, which no space
     // hears of: each is told now, as an account brought here is.
-    host.tell_spaces(&group).await?;
-    host.open_spaces(&group).await?;
-    let spaces = host.store.spaces_of(&group).map_err(internal)?;
-    Ok(Json(json!({ "spaces": spaces.len() })))
+    host.tell_spaces(group).await?;
+    host.open_spaces(group).await?;
+    let spaces = host.store.spaces_of(group).map_err(internal)?;
+    Ok(migrate_activate::Output::new(spaces.len() as i64))
 }

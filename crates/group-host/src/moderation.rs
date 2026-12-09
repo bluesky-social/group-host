@@ -17,36 +17,46 @@
 //!   shows them what the group did, and nothing of who did it.
 
 use crate::Host;
-use crate::api::{Params, invalid, invalid_cursor, page, param};
+use crate::api::{invalid, invalid_cursor};
 use crate::authority::Access;
 use crate::group::members_space;
-use crate::group_api::{doing, group_of, signed_in};
+use crate::group_api::{Doer, Member, group_of};
 use crate::index_api::served;
-use crate::oauth_resource::Refusal;
-use crate::rbac::{INTERNAL, LABEL, NS};
+use crate::rbac::{LABEL, NS};
 use crate::repo::Write;
+use crate::schema::com::atproto::label::defs::{LabelValueDefinition, LabelValueDefinitionStrings};
+use crate::schema::org::atgrp::internal::defs::{ActorView, ModRecordView};
+use crate::schema::org::atgrp::internal::{
+    delete_label_definition, get_mod_subject_blob, put_label_definition,
+};
+use crate::schema::org::atgrp::mod_::defs::{
+    AppealEvent, EjectEvent, EventView, EventViewEvent, LabelEvent, ReportEvent, StatusEvent,
+    SubjectView, TagEvent,
+};
+use crate::schema::org::atgrp::mod_::{
+    query_self_history, query_subject_history, query_subjects, submit_appeal, submit_report,
+    update_subject,
+};
 use crate::store::Store;
 use crate::takedown::Reviewed;
-use crate::time::{iso, now_millis};
+use crate::time::now_millis;
 use crate::xrpc::internal;
 use anyhow::Result;
 use atproto::blob;
+use atproto::format::{Datetime, Did};
+use atproto::lex::{self, kept};
 use atproto::space::{SPACE_URI_PREFIX, SpaceRecordUri};
 use atproto::{AtUri, Cid, drisl, syntax};
 use atproto_server::Error;
-use axum::Json;
-use axum::extract::{Query, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
+use atproto_server::lexicon::Params;
+use atproto_server::methods::{Reply, Sent};
+use axum::Extension;
+use axum::extract::State;
+use axum::http::StatusCode;
 use rusqlite::{OptionalExtension, Row, params};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
-
-type Answer = Result<Json<Value>, Error>;
-
-/// The `$type` of the moderation views and events, `org.atgrp.mod.defs`.
-const DEFS: &str = "org.atgrp.mod.defs";
 
 /// A subject in a group's queue: an account's DID, or a record's URI.
 #[derive(Debug, Clone, PartialEq)]
@@ -377,11 +387,15 @@ fn subject_of(group: &str, subject: &str) -> Result<(), Error> {
 
 /// A subject as the queue keys it, from the `subject` a caller sends, and
 /// the version of a record it names in `cid`: an account has none.
-fn subject_in(group: &str, asked: &Value) -> Result<(String, Option<String>), Error> {
-    let subject = asked["subject"].as_str().expect("its lexicon requires it");
+fn subject_in(
+    group: &str,
+    subject: &atproto::format::Uri,
+    cid: Option<&atproto::format::CidString>,
+) -> Result<(String, Option<String>), Error> {
+    let subject = subject.as_str();
     subject_of(group, subject)?;
-    let cid = asked["cid"].as_str().filter(|_| !syntax::is_did(subject));
-    Ok((subject.to_string(), cid.map(String::from)))
+    let cid = cid.filter(|_| !syntax::is_did(subject));
+    Ok((subject.to_string(), cid.map(|c| c.to_string())))
 }
 
 /// Whether `subject` in `group` is `me`'s: my account, or a record I
@@ -427,20 +441,13 @@ impl Host {
 }
 
 impl Host {
-    /// The group's queue, for `me` holding `action` in it.
-    async fn moderator(
-        &self,
-        headers: &HeaderMap,
-        lxm: &str,
-        group: &str,
-        action: &str,
-    ) -> Result<String, Error> {
-        let me = signed_in(self, headers, lxm).await?;
+    /// Refuses `me` unless they may do `action` in `group`, a group here.
+    fn moderator(&self, me: &str, group: &str, action: &str) -> Result<(), Error> {
         group_of(self, group)?;
-        if !self.may_do(group, &me, action)? {
+        if !self.may_do(group, me, action)? {
             return Err(forbidden(format!("missing {action}")));
         }
-        Ok(me)
+        Ok(())
     }
 
     /// The labels among `writes` that delete one, as they are before the
@@ -506,13 +513,6 @@ impl Host {
     }
 }
 
-/// `value`, an object, without the fields it has no value for.
-fn present(mut value: Value) -> Value {
-    let fields = value.as_object_mut().expect("an object");
-    fields.retain(|_, v| !v.is_null());
-    value
-}
-
 /// The account a subject is, or whose record it is: a record's repo, as
 /// the queue keeps it, in a space or a public repo.
 fn account_of(key: &str) -> String {
@@ -526,83 +526,87 @@ fn account_of(key: &str) -> String {
 
 /// A subject as the queue answers it (`mod.defs#subjectView`), with
 /// `actors`, the people it names as a view names them.
-fn subject_view(s: &Subject, actors: &HashMap<String, Value>) -> Value {
-    json!({
-        "subject": s.subject,
-        "actor": actors[&account_of(&s.subject)],
-        "status": s.status,
-        "reportCount": s.reports,
-        "tags": s.tags,
-        "createdAt": iso(s.created_at),
-        "updatedAt": iso(s.updated_at),
-    })
+fn subject_view(s: &Subject, actors: &HashMap<String, ActorView>) -> Result<SubjectView, Error> {
+    let at = Datetime::from_millis;
+    let (created, updated) = (at(s.created_at), at(s.updated_at));
+    let mut view = SubjectView::new(kept(&s.subject)?, s.status.clone(), created, updated);
+    view.actor = actors.get(&account_of(&s.subject)).cloned();
+    view.report_count = Some(s.reports);
+    view.tags = Some(s.tags.clone());
+    Ok(view)
 }
 
 /// Tags as an event lists them: none, when there are none.
-fn tags_of(tags: &[String]) -> Option<&[String]> {
-    (!tags.is_empty()).then_some(tags)
+fn tags_of(tags: &[String]) -> Option<Vec<String>> {
+    (!tags.is_empty()).then(|| tags.to_vec())
 }
 
 /// An event on `subject` as a history answers it (`mod.defs#eventView`):
 /// one of the kinds the union holds, with who did it as `actors` names
 /// them. A negation is the label taken back. Without `actors`, the event
 /// as its subject sees it: without who did it, nor any note.
-fn event_view(subject: &str, e: &Event, actors: Option<&HashMap<String, Value>>) -> Value {
-    let note = e.note.as_ref().filter(|_| actors.is_some());
+fn event_view(
+    subject: &str,
+    e: &Event,
+    actors: Option<&HashMap<String, ActorView>>,
+) -> Result<EventView, Error> {
+    let note = e.note.clone().filter(|_| actors.is_some());
     let event = match e.kind.as_str() {
-        "report" => json!({
-            "$type": format!("{DEFS}#reportEvent"),
-            "reasonType": e.reason_type,
-            "reason": e.reason,
-            "rule": e.rule,
-        }),
-        "appeal" => json!({
-            "$type": format!("{DEFS}#appealEvent"),
-            "note": note,
-        }),
-        "status" => json!({
-            "$type": format!("{DEFS}#statusEvent"),
-            "status": e.status,
-            "note": note,
-        }),
-        "tag" => json!({
-            "$type": format!("{DEFS}#tagEvent"),
-            "add": tags_of(&e.add),
-            "remove": tags_of(&e.remove),
-        }),
-        "label" | "negate" => json!({
-            "$type": format!("{DEFS}#labelEvent"),
-            "uri": e.uri,
-            "val": e.val,
-            "deleted": e.kind == "negate",
-        }),
-        _ => json!({"$type": format!("{DEFS}#ejectEvent")}),
+        "report" => {
+            let mut report = ReportEvent::new(e.reason_type.clone().unwrap_or_default());
+            report.reason = e.reason.clone();
+            report.rule = e.rule.as_deref().map(kept).transpose()?;
+            EventViewEvent::ReportEvent(Box::new(report))
+        }
+        "appeal" => {
+            let mut appeal = AppealEvent::new();
+            appeal.note = note;
+            EventViewEvent::AppealEvent(Box::new(appeal))
+        }
+        "status" => {
+            let mut changed = StatusEvent::new(e.status.clone().unwrap_or_default());
+            changed.note = note;
+            EventViewEvent::StatusEvent(Box::new(changed))
+        }
+        "tag" => {
+            let mut tagged = TagEvent::new();
+            tagged.add = tags_of(&e.add);
+            tagged.remove = tags_of(&e.remove);
+            EventViewEvent::TagEvent(Box::new(tagged))
+        }
+        "label" | "negate" => {
+            let uri = kept(e.uri.as_deref().unwrap_or_default())?;
+            let mut label = LabelEvent::new(uri, e.val.clone().unwrap_or_default());
+            label.deleted = Some(e.kind == "negate");
+            EventViewEvent::LabelEvent(Box::new(label))
+        }
+        _ => EventViewEvent::EjectEvent(Box::new(EjectEvent::new())),
     };
-    let by = actors.and(e.actor.as_ref());
-    present(json!({
-        "eventId": e.seq.to_string(),
-        "createdAt": iso(e.created_at),
-        "subject": subject,
-        "cid": e.cid,
-        "createdBy": by,
-        "creator": by.zip(actors).map(|(did, actors)| &actors[did]),
-        "event": present(event),
-    }))
+    let at = Datetime::from_millis(e.created_at);
+    let mut view = EventView::new(e.seq.to_string(), at, kept(subject)?, event);
+    view.cid = e.cid.as_deref().map(kept).transpose()?;
+    if let Some((did, actors)) = actors.and(e.actor.as_ref()).zip(actors) {
+        view.created_by = Some(kept(did)?);
+        view.creator = actors.get(did).cloned();
+    }
+    Ok(view)
 }
 
 /// The order `sort` asks for among `known`, the first unless it says.
-fn sort_of(p: &Params, known: &[&'static str]) -> Result<&'static str, Error> {
-    let Some(asked) = p.get("sort") else {
-        return Ok(known[0]);
-    };
-    let found = known.iter().find(|k| **k == asked.as_str()).copied();
+fn sort_of(asked: &str, known: &[&'static str]) -> Result<&'static str, Error> {
+    let found = known.iter().find(|k| **k == asked).copied();
     found.ok_or_else(|| invalid(format!("sort is one of {}", known.join(", "))))
 }
 
 /// The event a page of a history starts after, as its cursor names it.
-fn after_event(p: &Params) -> Result<Option<i64>, Error> {
-    let cursor = p.get("cursor").map(|c| c.parse::<i64>());
+fn after_event(cursor: Option<&str>) -> Result<Option<i64>, Error> {
+    let cursor = cursor.map(str::parse::<i64>);
     cursor.transpose().map_err(|_| invalid_cursor())
+}
+
+/// A page's size, as the lexicon bounds it (1 to 100).
+fn page_of(limit: i64) -> u32 {
+    u32::try_from(limit).expect("the lexicon bounds it")
 }
 
 /// The group's queue, of a status if asked, with any of the tags asked,
@@ -610,38 +614,32 @@ fn after_event(p: &Params) -> Result<Option<i64>, Error> {
 /// `mod.read`, or an app signed in as the group with its `rpc:` scope.
 pub async fn query_subjects(
     State(host): State<Arc<Host>>,
-    Query(pairs): Query<Vec<(String, String)>>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, Refusal> {
-    let p: Params = pairs.iter().cloned().collect();
-    let lxm = format!("{NS}.mod.querySubjects");
-    let asked = p.get("group").map(String::as_str);
-    let (group, _) = doing(&host, &headers, "GET", &lxm, asked, "mod.read").await?;
-    let limit = page(&p, 50, 100)?;
-    let sort = sort_of(&p, &["oldest", "newest", "updated"])?;
-    let cursor = p
-        .get("cursor")
-        .map(|c| c.split_once(':').unwrap_or((c, "")));
-    let after = match cursor {
+    Extension(doer): Extension<Doer>,
+    Params(p): Params<query_subjects::Params>,
+) -> Result<query_subjects::Output, Error> {
+    let lxm = query_subjects::NSID;
+    let asked = p.group.as_ref().map(Did::as_str);
+    let (group, _) = doer.doing(&host, lxm, asked, "mod.read")?;
+    let limit = page_of(p.limit);
+    let sort = sort_of(&p.sort, &["oldest", "newest", "updated"])?;
+    let cursor = p.cursor.as_deref();
+    let after = match cursor.map(|c| c.split_once(':').unwrap_or((c, ""))) {
         None => None,
         Some((at, subject)) => {
             let at = at.parse::<i64>().map_err(|_| invalid_cursor())?;
             Some((at, subject))
         }
     };
-    let tags: Vec<String> = pairs
-        .into_iter()
-        .filter_map(|(k, v)| (k == "tags").then_some(v))
-        .collect();
-    let status = p.get("status").map(String::as_str);
+    let tags = p.tags.as_deref().unwrap_or_default();
+    let status = p.status.as_deref();
     let subjects = host
         .store
-        .subjects(&group, status, &tags, sort, after, limit)
+        .subjects(&group, status, tags, sort, after, limit)
         .map_err(internal)?;
     let accounts: Vec<String> = subjects.iter().map(|s| account_of(&s.subject)).collect();
     let actors = host.actor_views(accounts.iter().map(String::as_str)).await;
-    let views: Vec<Value> = subjects.iter().map(|s| subject_view(s, &actors)).collect();
-    let mut out = json!({ "subjects": views });
+    let views = subjects.iter().map(|s| subject_view(s, &actors));
+    let mut out = query_subjects::Output::new(views.collect::<Result<_, _>>()?);
     if subjects.len() == limit as usize
         && let Some(last) = subjects.last()
     {
@@ -649,9 +647,9 @@ pub async fn query_subjects(
             "updated" => last.updated_at,
             _ => last.created_at,
         };
-        out["cursor"] = json!(format!("{at}:{}", last.subject));
+        out.cursor = Some(format!("{at}:{}", last.subject));
     }
-    Ok(Json(out))
+    Ok(out)
 }
 
 /// What happened to a subject in the group's queue, the newest first
@@ -661,42 +659,39 @@ pub async fn query_subjects(
 /// member would.
 pub async fn query_subject_history(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, Refusal> {
-    let lxm = format!("{NS}.mod.querySubjectHistory");
-    let asked = p.get("group").map(String::as_str);
-    let (group, me) = doing(&host, &headers, "GET", &lxm, asked, "mod.read").await?;
-    let subject = param(&p, "subject")?;
+    Extension(doer): Extension<Doer>,
+    Params(p): Params<query_subject_history::Params>,
+) -> Result<query_subject_history::Output, Error> {
+    let lxm = query_subject_history::NSID;
+    let asked = p.group.as_ref().map(Did::as_str);
+    let (group, me) = doer.doing(&host, lxm, asked, "mod.read")?;
+    let subject = p.subject.as_str();
     subject_of(&group, subject)?;
-    let limit = page(&p, 50, 100)?;
-    let newest = sort_of(&p, &["newest", "oldest"])? == "newest";
-    let after = after_event(&p)?;
-    let cid = p.get("cid").map(String::as_str);
+    let limit = page_of(p.limit);
+    let newest = sort_of(&p.sort, &["newest", "oldest"])? == "newest";
+    let after = after_event(p.cursor.as_deref())?;
+    let cid = p.cid.as_ref().map(|c| c.as_str());
     let events = host
         .store
         .events(&group, subject, cid, newest, after, limit)
         .map_err(internal)?;
     let actors = host.actor_views(events.iter().filter_map(|e| e.actor.as_deref()));
     let actors = actors.await;
-    let view = |e: &Event| event_view(subject, e, Some(&actors));
-    let mut out = json!({ "events": events.iter().map(view).collect::<Vec<_>>() });
+    let views = events.iter().map(|e| event_view(subject, e, Some(&actors)));
+    let mut out = query_subject_history::Output::new(views.collect::<Result<_, _>>()?);
     if events.len() == limit as usize
         && let Some(last) = events.last()
     {
-        out["cursor"] = json!(last.seq.to_string());
+        out.cursor = Some(last.seq.to_string());
     }
     let reviewed = host.reviewed(&group, subject, &me).await;
     if let Some(r) = reviewed.map_err(internal)? {
-        out["record"] = json!({
-            "uri": subject,
-            "cid": r.record.cid.to_string(),
-            "value": value_of(&r),
-            "createdAt": iso(r.record.indexed_at),
-            "takenDown": r.taken_down,
-        });
+        let (cid, at) = (r.record.cid.into(), r.record.indexed_at);
+        let at = Datetime::from_millis(at);
+        let view = ModRecordView::new(p.subject, cid, value_of(&r), at, r.taken_down);
+        out.record = Some(view);
     }
-    Ok(Json(out))
+    Ok(out)
 }
 
 /// A reviewed record's value, as JSON.
@@ -709,21 +704,14 @@ fn value_of(r: &Reviewed) -> Value {
 /// space lets read it: served though the group took the record down.
 pub async fn get_mod_subject_blob(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
-    headers: HeaderMap,
-) -> Result<Response, Error> {
-    let group = param(&p, "group")?;
-    let me = host
-        .moderator(
-            &headers,
-            &format!("{INTERNAL}.getModSubjectBlob"),
-            group,
-            "mod.read",
-        )
-        .await?;
-    let subject = param(&p, "subject")?;
+    Extension(Member(me)): Extension<Member>,
+    Params(p): Params<get_mod_subject_blob::Params>,
+) -> Result<Reply<lex::Raw>, Error> {
+    let group = p.group.as_str();
+    host.moderator(&me, group, "mod.read")?;
+    let subject = p.subject.as_str();
     subject_of(group, subject)?;
-    let cid = Cid::parse(param(&p, "cid")?).map_err(|e| invalid(format!("cid: {e}")))?;
+    let cid = Cid::parse(p.cid.as_str()).map_err(|e| invalid(format!("cid: {e}")))?;
     let gone = || Error::new(StatusCode::BAD_REQUEST, "NotFound", "no such file here");
     let reviewed = host.reviewed(group, subject, &me).await;
     let reviewed = reviewed.map_err(internal)?;
@@ -734,16 +722,15 @@ pub async fn get_mod_subject_blob(
     Ok(served(mime, bytes))
 }
 
-/// The tags `body` lists under `key`, each in label value syntax.
-fn tags_in(body: &Value, key: &str) -> Result<Vec<String>, Error> {
-    let listed = body[key].as_array().map(Vec::as_slice).unwrap_or_default();
-    let tags = listed.iter().map(|t| t.as_str().expect("its lexicon says"));
-    if let Some(bad) = tags.clone().find(|t| !is_own_label(t)) {
+/// The tags asked under `key`, each in label value syntax.
+fn tags_in(listed: Option<Vec<String>>, key: &str) -> Result<Vec<String>, Error> {
+    let tags = listed.unwrap_or_default();
+    if let Some(bad) = tags.iter().find(|t| !is_own_label(t)) {
         return Err(invalid(format!(
             "{key}: {bad} is not lowercase letters and hyphens"
         )));
     }
-    Ok(tags.map(String::from).collect())
+    Ok(tags)
 }
 
 /// Changes a subject: its status (reopening it, or resolving it), a note
@@ -753,15 +740,15 @@ fn tags_in(body: &Value, key: &str) -> Result<Vec<String>, Error> {
 /// `rpc:` scope, as its member.
 pub async fn update_subject(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Result<Json<Value>, Refusal> {
-    let lxm = format!("{NS}.mod.updateSubject");
-    let asked = body["group"].as_str();
-    let (group, me) = doing(&host, &headers, "POST", &lxm, asked, "mod.resolve").await?;
-    let (subject, cid) = subject_in(&group, &body)?;
-    let add = tags_in(&body, "addTags")?;
-    let remove = tags_in(&body, "removeTags")?;
+    Extension(doer): Extension<Doer>,
+    Sent(input): Sent<update_subject::Input>,
+) -> Result<update_subject::Output, Error> {
+    let lxm = update_subject::NSID;
+    let asked = input.group.as_ref().map(Did::as_str);
+    let (group, me) = doer.doing(&host, lxm, asked, "mod.resolve")?;
+    let (subject, cid) = subject_in(&group, &input.subject, input.cid.as_ref())?;
+    let add = tags_in(input.add_tags, "addTags")?;
+    let remove = tags_in(input.remove_tags, "removeTags")?;
     let found = host.store.subject(&group, &subject);
     let found = found.map_err(internal)?.ok_or_else(not_found)?;
     let now = now_millis();
@@ -771,14 +758,14 @@ pub async fn update_subject(
         created_at: now,
         ..Event::default()
     };
-    let status = body["status"].as_str();
-    let note = body["note"].as_str();
+    let status = input.status.as_deref();
+    let note = input.note;
     let mut events = Vec::new();
     if status.is_some() || note.is_some() {
         events.push(Event {
             kind: "status".into(),
             status: Some(status.unwrap_or(found.status.as_str()).into()),
-            note: note.map(String::from),
+            note,
             ..at.clone()
         });
     }
@@ -798,7 +785,7 @@ pub async fn update_subject(
     let now = now.map_err(internal)?;
     let now = now.expect("found above");
     let actors = host.actor_views([account_of(&now.subject).as_str()]).await;
-    Ok(Json(subject_view(&now, &actors)))
+    subject_view(&now, &actors)
 }
 
 /// Whether the group's labeler takes reports where it lists `key`: it
@@ -814,22 +801,19 @@ fn accepts(labeler: &Value, key: &str, value: &str) -> bool {
 /// that group's queue.
 pub async fn submit_report(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let me = signed_in(&host, &headers, &format!("{NS}.mod.submitReport")).await?;
-    let group = body["group"].as_str().expect("its lexicon requires it");
+    Extension(Member(me)): Extension<Member>,
+    Sent(input): Sent<submit_report::Input>,
+) -> Result<submit_report::Output, Error> {
+    let group = input.group.as_str();
     group_of(&host, group)?;
-    let reason_type = body["reasonType"]
-        .as_str()
-        .expect("its lexicon requires it");
+    let reason_type = input.reason_type.as_str();
     // A rule is cited by its URI, a record's in the group's members space.
-    let rule = body["rule"].as_str();
+    let rule = input.rule.as_ref().map(|r| r.as_str());
     let members = members_space(group);
     if rule.is_some_and(|r| space_of(r).is_none_or(|(space, _)| space != members)) {
         return Err(invalid("rule is a rule in the group's members space"));
     }
-    let (subject, cid) = subject_in(group, &body)?;
+    let (subject, cid) = subject_in(group, &input.subject, input.cid.as_ref())?;
     let labeler = host.labeler_of(group)?;
     if !accepts(&labeler, "reasonTypes", reason_type) {
         return Err(invalid(format!(
@@ -879,15 +863,16 @@ pub async fn submit_report(
         actor: Some(me),
         cid,
         reason_type: Some(reason_type.into()),
-        reason: body["reason"].as_str().map(String::from),
+        reason: input.reason,
         rule: rule.map(String::from),
         created_at: now,
         ..Event::default()
     };
     let id = host.store.moderate(group, &subject, &event);
     let id = id.map_err(internal)?;
-    Ok(Json(
-        json!({"eventId": id.to_string(), "createdAt": iso(now)}),
+    Ok(submit_report::Output::new(
+        id.to_string(),
+        Datetime::from_millis(now),
     ))
 }
 
@@ -896,13 +881,12 @@ pub async fn submit_report(
 /// it reopens the subject in the group's queue.
 pub async fn submit_appeal(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let me = signed_in(&host, &headers, &format!("{NS}.mod.submitAppeal")).await?;
-    let group = body["group"].as_str().expect("its lexicon requires it");
+    Extension(Member(me)): Extension<Member>,
+    Sent(input): Sent<submit_appeal::Input>,
+) -> Result<submit_appeal::Output, Error> {
+    let group = input.group.as_str();
     group_of(&host, group)?;
-    let subject = body["subject"].as_str().expect("its lexicon requires it");
+    let subject = input.subject.as_str();
     if !owns(group, &me, subject) {
         return Err(invalid_subject("not your account, nor a record of yours"));
     }
@@ -920,14 +904,15 @@ pub async fn submit_appeal(
     let event = Event {
         kind: "appeal".into(),
         actor: Some(me),
-        note: body["note"].as_str().map(String::from),
+        note: input.note,
         created_at: now,
         ..Event::default()
     };
     let id = host.store.moderate(group, subject, &event);
     let id = id.map_err(internal)?;
-    Ok(Json(
-        json!({"eventId": id.to_string(), "createdAt": iso(now)}),
+    Ok(submit_appeal::Output::new(
+        id.to_string(),
+        Datetime::from_millis(now),
     ))
 }
 
@@ -937,32 +922,31 @@ pub async fn submit_appeal(
 /// left the group.
 pub async fn query_self_history(
     State(host): State<Arc<Host>>,
-    Query(p): Query<Params>,
-    headers: HeaderMap,
-) -> Answer {
-    let me = signed_in(&host, &headers, &format!("{NS}.mod.querySelfHistory")).await?;
-    let group = param(&p, "group")?;
+    Extension(Member(me)): Extension<Member>,
+    Params(p): Params<query_self_history::Params>,
+) -> Result<query_self_history::Output, Error> {
+    let group = p.group.as_str();
     group_of(&host, group)?;
-    let subjects = match p.get("subject") {
+    let subjects = match p.subject.as_ref().map(|s| s.as_str()) {
         None => host.store.subjects_of(group, &me).map_err(internal)?,
-        Some(s) if owns(group, &me, s) => vec![s.clone()],
+        Some(s) if owns(group, &me, s) => vec![s.to_string()],
         Some(_) => return Err(invalid_subject("not your account, nor a record of yours")),
     };
-    let limit = page(&p, 50, 100)?;
-    let newest = sort_of(&p, &["newest", "oldest"])? == "newest";
-    let after = after_event(&p)?;
+    let limit = page_of(p.limit);
+    let newest = sort_of(&p.sort, &["newest", "oldest"])? == "newest";
+    let after = after_event(p.cursor.as_deref())?;
     let events = host
         .store
         .own_events(group, &subjects, newest, after, limit);
     let events = events.map_err(internal)?;
-    let views: Vec<Value> = events.iter().map(|(s, e)| event_view(s, e, None)).collect();
-    let mut out = json!({ "events": views });
+    let views = events.iter().map(|(s, e)| event_view(s, e, None));
+    let mut out = query_self_history::Output::new(views.collect::<Result<_, _>>()?);
     if events.len() == limit as usize
         && let Some((_, last)) = events.last()
     {
-        out["cursor"] = json!(last.seq.to_string());
+        out.cursor = Some(last.seq.to_string());
     }
-    Ok(Json(out))
+    Ok(out)
 }
 
 /// A label a group defines for itself, or a tag a moderator gives a
@@ -1022,45 +1006,39 @@ impl Host {
 /// and a new language goes after them.
 pub async fn put_label_definition(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let group = body["group"].as_str().expect("its lexicon requires it");
-    host.moderator(
-        &headers,
-        &format!("{INTERNAL}.putLabelDefinition"),
-        group,
-        "group.configure",
-    )
-    .await?;
-    let label = body["label"].as_str().expect("its lexicon requires it");
+    Extension(Member(me)): Extension<Member>,
+    Sent(input): Sent<put_label_definition::Input>,
+) -> Result<put_label_definition::Output, Error> {
+    let group = input.group.as_str();
+    host.moderator(&me, group, "group.configure")?;
+    let label = input.label.as_str();
     if !is_own_label(label) {
         return Err(invalid("label is lowercase letters and hyphens"));
     }
-    let or = |key: &str, unless: &str| body[key].as_str().unwrap_or(unless).to_string();
-    let lang = or("lang", "en");
+    let lang = match input.lang {
+        Some(lang) => lang,
+        None => kept("en")?,
+    };
     let labeler = host.labeler_of(group)?;
-    let mut locales: Vec<Value> = labeler["policies"]["labelValueDefinitions"]
+    let kept_locales = labeler["policies"]["labelValueDefinitions"]
         .as_array()
         .and_then(|ds| ds.iter().find(|d| d["identifier"] == label))
-        .and_then(|d| d["locales"].as_array().cloned())
-        .unwrap_or_default();
-    let locale = json!({"lang": lang, "name": body["name"], "description": body["description"]});
-    match locales.iter_mut().find(|l| l["lang"] == lang.as_str()) {
+        .map(|d| lex::typed(d["locales"].clone()));
+    let mut locales: Vec<LabelValueDefinitionStrings> =
+        kept_locales.transpose()?.unwrap_or_default();
+    let same = locales.iter_mut().find(|l| l.lang == lang);
+    let locale = LabelValueDefinitionStrings::new(lang, input.name, input.description);
+    match same {
         Some(same) => *same = locale,
         None => locales.push(locale),
     }
-    let mut definition = json!({
-        "identifier": label,
-        "severity": or("severity", "inform"),
-        "blurs": or("blurs", "none"),
-        "defaultSetting": or("defaultSetting", "warn"),
-        "locales": locales,
-    });
-    if body["adultOnly"] == true {
-        definition["adultOnly"] = json!(true);
-    }
-    let defined = definition.clone();
+    let or = |asked: Option<String>, unless: &str| asked.unwrap_or_else(|| unless.into());
+    let severity = or(input.severity, "inform");
+    let blurs = or(input.blurs, "none");
+    let mut definition = LabelValueDefinition::new(label.into(), severity, blurs, locales);
+    definition.default_setting = Some(or(input.default_setting, "warn"));
+    definition.adult_only = input.adult_only.filter(|adult| *adult);
+    let defined = serde_json::to_value(&definition).map_err(Error::internal_from)?;
     let change = |values: &mut Vec<Value>, definitions: &mut Vec<Value>| {
         if !values.contains(&json!(label)) {
             values.push(json!(label));
@@ -1069,25 +1047,19 @@ pub async fn put_label_definition(
         definitions.push(defined);
     };
     host.relabel(group, labeler, change).await?;
-    Ok(Json(definition))
+    Ok(definition)
 }
 
 /// Stops defining one of the group's own labels: its definition, and the
 /// value among those it applies. Labels already applied stay.
 pub async fn delete_label_definition(
     State(host): State<Arc<Host>>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Answer {
-    let group = body["group"].as_str().expect("its lexicon requires it");
-    host.moderator(
-        &headers,
-        &format!("{INTERNAL}.deleteLabelDefinition"),
-        group,
-        "group.configure",
-    )
-    .await?;
-    let label = body["label"].as_str().expect("its lexicon requires it");
+    Extension(Member(me)): Extension<Member>,
+    Sent(input): Sent<delete_label_definition::Input>,
+) -> Result<delete_label_definition::Output, Error> {
+    let group = input.group.as_str();
+    host.moderator(&me, group, "group.configure")?;
+    let label = input.label.as_str();
     if !is_own_label(label) {
         return Err(invalid("label is lowercase letters and hyphens"));
     }
@@ -1097,5 +1069,5 @@ pub async fn delete_label_definition(
         definitions.retain(|d| d["identifier"] != label);
     };
     host.relabel(group, labeler, change).await?;
-    Ok(Json(json!({})))
+    Ok(delete_label_definition::Output::new())
 }

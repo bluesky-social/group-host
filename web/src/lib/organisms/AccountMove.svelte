@@ -1,24 +1,45 @@
 <script lang="ts">
   import { ParaglideMessage } from '@inlang/paraglide-js-svelte';
   import { m } from '#lib/paraglide/messages.js';
+  import { refusal, type Failure } from '#lib/errors.ts';
   /**
    * An account signed in to move here: before its move starts, what
-   * moving it would make of it, and its address here to choose; once
-   * started, the code its server emailed, to finish. `failed` is what
-   * the host said of the last try, if it refused it.
+   * moving it would make of it, and its address here to choose, under
+   * the host's `domain`, the box holding what was `asked` until the host
+   * gives a label for it; once started, the code its server emailed, to
+   * finish. `failed` is what the host said of the last try, if it
+   * refused it.
    */
   type Moving = { did: string; handle?: string; pds?: string };
   type Plan = {
-    handle: string;
-    address: string;
-    label: string;
+    handle?: string;
+    address?: string;
+    label?: string;
     keeps: boolean;
-    refused?: unknown;
+    refused?: Failure;
   };
-  let { moving, plan, failed }: { moving: Moving; plan: Plan | null; failed?: string } = $props();
+  let {
+    moving,
+    plan,
+    domain,
+    asked,
+    failed
+  }: {
+    moving: Moving;
+    plan: Plan | null;
+    domain: string;
+    asked?: string;
+    failed?: string;
+  } = $props();
   const name = $derived(moving.handle ?? moving.did);
-  /** The domain its address is under, after the label typed. */
-  const domain = $derived(plan ? plan.address.slice(plan.label.length) : '');
+  /** Why the address asked can't be had, by the host's name for it. */
+  const why = $derived(
+    plan?.refused &&
+      refusal(plan.refused, 400, {
+        HandleNotAvailable: m.account_move_taken,
+        InvalidHandle: m.account_move_invalid
+      })
+  );
 </script>
 
 {#snippet account()}<span class="mono">@{name}</span>{/snippet}
@@ -35,19 +56,26 @@
         {#snippet server()}<span class="mono">{moving.pds}</span>{/snippet}
       </ParaglideMessage>
     </p>
-    {#if plan.refused}
-      <p class="danger">{m.account_move_taken()}</p>
+    {#if why}
+      <p class="danger">{why}</p>
     {/if}
-    <p>
-      <ParaglideMessage message={plan.keeps ? m.account_move_here_own : m.account_move_here}>
-        {#snippet handle()}<span class="mono">@{plan.handle}</span>{/snippet}
-      </ParaglideMessage>
-    </p>
+    {#if plan.handle}
+      <p>
+        <ParaglideMessage message={plan.keeps ? m.account_move_here_own : m.account_move_here}>
+          {#snippet handle()}<span class="mono">@{plan.handle}</span>{/snippet}
+        </ParaglideMessage>
+      </p>
+    {/if}
     <form class="stack" method="get">
       <label class="field">
         {m.account_move_address()}
         <span class="address">
-          <input name="address" value={plan.label} maxlength="63" pattern="[A-Za-z0-9\-]+" />
+          <input
+            name="address"
+            value={plan.label ?? asked}
+            maxlength="63"
+            pattern="[A-Za-z0-9\-]+"
+          />
           <span class="mute mono">{domain}</span>
         </span>
       </label>

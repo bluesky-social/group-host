@@ -17,7 +17,7 @@ pub const INTERNAL: &str = "org.atgrp.internal";
 /// there, else the proposal's.
 pub fn nsid(name: &str) -> String {
     let internal = format!("{INTERNAL}.{name}");
-    match group_host::lexicons::lexicons().def(&internal) {
+    match group_host::schema::lexicons().def(&internal) {
         Some(_) => internal,
         None => format!("{NS}.{name}"),
     }
