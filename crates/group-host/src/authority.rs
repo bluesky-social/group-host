@@ -567,13 +567,15 @@ impl Host {
 
     /// A write to `space`, of a group here, by `repo`: kept in the writer
     /// set unless it knows a later one, and told to the space's syncers.
-    pub fn record_writer(
+    /// A repo joining the set has the group's labels on it copied there.
+    pub async fn record_writer(
         &self,
         space: &str,
         repo: &str,
         repo_rev: &str,
         data: &[u8],
     ) -> Result<()> {
+        let joins = !self.store.writing(space, repo)?;
         let space_rev = self.clock.next();
         let kept = self
             .store
@@ -584,6 +586,12 @@ impl Host {
         self.reindex(space);
         let update = repo_write(repo, repo_rev, data, &space_rev, prev.as_deref());
         self.forward(space, update, space_rev);
+        if joins {
+            // Boxed: copying is a write of the group's, which comes back
+            // here.
+            let group = SpaceRef::parse(space)?.authority;
+            Box::pin(self.copy_labels_of(&group, space, repo)).await?;
+        }
         Ok(())
     }
 

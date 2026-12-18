@@ -88,6 +88,26 @@ holds it now (which may be newer than the version reported), and
 space's policy lets read the space, so the queue never shows someone
 what they couldn't read if it weren't taken down.
 
+## An account's label where it writes
+
+An app reading one of the group's spaces sees only the labels in that
+space, and labels pointing across spaces are ignored ([Moderating
+spaces](https://atproto.com/guides/moderating-spaces)). It can't read the
+members space unless it's a member, so an account's label there would
+never reach an app reading, say, a public space the account posts in.
+
+So the host copies such a label where the account writes. A label of
+atproto's own values (`!takedown`, `!hide`, …) on an account, written in
+the members space, is kept as the group's in each other space of the
+group whose writers include the account, under the same key. When the
+label changes or is deleted, so are its copies. An account that starts
+writing in a space later gets the copies there then. The copies are the
+host's doing, not a moderator's, so the queue has only the label in the
+members space. A value the group defines stays in the members space,
+since only members read the labeler that says what it means. A label
+the group writes in another space itself is its own, and the host never
+changes it.
+
 ## The queue
 
 The queue lives in the host's SQLite, outside the group's repo, and goes

@@ -1533,6 +1533,99 @@ async fn takes_out_of_the_space_what_the_group_takes_down() {
     assert_eq!(the_map().await.error(), (400, "NotFound".into()));
 }
 
+/// The group's own labels in `space` on `account`: each by its key.
+fn labels_on(h: &Running, did: &str, space: &str, account: &str) -> Vec<(String, Json)> {
+    let labels = h.host.group_records(did, space, LABEL).unwrap();
+    labels
+        .into_iter()
+        .filter(|(_, l)| l["uri"] == account)
+        .collect()
+}
+
+/// The key a written record's URI ends in.
+fn key_of(made: &Json) -> String {
+    let uri = made["uri"].as_str().unwrap();
+    uri.rsplit('/').next().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn copies_an_accounts_label_into_each_space_it_writes_in() {
+    let h = start(&[], false).await;
+    let (did, space, _, [alice, _, carol]) = group(&h).await;
+    let members = members_space(&did);
+    // Dan, a member, posts in the calendar; Carol has written nowhere.
+    let dan = h.host.create_account("dan.groups.test").await.unwrap();
+    membership(&h, &did, &dan, &["member"]).await;
+    let picnic = Write::Create {
+        collection: "com.example.event".into(),
+        rkey: "picnic".into(),
+        value: json!({"$type": "com.example.event", "text": "Picnic"}),
+    };
+    h.host.space_write(&dan, &space, &[picnic]).await.unwrap();
+
+    // Dan taken down in the members space: the group keeps the same label,
+    // under the same key, in the calendar, which an app reading it sees;
+    // not in the meta space, where he never wrote, nor for Carol anywhere.
+    // The queue has it once, as the moderator wrote it.
+    let down = label(&dan, "!takedown");
+    let (status, made) = labelled(&h, &alice, &did, &members, down.clone()).await;
+    assert_eq!(status, 200, "{made}");
+    let key = key_of(&made);
+    assert_eq!(labels_on(&h, &did, &space, &dan), [(key.clone(), down)]);
+    assert!(labels_on(&h, &did, &meta_space(&did), &dan).is_empty());
+    let (status, made) = labelled(&h, &alice, &did, &members, label(&carol.did, "!takedown")).await;
+    assert_eq!(status, 200, "{made}");
+    assert!(labels_on(&h, &did, &space, &carol.did).is_empty());
+    let (_, said) = history(&h, &alice, &did, &dan, "").await;
+    assert_eq!(kinds(&said), ["labelEvent"]);
+
+    // A label of the group's own is for those who read the members space,
+    // where it is defined: it stays there.
+    let (status, made) = labelled(&h, &alice, &did, &members, label(&dan, "spam")).await;
+    assert_eq!(status, 200, "{made}");
+    assert_eq!(labels_on(&h, &did, &space, &dan).len(), 1);
+
+    // Changed, the copy changes with it; deleted, it goes.
+    let mut lapsing = label(&dan, "!takedown");
+    lapsing["exp"] = json!("2027-01-01T00:00:00Z");
+    let put = json!({"rkey": key, "record": lapsing});
+    let nsid = "com.atproto.space.putRecord";
+    let (status, said) = as_group(&h, &alice, &did, &members, nsid, put).await;
+    assert_eq!(status, 200, "{said}");
+    assert_eq!(labels_on(&h, &did, &space, &dan), [(key.clone(), lapsing)]);
+    let nsid = "com.atproto.space.deleteRecord";
+    let (status, said) = as_group(&h, &alice, &did, &members, nsid, json!({"rkey": key})).await;
+    assert_eq!(status, 200, "{said}");
+    assert!(labels_on(&h, &did, &space, &dan).is_empty());
+
+    // Erin, hidden before she writes in the calendar, has the label copied
+    // there once she does, and once only: as she writes again, and as she
+    // comes back after being taken out of its writers.
+    let erin = h.host.create_account("erin.groups.test").await.unwrap();
+    membership(&h, &did, &erin, &["member"]).await;
+    let hidden = label(&erin, "!hide");
+    let (status, made) = labelled(&h, &alice, &did, &members, hidden.clone()).await;
+    assert_eq!(status, 200, "{made}");
+    assert!(labels_on(&h, &did, &space, &erin).is_empty());
+    let copied = [(key_of(&made), hidden)];
+    for rkey in ["one", "two"] {
+        let post = Write::Create {
+            collection: "com.example.event".into(),
+            rkey: rkey.into(),
+            value: json!({"$type": "com.example.event", "text": rkey}),
+        };
+        h.host.space_write(&erin, &space, &[post]).await.unwrap();
+        assert_eq!(labels_on(&h, &did, &space, &erin), copied);
+    }
+    assert!(h.host.remove_writer(&space, &erin).unwrap());
+    let gone = Write::Delete {
+        collection: "com.example.event".into(),
+        rkey: "one".into(),
+    };
+    h.host.space_write(&erin, &space, &[gone]).await.unwrap();
+    assert_eq!(labels_on(&h, &did, &space, &erin), copied);
+}
+
 /// How the console's `/img` answers `who`, signed in to it, for `did`'s
 /// picture `cid`: by its status.
 async fn picture(h: &Running, who: &Authority, did: &str, cid: &str) -> u16 {

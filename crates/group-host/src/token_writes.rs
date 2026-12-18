@@ -612,12 +612,17 @@ impl Host {
         };
         self.wrote(acting, Some(uri), &made)?;
         self.labelled(group, uri, &acting.grant.member, &made, &going)?;
-        // In the members space, what a write means is done too, and an
-        // app's grant whose member reads less now ends those reads.
+        // In the members space, what a write means is done too, an app's
+        // grant whose member reads less now ends those reads, and a label
+        // on an account is copied where it writes.
         if members {
             self.members_written(acting, &made, &leaving).await?;
             let ended = self.end_grant_reads(group).await;
             ended.map_err(internal)?;
+            let labels = made.iter().map(Write::path).filter(|(c, _)| *c == LABEL);
+            let keys: Vec<&str> = labels.map(|(_, key)| key).collect();
+            let copied = self.copy_account_labels(group, &keys).await;
+            copied.map_err(internal)?;
         }
         Ok(true)
     }
