@@ -1,0 +1,102 @@
+# Publishes a release once its pull lands: a push to main that raises the
+# version in Cargo.toml. The Dockerfile's image goes to GitHub's registry,
+# ghcr.io/bluesky-social/group-host:<version> and `latest`, once every
+# check has passed at its commit; then the GitHub release, which tags the
+# commit `v<version>`, with the version's CHANGELOG.md section as its
+# notes. release-pull.yaml keeps the pull open that raises the version. A
+# push that changes Cargo.toml for another reason publishes nothing.
+#
+# On a pull that changes how the image is made, it builds the image and
+# publishes nothing.
+name: release
+
+on:
+  push:
+    branches: [main]
+    paths: [Cargo.toml]
+  pull_request:
+    branches: [main, "feature/*"]
+    paths:
+      - Dockerfile
+      - .dockerignore
+      - .github/workflows/release.yaml
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  actions: read
+  checks: read
+  contents: write
+  packages: write
+
+env:
+  IMAGE: ghcr.io/bluesky-social/group-host
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      # The whole history, for Cargo.toml as main had it before the push.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: version
+        id: version
+        run: |
+          version_of() { sed -n 's/^version = "\(.*\)"/\1/p' | head -1; }
+          version=$(version_of < Cargo.toml)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            echo "a pull: building $version, publishing nothing"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          elif [ "$(git show "$BEFORE:Cargo.toml" | version_of)" = "$version" ]; then
+            echo "main was at $version already: no release"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          BEFORE: ${{ github.event.before }}
+      - name: build
+        if: steps.version.outputs.build
+        run: |
+          docker build --build-arg GROUP_HOST_COMMIT="$GITHUB_SHA" \
+            --label org.opencontainers.image.title=group-host \
+            --label org.opencontainers.image.licenses="MIT OR Apache-2.0" \
+            --label org.opencontainers.image.version="$VERSION" \
+            --label org.opencontainers.image.revision="$GITHUB_SHA" \
+            --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            -t "$IMAGE:$VERSION" -t "$IMAGE:latest" .
+          docker run --rm "$IMAGE:$VERSION" atgrp --help > /dev/null
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+      - name: checks
+        if: steps.version.outputs.publish
+        run: |
+          # This push's own, started beside this and ended, mostly, while
+          # the image was built.
+          for check in check test web lexicons e2e docs; do
+            run=$(gh run list --workflow "$check.yaml" --commit "$GITHUB_SHA" --event push --limit 1 --json databaseId -q '.[].databaseId')
+            [ -n "$run" ] || { echo "$check has no run at $GITHUB_SHA" >&2; exit 1; }
+            gh run watch "$run" --exit-status --interval 30 > /dev/null || { echo "$check failed: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run" >&2; exit 1; }
+            echo "$check passed"
+          done
+      - name: image
+        if: steps.version.outputs.publish
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$VERSION"
+          docker push "$IMAGE:latest"
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+      - name: release
+        if: steps.version.outputs.publish
+        run: |
+          # The version's section of the changelog, less its heading.
+          awk -v v="$VERSION" '/^## / { on = ($2 == v); next } on' CHANGELOG.md > /tmp/notes.md
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "$VERSION" --notes-file /tmp/notes.md
+        env:
+          VERSION: ${{ steps.version.outputs.version }}

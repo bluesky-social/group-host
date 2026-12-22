@@ -258,12 +258,9 @@ looks like the console, from `web/src/tokens.css`.
 `just docs-site` serves it as it changes, at http://localhost:4321/group-host/. A
 new page goes in the sidebar in `docs-site/astro.config.mjs`.
 
-knotless serves it as the repository's site, at
-https://chadtmiller-com.knotless.page/group-host/, so it's built with
-`/group-host/` as its base. The `docs` check deploys it on each push to
-`main`, as the owner, with the app password `RELEASE_PASSWORD` that
-`release` takes too. `just docs-deploy` deploys a build from here, as
-the owner signed in with `knotless login`.
+The `docs` check deploys it on each push to `main`, to the repository's
+GitHub Pages at https://bluesky-social.github.io/group-host/, so it's
+built with `/group-host/` as its base.
 
 ## The checks
 
@@ -320,8 +317,7 @@ for one on any pull that changes `crates/*/src`, `web/src`,
 `web/messages` or `lexicons/org` (`harness/changes.sh`). A change no one
 sees says `Changeset: none` on a line of the pull's body instead. The
 check reads the body when it runs, so after editing the body, run it
-again with `knotless run rerun knotless://chadtmiller.com/group-host
---pull <at-uri> --workflow check`.
+again with `gh run rerun <run> --failed`.
 
 `deploy/release.sh` cuts a release from main's change
 files. It works out the version: a `minor` or `major` file bumps 0.x's
@@ -336,38 +332,28 @@ its body, or brings the open one up to date. A pull that already holds
 main's change files and still merges with main is left alone, so its
 checks don't run again for nothing.
 
-Merging that pull is the release: `release` publishes its image
-([below](#the-image)). The script tags its commit `v<version>` the next
-time it runs, before it cuts anything, and `mirror` pushes the tag to
-GitHub.
+Merging that pull is the release: the `release` workflow publishes its
+image and tags its commit `v<version>` ([below](#the-image)).
 
-The `release-pull` workflow runs it on each push to `main`, as the
-owner, with `RELEASE_PASSWORD`, the app password `release` takes too,
-and knope 0.23.2's release binary. So the Release pull follows `main`
-by itself, and the push that lands it tags it. `just release` runs it
-from here instead, as the owner signed in with `knotless login`, with
-knope installed (`cargo install knope`). `just release --dry-run` tags
-nothing, makes the release commit, and prints the pull's body, pushing
-nothing.
+The `release-pull` workflow runs the script on each push to `main`, with
+knope 0.23.2's release binary, so the Release pull follows `main` by
+itself. It acts with the workflow's own token. GitHub starts no checks for
+a pull that token pushes to, so the script starts `check`, `test` and
+`e2e` on it itself. `just release` runs it from here instead, as whoever
+`gh` is signed in as, with knope installed (`cargo install knope`). `just
+release --dry-run` makes the release commit and prints the pull's body,
+pushing nothing.
 
 ## The image
 
-Each version's image is published by `.knotless/workflows/release.yml`, as the release of the `group-host` package, which operators [pull](deploying.md#pulling-the-image) from knotless.dev. It runs on a push to `main` that changes `Cargo.toml`, once that commit's checks have passed, and publishes when `main`'s version has a section in `CHANGELOG.md` and no release yet, so it publishes once for each Release pull that lands, with that section as the release's notes.
+Each version's image is published by `.github/workflows/release.yaml`, as `ghcr.io/bluesky-social/group-host:<version>` and `latest`, which operators [pull](deploying.md#pulling-the-image). It runs on a push to `main` that changes `Cargo.toml`, and publishes when that push raised the workspace's version, so once for each Release pull that lands.
 
-It builds what the `Dockerfile` builds: the console (`npm run build` in `web/`), then `group-host` and `atgrp` in the `deploy` profile, with the commit compiled into the host. The runner gives its jobs no container engine, so `.knotless/image.sh` makes the image the `Dockerfile`'s last stage would, as an OCI image layout, with no engine: `node:24.22.1-bookworm-slim` by digest, and one layer more holding the binaries, the console, a static tini and the CA bundle, with the same user, environment, working directory, entry point and command. A change to that stage changes `image.sh` with it. Its labels name the version and the commit. `knotless release publish --oci` publishes it.
+It builds the `Dockerfile` for linux/amd64, with the commit compiled into the host and labels naming the version and the commit. It waits for every check to pass at that commit, then pushes the image and makes the GitHub release, which tags the commit `v<version>`, with the version's section of `CHANGELOG.md` as its notes. It needs no secret: the workflow's own token writes the package and the release.
 
-It publishes as the owner, with `RELEASE_PASSWORD`, an app password of theirs, sealed to the shared runner for `main` alone. Without it, the publish step fails. Asked for on another branch, it builds the image and publishes nothing:
-
-```sh
-knotless secret set knotless://chadtmiller.com/group-host RELEASE_PASSWORD \
-  --runner runner.knotless.dev --ref refs/heads/main
-knotless run rerun knotless://chadtmiller.com/group-host --ref refs/heads/<branch> --workflow release
-```
-
-The image it published is then copied, digest and all, to GitHub's registry beside the repository's copy there, `ghcr.io/bluesky-social/group-host:<version>`, tagged `latest` too while it is the highest version. That takes `GHCR_TOKEN`, a GitHub token of `GHCR_USER`'s (the workflow's `env`) with `write:packages`, sealed the same way. Without it, nothing is copied. A version published before the copy existed, or whose copy failed, is copied when the workflow is asked for on `main` again; it builds nothing then, as the version is published already:
+If a check fails, nothing is published. Once the check passes on a rerun, rerun the release:
 
 ```sh
-knotless secret set knotless://chadtmiller.com/group-host GHCR_TOKEN \
-  --runner runner.knotless.dev --ref refs/heads/main
-knotless run rerun knotless://chadtmiller.com/group-host --ref refs/heads/main --workflow release
+gh run rerun <run> --failed
 ```
+
+On a pull that changes the `Dockerfile`, `.dockerignore` or the workflow, it builds the image and publishes nothing.

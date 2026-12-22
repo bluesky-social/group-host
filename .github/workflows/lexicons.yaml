@@ -1,0 +1,45 @@
+# The lexicons, as `just lex` checks them: goat's lint, what it does not
+# see, and that they only grow from main's (harness/lexicons.mjs, which
+# compares against origin/main, so the checkout keeps the history).
+name: lexicons
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main, "feature/*"]
+    paths:
+      - lexicons/**
+      - harness/lexicons.mjs
+      - .github/workflows/lexicons.yaml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GOAT_VERSION: "0.2.8"
+
+jobs:
+  lexicons:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+      - name: goat
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL "https://github.com/bluesky-social/goat/releases/download/v$GOAT_VERSION/goat_Linux_x86_64.tar.gz" |
+            tar -xz -C "$HOME/.local/bin" goat
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: lexicons
+        run: |
+          goat --version
+          node harness/lexicons.mjs

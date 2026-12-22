@@ -12,14 +12,15 @@ Node is the version `.node-version` names, CI's.
 
 ## Running tests
 
-Build and test on the runner where you can: open the pull early, push to
-its branch as you go, and read what its checks say with `knotless checks
-knotless://chadtmiller.com/group-host --pull <uri> --wait <secs> --log`.
+Build and test in CI where you can: open the pull early, push to its
+branch as you go, and read what its checks say with `gh pr checks
+<number> --watch`, and a failed job's log with `gh run view <run>
+--log-failed`.
 `just fmt` (rustfmt, and oxfmt for the console, the harness and the docs
 site) costs nothing, so run it before pushing; Claude Code runs it on
 each file it writes (`.claude/settings.json`).
 
-Build here for a loop the runner is too slow for, such as one test being
+Build here for a loop CI is too slow for, such as one test being
 fixed, with `CARGO_BUILD_JOBS=2`: other agents build on this machine too.
 
 - `just t <cargo test args>` runs a selection; `just cov` the whole gate.
@@ -49,12 +50,11 @@ its tests, and its page in `docs/`. The tests say what the part must get
 right, and come before the code they test.
 
 - The atproto primitives (DRISL, CIDs, keys, the MST, CAR, PLC, service
-  auth) are the `atproto` crate, in its own repository
-  (knotless.dev/chadtmiller.com/atproto), published to that repository's
-  Cargo registry, which `.cargo/config.toml` names. A primitive the host
-  needs goes there, as a pull of that repository and a new version, checked
-  against atproto's interop test vectors and the reference implementation;
-  then this workspace moves to that version.
+  auth) are the `atproto` crate, published to its own Cargo registry,
+  which `.cargo/config.toml` names. A primitive the host needs goes there,
+  as a new version of that crate, checked against atproto's interop test
+  vectors and the reference implementation; then this workspace moves to
+  that version.
 - What a PDS, the OAuth provider and the space alpha do is written here
   as far as the host uses it, and no further.
 
@@ -203,7 +203,7 @@ by `just shots` from the line above each.
 
 ## What CI checks
 
-The workflows in `.knotless/workflows/` run on pushes to `main` and on
+The workflows in `.github/workflows/` run on pushes to `main` and on
 pulls into it or into a `feature/` branch:
 
 - `check`: `cargo fmt --check`, clippy with warnings denied, and
@@ -222,21 +222,17 @@ pulls into it or into a `feature/` branch:
   then `just shots --check`: each guide's pictures drawn again, failing
   when what one shows has changed.
 - `docs`: `just docs`, every link and anchor landing, and the docs site's
-  build; on a push to `main`, the site deployed.
+  build; on a push to `main`, the site deployed to GitHub Pages.
 
-Three more check nothing. `mirror`: each push to `main` or a tag pushes
-the same commit to a copy on GitHub
-(github.com/bluesky-social/group-host), for those who read the code
-there. Nothing is pushed to that copy but from here. `release`: once a
-Release pull lands and its checks pass, the version's image is built,
-published as a knotless release, and copied as it is to
-ghcr.io/bluesky-social/group-host (`docs/development.md`, The image).
-`release-pull`: each push to `main` tags the release that landed and
-keeps the `Release <version>` pull up to date (`deploy/release.sh`).
-Every workflow names `runner.knotless.dev`.
+Two more release. `release-pull`: each push to `main` keeps the `Release
+<version>` pull up to date (`deploy/release.sh`). `release`: once that
+pull lands and its commit's checks pass, the version's image is pushed to
+ghcr.io/bluesky-social/group-host, and the GitHub release made, which tags
+it (`docs/development.md`, The image). On a pull that changes the
+`Dockerfile`, it builds the image and publishes nothing.
 
 On a pull, `web`, `lexicons`, `e2e` and `docs` run only when it changes
-what they read; otherwise each passes at once, noted as skipped.
+what they read; otherwise the pull does not list them.
 
 ## Versioning
 
@@ -247,13 +243,13 @@ using the command or the console sees adds a change file under
 matter, then a heading and a line for them. The `release-pull`
 workflow turns them into the version and CHANGELOG.md with `knope
 release`, in the `Release <version>` pull, on each push to `main`;
-merging it releases, and the push that does tags it `v<version>`.
+merging it releases, and `release` tags it `v<version>`.
 Commit titles stay prose: no conventional commits. The `check` check
 fails a pull that changes `crates/*/src`, `web/src`, `web/messages` or
 `lexicons/org` and adds no change file, unless the pull's body says, on
 a line of its own, `Changeset: none`: for a change no one running or
 using the host sees. It reads the body as it runs, so after editing the
-body, run `check` again.
+body, run it again with `gh run rerun <run> --failed`.
 
 ## Landing a change
 
@@ -261,15 +257,13 @@ Open a pull rather than committing to `main`: push the work to a branch
 named for it (`atproto/mst`, `host/groups`), then
 
 ```sh
-knotless pull knotless://chadtmiller.com/group-host main \
-  knotless://chadtmiller.com/group-host <branch> "<title>" -m - < body.md
+gh pr create --title "<title>" --body-file body.md
 ```
 
-the title and body written from `.knotless/pull.md`; `-m -` keeps the shell
-off the Markdown. Commit titles stay prose, no conventional commits. Once
-its checks pass, `knotless merge knotless://chadtmiller.com/group-host
-<pull uri> --wait <secs>` squashes it onto `main`. A pull that conflicts
-with `main` fails each check without running: merge `main` into it.
+the title and body written from `.github/pull_request_template.md`. Commit
+titles stay prose, no conventional commits. Once its checks pass, `gh pr
+merge <number> --squash` squashes it onto `main`. A pull that conflicts
+with `main` runs no checks: merge `main` into it.
 
 Work that should not reach `main` yet goes on a `feature/<name>` branch,
 its parts pulls into it.

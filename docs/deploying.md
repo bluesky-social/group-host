@@ -12,24 +12,21 @@ One image, `group-host:current`, carries three programs. The host, `group-host`,
 
 ## Pulling the image
 
-Each released version is published as an image, tagged with its version, in two registries that hold the same image, digest and all: `knotless.dev/chadtmiller.com/group-host` and `ghcr.io/bluesky-social/group-host`. Pull one from either and name it as the steps below do:
+Each released version is published as an image, tagged with its version, at `ghcr.io/bluesky-social/group-host`. Pull one and name it as the steps below do:
 
 ```sh
 docker pull ghcr.io/bluesky-social/group-host:<version>
 docker tag ghcr.io/bluesky-social/group-host:<version> group-host:current
 ```
 
-For example, to run 0.3.0, from either registry:
+For example, to run 0.3.0:
 
 ```sh
 docker pull ghcr.io/bluesky-social/group-host:0.3.0
 docker tag ghcr.io/bluesky-social/group-host:0.3.0 group-host:current
-
-docker pull knotless.dev/chadtmiller.com/group-host:0.3.0
-docker tag knotless.dev/chadtmiller.com/group-host:0.3.0 group-host:current
 ```
 
-The versions, and what changed in each, are in `CHANGELOG.md`. Pin the one you run, and move to a newer one on purpose, since the host holds keys that can't be replaced. `latest` names the highest version in both, if you'd rather take each as it comes.
+The versions, and what changed in each, are in `CHANGELOG.md`. Pin the one you run, and move to a newer one on purpose, since the host holds keys that can't be replaced. `latest` names the newest version, if you'd rather take each as it comes.
 
 ## Building the image
 
