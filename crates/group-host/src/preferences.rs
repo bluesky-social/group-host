@@ -6,10 +6,11 @@
 //! `atproto-proxy` names a service other than `#bsky_appview`: then the
 //! call is sent on there, as any other method is (`proxy.rs`).
 //!
-//! As the reference PDS keeps them for a session without full access,
-//! which none acting as a group is: each names its `$type`, in `app.bsky`;
-//! a birth date (`personalDetailsPref`) is never set; and an age the PDS
-//! would work out from one (`declaredAgePref`) is never kept.
+//! As the reference PDS keeps them for a session with full access, which
+//! every one acting as a group has, its member able to do anything as the
+//! group: each names its `$type`, in `app.bsky`; a birth date
+//! (`personalDetailsPref`) is kept, and read back with the age the PDS
+//! works out from it (`declaredAgePref`), which is never kept itself.
 //!
 //! Both are typed, but a call for another AppView's is sent on with its
 //! body as the lexicon's check read it, and answered as that AppView
@@ -22,6 +23,7 @@ use crate::api::invalid;
 use crate::oauth_resource::Acting;
 use crate::proxy;
 use crate::schema::app::bsky::actor::get_preferences;
+use crate::time::{self, iso, now_millis};
 use crate::xrpc::internal;
 use atproto::lex::typed;
 use atproto_server::Error;
@@ -38,7 +40,7 @@ const GET: &str = "app.bsky.actor.getPreferences";
 const PUT: &str = "app.bsky.actor.putPreferences";
 /// The AppView a call naming none is for.
 const BSKY_APPVIEW: &str = "did:web:api.bsky.app#bsky_appview";
-/// A birth date, which only a session with full access sets.
+/// A birth date, which a session with full access sets.
 const PERSONAL_DETAILS: &str = "app.bsky.actor.defs#personalDetailsPref";
 /// An age, which the PDS works out from a birth date.
 const DECLARED_AGE: &str = "app.bsky.actor.defs#declaredAgePref";
@@ -57,9 +59,9 @@ fn elsewhere(headers: &HeaderMap) -> bool {
 }
 
 /// The preferences a body lists, to keep: each named by its `$type` in
-/// `app.bsky`, and none a session without full access may set, but an
-/// age, which is not kept. The lexicon's check holds that there is a
-/// list, and that each in it names its `$type`.
+/// `app.bsky`, but an age, which is not kept. The lexicon's check holds
+/// that there is a list, that each in it names its `$type`, and that a
+/// birth date is a datetime.
 fn kept(body: &Value) -> Result<Vec<Value>, Error> {
     let listed = body["preferences"].as_array().into_iter().flatten();
     let mut kept = Vec::new();
@@ -70,15 +72,36 @@ fn kept(body: &Value) -> Result<Vec<Value>, Error> {
                 "Some preferences are not in the app.bsky namespace",
             ));
         }
-        if name == PERSONAL_DETAILS {
-            let said = format!("Do not have authorization to set preferences: {name}");
-            return Err(invalid(said));
-        }
         if name != DECLARED_AGE {
             kept.push(p.clone());
         }
     }
     Ok(kept)
+}
+
+/// How many whole years old one born at `birth` is at `now`, both in
+/// milliseconds since 1970, by the calendar in UTC.
+fn age(birth: i64, now: i64) -> i64 {
+    let (born, today) = (iso(birth), iso(now));
+    let year = |at: &str| at[..4].parse::<i64>().unwrap_or_default();
+    let before_birthday = today[5..10] < born[5..10];
+    year(&today) - year(&born) - i64::from(before_birthday)
+}
+
+/// The age the PDS works out from the birth date among `preferences`,
+/// if they hold one.
+fn declared_age(preferences: &[Value]) -> Option<Value> {
+    let details = preferences
+        .iter()
+        .find(|p| p["$type"] == PERSONAL_DETAILS)?;
+    let birth = time::parse(details["birthDate"].as_str()?)?;
+    let age = age(birth, now_millis());
+    Some(json!({
+        "$type": DECLARED_AGE,
+        "isOverAge13": age >= 13,
+        "isOverAge16": age >= 16,
+        "isOverAge18": age >= 18,
+    }))
 }
 
 /// Who calls for the group's own preferences: their group session, found
@@ -130,7 +153,8 @@ pub async fn get_preferences(
         return proxied.await.map(Reply::through);
     };
     let group = host.preferring(&headers, acting, GET)?;
-    let preferences = host.store.preferences(&group).map_err(internal)?;
+    let mut preferences = host.store.preferences(&group).map_err(internal)?;
+    preferences.extend(declared_age(&preferences));
     let out: get_preferences::Output = typed(json!({ "preferences": preferences }))?;
     Ok(out.into())
 }
@@ -153,4 +177,22 @@ pub async fn put_preferences(
     let put = host.store.put_preferences(&group, &preferences);
     put.map_err(internal)?;
     Ok(().into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_age_turns_on_the_birthday() {
+        let at = |s: &str| time::parse(s).unwrap();
+        let born = at("2008-12-22T00:00:00.000Z");
+        assert_eq!(age(born, at("2026-12-21T23:59:59.999Z")), 17);
+        assert_eq!(age(born, at("2026-12-22T00:00:00.000Z")), 18);
+        assert_eq!(age(born, at("2027-01-01T00:00:00.000Z")), 18);
+        // Born on the 29th of February, a year older on the 1st of March.
+        let leap = at("2008-02-29T12:00:00.000Z");
+        assert_eq!(age(leap, at("2026-02-28T23:00:00.000Z")), 17);
+        assert_eq!(age(leap, at("2026-03-01T00:00:00.000Z")), 18);
+    }
 }

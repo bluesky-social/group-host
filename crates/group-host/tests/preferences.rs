@@ -242,12 +242,14 @@ async fn takes_only_bluesky_preferences_an_app_may_set() {
             json!([{"$type": "app.bskyish.pref"}]),
             "Some preferences are not in the app.bsky namespace".into(),
         ),
-        // A birth date is set only by a session with full access, which
-        // none acting as a group has.
+        // A birth date is a datetime, or none, by the lexicon's check.
         (
-            json!([{"$type": details, "birthDate": "2000-01-01T00:00:00Z"}]),
-            "Do not have authorization to set preferences: app.bsky.actor.defs#personalDetailsPref"
-                .into(),
+            json!([{"$type": details, "birthDate": "2000-01-01"}]),
+            "Input/preferences/0/birthDate must be a valid datetime".into(),
+        ),
+        (
+            json!([{"$type": details, "birthDate": 2000}]),
+            "Input/preferences/0/birthDate must be a string".into(),
         ),
     ] {
         let said = put(&h, &app, &token, preferences.clone()).await;
@@ -286,6 +288,51 @@ async fn takes_only_bluesky_preferences_an_app_may_set() {
     assert_eq!(
         read(&h, &app, &token, &[]).await,
         json!({"preferences": [adult()]})
+    );
+}
+
+#[tokio::test]
+async fn keep_a_birth_date_and_read_the_age_it_makes() {
+    let h = start(&[], false).await;
+    let (did, [alice, ..]) = group(&h).await;
+    let (app, token) = signed_in(&h, &alice, &did, GENERIC).await;
+    let details = "app.bsky.actor.defs#personalDetailsPref";
+    let declared = "app.bsky.actor.defs#declaredAgePref";
+
+    // As Bluesky's app sets one: every preference read, the birth date
+    // among them, put back whole.
+    let born = json!({"$type": details, "birthDate": "2000-01-01T00:00:00.000Z"});
+    let said = put(&h, &app, &token, json!([feeds(), born])).await;
+    assert_eq!(said.status, 200, "{}", said.body);
+    let adult_age =
+        json!({"$type": declared, "isOverAge13": true, "isOverAge16": true, "isOverAge18": true});
+    let read_back = read(&h, &app, &token, &[]).await;
+    assert_eq!(
+        read_back,
+        json!({"preferences": [feeds(), born, adult_age]})
+    );
+    let said = put(&h, &app, &token, read_back["preferences"].clone()).await;
+    assert_eq!(said.status, 200, "{}", said.body);
+    assert_eq!(read(&h, &app, &token, &[]).await, read_back);
+
+    // A birth date a year ago makes an age under every line.
+    let year_ago = group_host::time::iso(group_host::time::now_millis() - 366 * 86_400_000);
+    let young = json!({"$type": details, "birthDate": year_ago});
+    let said = put(&h, &app, &token, json!([young])).await;
+    assert_eq!(said.status, 200, "{}", said.body);
+    let child_age = json!({"$type": declared, "isOverAge13": false, "isOverAge16": false, "isOverAge18": false});
+    assert_eq!(
+        read(&h, &app, &token, &[]).await,
+        json!({"preferences": [young, child_age]})
+    );
+
+    // Personal details without a birth date make no age.
+    let none = json!({"$type": details});
+    let said = put(&h, &app, &token, json!([none])).await;
+    assert_eq!(said.status, 200, "{}", said.body);
+    assert_eq!(
+        read(&h, &app, &token, &[]).await,
+        json!({"preferences": [none]})
     );
 }
 

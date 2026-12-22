@@ -203,9 +203,12 @@ group's. `app.bsky.actor.getPreferences` and `putPreferences` answer
 here, unless `atproto-proxy` names a service other than a Bluesky
 AppView (`#bsky_appview`), which gets them like any other call. They're
 checked as a call to that AppView would be: the scope holds the method
-there, and the member still holds `repo:*`. No session as a group has a
-PDS's full access, so a birth date is never set, as a PDS refuses one
-to an app password or an OAuth app.
+there, and the member still holds `repo:*`. That member may already do
+anything as the group, so a session has a PDS's full access here: it may
+set the group's birth date, which Bluesky's app asks for before it lets
+an account in, and reads it back with the age it makes. A PDS refuses a
+birth date to an app password, to keep a leaked one from changing an
+account's age, but a group's app password can already do everything else.
 
 ## Signing people in to the console
 
