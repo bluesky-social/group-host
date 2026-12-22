@@ -138,6 +138,7 @@ impl Host {
     /// taken down there, and lets back in each it no longer has, telling
     /// the space's syncers.
     fn hold_writers(&self, group: &str, space: &str) -> Result<()> {
+        let _one_at_a_time = self.changing_writers();
         let out = self.kept_out(group, space)?;
         for writer in self.store.writers(space, None, u32::MAX)? {
             let (did, held) = (&writer.did, out.contains(&writer.did));
@@ -171,11 +172,16 @@ impl Host {
     }
 
     /// Brings the writers held out of every space here to its group's
-    /// labels, but a group's switched off, whose wait until it is on.
+    /// labels, but a group's switched off, whose wait until it is on. One
+    /// space failing leaves the rest no worse: it is tried again at the
+    /// next round.
     pub fn hold_every_space(&self) -> Result<()> {
         for (space, group) in self.store.every_space()? {
-            if self.active(&group).is_ok() {
-                self.hold_writers(&group, &space)?;
+            if self.active(&group).is_err() {
+                continue;
+            }
+            if let Err(e) = self.hold_writers(&group, &space) {
+                tracing::warn!(space, error = %format!("{e:#}"), "holding out the writers taken down failed");
             }
         }
         Ok(())

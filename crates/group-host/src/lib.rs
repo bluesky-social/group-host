@@ -99,6 +99,10 @@ pub struct Host {
     pub clock: atproto::tid::TidClock,
     /// Held while a commit is made, one lock for each group's commits.
     writing: repo::Writing,
+    /// Held while a writer set is changed, with what decides the change:
+    /// a write and a takedown of its writer, or its lifting, never undo
+    /// each other.
+    writers: std::sync::Mutex<()>,
     /// Told of each new event, which wakes the firehose's streams.
     pub events: tokio::sync::broadcast::Sender<()>,
     /// For the services it is set with: the PLC directory, the crawlers.
@@ -172,6 +176,7 @@ impl Host {
             identity,
             clock,
             writing: Default::default(),
+            writers: Default::default(),
             events: tokio::sync::broadcast::channel(16).0,
             http: net.http,
             guarded: net.guarded,

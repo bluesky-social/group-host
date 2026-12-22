@@ -576,6 +576,7 @@ impl Host {
         repo_rev: &str,
         data: &[u8],
     ) -> Result<()> {
+        let _one_at_a_time = self.changing_writers();
         let held = match self.store.standing(space, repo)? {
             Some(held) => held,
             None => {
@@ -602,10 +603,19 @@ impl Host {
         Ok(())
     }
 
+    /// Held while a writer set is changed: by a write, a removal, or a
+    /// takedown or its lifting (`takedown.rs`). It guards no state of its
+    /// own, so one let go by a panic is held as any other.
+    pub(crate) fn changing_writers(&self) -> std::sync::MutexGuard<'_, ()> {
+        let held = self.writers.lock();
+        held.unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Takes `repo` out of `space`'s writer set, the index forgetting what
     /// it read of it there, and tells the space's syncers, unless it was
     /// held out and they know it as none: whether it was in the set.
     pub fn remove_writer(&self, space: &str, repo: &str) -> Result<bool> {
+        let _one_at_a_time = self.changing_writers();
         self.store.unindex(space, repo)?;
         let held = self.store.standing(space, repo)? == Some(true);
         let space_rev = self.clock.next();
