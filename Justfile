@@ -11,11 +11,12 @@ oxfmt := "web/node_modules/.bin/oxfmt"
 js := "web harness docs-site examples"
 
 # Install the web pages' packages, the harness's (the reference PDS the
-# tests reach the network through), coverage tools, and cargo-deny for
-# `just lint`.
+# tests reach the network through, and atproto's reader of spaces),
+# coverage tools, and cargo-deny for `just lint`.
 setup:
     cd web && npm install --no-audit --no-fund
     cd harness && npm ci --no-audit --no-fund
+    cd harness/space-reader && npm ci --no-audit --no-fund
     rustup component add llvm-tools-preview --toolchain stable
     command -v cargo-llvm-cov >/dev/null || cargo install cargo-llvm-cov
     command -v cargo-deny >/dev/null || cargo install --locked cargo-deny

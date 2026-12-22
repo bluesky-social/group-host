@@ -1,5 +1,6 @@
 /target
 /harness/node_modules
+/harness/space-reader/node_modules
 /web/node_modules
 /web/.svelte-kit
 /web/build

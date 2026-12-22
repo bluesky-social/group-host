@@ -557,7 +557,7 @@ impl Host {
     /// Tells the syncers of `space` of `update`, a change to its writer
     /// set at `space_rev`, apart from what set it off: neither a write here
     /// nor a repo host telling of one waits on them.
-    fn forward(&self, space: &str, update: Json, space_rev: String) {
+    pub(crate) fn forward(&self, space: &str, update: Json, space_rev: String) {
         let (syncers, space) = (self.syncers(), space.to_string());
         tokio::spawn(async move {
             let forwarded = syncers.forward(&space, &update, &space_rev).await;
@@ -568,6 +568,8 @@ impl Host {
     /// A write to `space`, of a group here, by `repo`: kept in the writer
     /// set unless it knows a later one, and told to the space's syncers.
     /// A repo joining the set has the group's labels on it copied there.
+    /// One the group has taken down there is kept, and read by the index
+    /// for its moderators, but its syncers are told nothing.
     pub async fn record_writer(
         &self,
         space: &str,
@@ -575,7 +577,18 @@ impl Host {
         repo_rev: &str,
         data: &[u8],
     ) -> Result<()> {
-        let joins = !self.store.writing(space, repo)?;
+        let group = SpaceRef::parse(space)?.authority;
+        let standing = self.store.standing(space, repo)?;
+        let held = match standing {
+            Some(held) => held,
+            None => self.kept_out(&group, space)?.contains(repo),
+        };
+        if held {
+            let kept = self.store.record_held_writer(space, repo, repo_rev, data);
+            kept?;
+            self.reindex(space);
+            return Ok(());
+        }
         let space_rev = self.clock.next();
         let kept = self
             .store
@@ -586,25 +599,28 @@ impl Host {
         self.reindex(space);
         let update = repo_write(repo, repo_rev, data, &space_rev, prev.as_deref());
         self.forward(space, update, space_rev);
-        if joins {
+        if standing.is_none() {
             // Boxed: copying is a write of the group's, which comes back
             // here.
-            let group = SpaceRef::parse(space)?.authority;
             Box::pin(self.copy_labels_of(&group, space, repo)).await?;
         }
         Ok(())
     }
 
     /// Takes `repo` out of `space`'s writer set, the index forgetting what
-    /// it read of it there, and tells the space's syncers: whether it was
-    /// in the set.
+    /// it read of it there, and tells the space's syncers, unless it was
+    /// held out and they know it as none: whether it was in the set.
     pub fn remove_writer(&self, space: &str, repo: &str) -> Result<bool> {
         self.store.unindex(space, repo)?;
+        let held = self.store.standing(space, repo)? == Some(true);
         let space_rev = self.clock.next();
         let removed = self.store.remove_writer(space, repo, &space_rev, now())?;
         let Some(prev) = removed else {
             return Ok(false);
         };
+        if held {
+            return Ok(true);
+        }
         let update = repo_removed(repo, &space_rev, prev.as_deref());
         self.forward(space, update, space_rev);
         Ok(true)

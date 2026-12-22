@@ -53,6 +53,10 @@ atproto checkout's `packages/dev-env`). When it's set, `just e2e` stops
 at once if that build doesn't speak spaces, instead of skipping those
 flows.
 
+One test reads a space as an app does, with atproto's own reader
+(`harness/space-reader`). It's a package of its own, so that the reader's
+dependencies don't change the reference PDS's.
+
 `just test` runs every test, and `just t <cargo test args>` runs a
 selection. `just cov` runs all of them under the gate the `test` check
 holds, which is 100% of lines and functions, with tests, the harness

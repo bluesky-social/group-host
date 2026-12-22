@@ -624,6 +624,13 @@ impl Host {
             let copied = self.copy_account_labels(group, &keys).await;
             copied.map_err(internal)?;
         }
+        // An account taken down goes out of the writers of each space the
+        // label covers, as its syncers see them, and comes back once it is
+        // no longer.
+        if space.authority == *group && made.iter().any(|w| w.path().0 == LABEL) {
+            let held = self.hold_labelled(group, uri).await;
+            held.map_err(internal)?;
+        }
         Ok(true)
     }
 }

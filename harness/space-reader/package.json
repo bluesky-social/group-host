@@ -1,0 +1,11 @@
+{
+  "name": "group-host-space-reader",
+  "private": true,
+  "description": "atproto's own reader of spaces, which the host's tests read a group's space with (read.mjs)",
+  "type": "module",
+  "dependencies": {
+    "@atproto-labs/did-resolver": "0.0.0-spaces-alpha-20261124235736",
+    "@atproto/lex": "0.0.0-spaces-alpha-20261124235736",
+    "@atproto/lex-space": "0.0.0-spaces-alpha-20261124235736"
+  }
+}

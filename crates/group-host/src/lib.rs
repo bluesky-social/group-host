@@ -437,6 +437,9 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
             let _ = tokio::time::timeout(minute, woken).await;
         }
     });
+    // Accounts taken down held out of the writers their spaces' syncers
+    // see, and let back in as a takedown lapses.
+    tokio::spawn(takedown::holding(host.clone(), takedown::HOLD_EVERY));
     // Word of writes owed to authorities elsewhere, and word of lapses and
     // deletions owed to syncers, tried as it falls due.
     let delivering = host.clone();

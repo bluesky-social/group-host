@@ -88,25 +88,57 @@ holds it now (which may be newer than the version reported), and
 space's policy lets read the space, so the queue never shows someone
 what they couldn't read if it weren't taken down.
 
+## An account taken down, as apps see it
+
+An app doesn't read a space from the host. It asks the host who the
+space's writers are (`listWriters`), then reads each one's repo from
+their own PDS ([space sync](https://atproto.com/guides/space-sync)). It
+can't read the members space unless it's let in, so a takedown there
+would never reach an app reading, say, a public space the account posts
+in. How an app should take a label on a whole account is also [an open
+question](https://github.com/bluesky-social/proposals/tree/main/0016-permissioned-data#label-records)
+in atproto.
+
+The writer set is not. A repo outside it is no part of the space, to any
+app that syncs one. So while an account is taken down, the host tells
+the space's syncers that it's out of the writer set (`repoRemoved`), and
+an account taken down before it ever wrote there isn't listed at all.
+The account stays a member, and reads what its roles let it read.
+
+The host itself goes on keeping the account's writes and indexing them,
+so a moderator can review what's posted meanwhile. When the takedown is
+lifted or lapses, the host lists the account again where its repo is by
+then, and everything it posted is back. Writing or deleting the label
+does this at once. Each minute the host also follows takedowns that
+lapsed, and any that came with a group moved here.
+
+Two repos are never held out. The group's own holds the labels. In the
+members space, everyone who reads it can read the label, and a member's
+repo there holds their confirmation, which says they're a member.
+
+A space's archive (`exportSpaceMeta`, and a group's move) leaves out the
+writers taken down, as `listWriters` does. After a move, one whose
+takedown is lifted is back in the space once they next post there.
+
 ## An account's label where it writes
 
 An app reading one of the group's spaces sees only the labels in that
 space, and labels pointing across spaces are ignored ([Moderating
-spaces](https://atproto.com/guides/moderating-spaces)). It can't read the
-members space unless it's a member, so an account's label there would
-never reach an app reading, say, a public space the account posts in.
+spaces](https://atproto.com/guides/moderating-spaces)). So a label short
+of a takedown on an account, in the members space, wouldn't reach an app
+reading another space either.
 
-So the host copies such a label where the account writes. A label of
-atproto's own values (`!takedown`, `!hide`, …) on an account, written in
-the members space, is kept as the group's in each other space of the
+The host copies such a label where the account writes. A label of
+atproto's own values but `!takedown` (`!hide`, …) on an account, written
+in the members space, is kept as the group's in each other space of the
 group whose writers include the account, under the same key. When the
 label changes or is deleted, so are its copies. An account that starts
-writing in a space later gets the copies there then. The copies are the
-host's doing, not a moderator's, so the queue has only the label in the
-members space. A value the group defines stays in the members space,
-since only members read the labeler that says what it means. A label
-the group writes in another space itself is its own, and the host never
-changes it.
+writing in a space later gets the copies there then, and one taken down
+has none until it's back. The copies are the host's doing, not a
+moderator's, so the queue has only the label in the members space. A
+value the group defines stays in the members space, since only members
+read the labeler that says what it means. A label the group writes in
+another space itself is its own, and the host never changes it.
 
 ## The queue
 
