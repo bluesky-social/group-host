@@ -61,6 +61,12 @@ impl Permissions {
     pub fn rpc(&self, lxm: &str, aud: &str) -> bool {
         self.0.allows_rpc(aud, lxm)
     }
+
+    /// Whether an explicit RPC wildcard names this exact audience.
+    pub(crate) fn rpc_wildcard(&self, aud: &str) -> bool {
+        let named = |s: &Scope| matches!(s, Scope::Rpc(r) if r.aud == aud && r.allows(aud, "*"));
+        self.0.0.iter().any(named)
+    }
 }
 
 /// `scope` read for `group`: a space scope's authority `self` as the

@@ -7,13 +7,14 @@
 //! password's session acting as a group.
 //!
 //! A token's scope must hold the call (`Permissions::rpc`), and the
-//! member who signed the app in must still hold `repo:*`, as narrowing
-//! asked of them; an app password's session may call anything but chat
-//! and `createAccount`, unless it may use chat. The service is found in
-//! its DID's document, and reached only at a public address (or any,
-//! where the host is on http itself, for test networks), never at this
-//! host. The token sent names the service's DID alone as its audience,
-//! the method as `lxm`, and lapses in a minute.
+//! member who signed the app in must still hold `repo:*`. Chat and
+//! `createAccount` require a privileged app password when using an app
+//! password session. Both paths require an external audience. The
+//! proxy resolves the service and reaches it at a public address (or
+//! any address when the host uses http for testing). Its token names
+//! the service's bare DID, the method as `lxm`, and lapses in a minute.
+//! `getServiceAuth` can omit `lxm` for OAuth grants with an explicit
+//! RPC wildcard for that service.
 
 use crate::Host;
 use crate::api::invalid;
@@ -41,14 +42,11 @@ use std::time::Duration;
 pub const PROXIED_FOR: Duration = Duration::from_secs(60);
 /// The most bytes of a service's failure read, for its error's name.
 const FAILURE_AT_MOST: usize = 64 * 1024;
-/// How long a token `getServiceAuth` gives may last, in seconds: an hour
-/// for one method, a minute for any.
+/// How long a `getServiceAuth` token may last, in seconds.
 const HOUR: i64 = 3600;
 const MINUTE: i64 = 60;
 
-/// The methods reserved for managing an account directly, never proxied
-/// nor given service auth for, as the reference PDS reserves them; and
-/// every `com.atproto.admin.*` method.
+/// Account methods reserved for their direct protocol flows.
 const PROTECTED: [&str; 15] = [
     "com.atproto.identity.requestPlcOperationSignature",
     "com.atproto.identity.signPlcOperation",
@@ -65,6 +63,14 @@ const PROTECTED: [&str; 15] = [
     "com.atproto.server.requestEmailUpdate",
     "com.atproto.server.revokeAppPassword",
     "com.atproto.server.updateEmail",
+];
+
+/// Namespaces reserved for administration, spaces and group protocols.
+const PROTECTED_PREFIXES: [&str; 4] = [
+    "com.atproto.admin.",
+    "com.atproto.space.",
+    "com.atproto.managedspace.",
+    "org.atgrp.",
 ];
 
 /// The request headers sent on, besides `x-atproto-*` and, for a
@@ -107,8 +113,9 @@ const NAMES: [(u16, &str); 13] = [
 
 /// Whether `lxm` is never proxied nor given service auth for.
 pub fn protected(lxm: &str) -> bool {
-    let lxm = lxm.to_lowercase();
-    lxm.starts_with("com.atproto.admin.") || PROTECTED.iter().any(|p| p.to_lowercase() == lxm)
+    let lxm = lxm.to_ascii_lowercase();
+    PROTECTED_PREFIXES.iter().any(|p| lxm.starts_with(p))
+        || PROTECTED.iter().any(|p| p.eq_ignore_ascii_case(&lxm))
 }
 
 /// Whether `lxm` needs an app password that may use chat.
@@ -154,7 +161,7 @@ pub fn proxy_target(header: &str) -> Result<(&str, &str), Error> {
 }
 
 impl Host {
-    /// Whether `acting` may call `lxm` (`*`: any) at `aud` as its group:
+    /// Whether `acting` may call `lxm` at `aud` as its group:
     /// for an app password's session, a method it is privileged enough
     /// for, else `privileged` says why not; for a token, one its scope
     /// holds, its member still holding `repo:*`.
@@ -176,6 +183,25 @@ impl Host {
         if !acting.permissions.rpc(lxm, aud) {
             return Err(scope_missing(lxm, aud));
         }
+        self.rpc_standing(acting)
+    }
+
+    /// Whether an OAuth grant holds every method at this exact audience.
+    fn may_call_any(&self, acting: &Acting, aud: &str) -> Result<(), Error> {
+        let source = acting.grant.source.as_str();
+        if !matches!(source, crate::oauth::SOURCE | crate::provision::SOURCE) {
+            return Err(invalid(
+                "method-less service auth requires an OAuth session",
+            ));
+        }
+        if !acting.permissions.rpc_wildcard(aud) {
+            return Err(scope_missing("*", aud));
+        }
+        self.rpc_standing(acting)
+    }
+
+    fn rpc_standing(&self, acting: &Acting) -> Result<(), Error> {
+        let g = &acting.grant;
         if !self.may_issue(&g.group, &g.member)? {
             let said =
                 "the member who signed this app in may no longer call other services as the group";
@@ -184,11 +210,13 @@ impl Host {
         Ok(())
     }
 
+    /// Whether the bare audience DID names this host or the signing group.
+    pub(crate) fn local_audience(&self, did: &str, group: &str) -> bool {
+        did == self.config.service_did || did == group
+    }
+
     /// Where `did`'s `#service` is: from its document, never this host.
     async fn endpoint(&self, did: &str, service: &str) -> Result<String, Error> {
-        if did == self.config.service_did {
-            return Err(invalid("a call is never proxied to this host itself"));
-        }
         let doc = self.identity.document_now(did).await;
         let doc = doc.map_err(|_| invalid("could not resolve proxy did"))?;
         let found = did::service(&doc, &format!("#{service}"));
@@ -233,6 +261,9 @@ pub async fn proxy(
     let acting = host.acting(&headers, method.as_str(), &format!("/xrpc/{nsid}"))?;
     let (did, service) = proxy_target(to)?;
     host.may_call(&acting, &nsid, to, bad_method)?;
+    if host.local_audience(did, &acting.grant.group) {
+        return Err(invalid("a call is never proxied to this host itself"));
+    }
     let endpoint = host.endpoint(did, service).await?;
     let exp = now_millis() / 1000 + MINUTE;
     let token = host.service_jwt(&acting.grant.group, did, Some(&nsid), exp);
@@ -314,9 +345,9 @@ async fn answer(res: reqwest::Response) -> Response {
     res
 }
 
-/// A token the group signs for an app to call `aud` with, for `lxm` or
-/// any method, lapsing at `exp`: within an hour, or a minute for any
-/// method, and a minute from now unless asked.
+/// A token the group signs for an external audience. It expires in a
+/// minute by default. The limit is an hour for a named method and a
+/// minute for a method-less token.
 pub async fn get_service_auth(
     State(host): State<Arc<Host>>,
     Extension(acting): Extension<Acting>,
@@ -324,19 +355,33 @@ pub async fn get_service_auth(
 ) -> Result<get_service_auth::Output, Error> {
     let aud = p.aud.as_str();
     let lxm = p.lxm.as_ref().map(Nsid::as_str);
-    let insufficient = || {
-        let lxm = lxm.unwrap_or_default();
-        invalid(format!(
-            "insufficient access to request a service auth token for the following method: {lxm}"
-        ))
-    };
-    host.may_call(&acting, lxm.unwrap_or("*"), aud, insufficient)?;
     let (bare, service) = aud
         .split_once('#')
         .map_or((aud, None), |(d, s)| (d, Some(s)));
     if !is_did(bare) || service.is_some_and(|s| s.is_empty() || s.contains('#')) {
         let said = "aud must be a valid atproto DID or did#serviceId reference";
         return Err(invalid(said));
+    }
+    if host.local_audience(bare, &acting.grant.group) {
+        return Err(invalid(
+            "service auth requires an audience outside this host and group",
+        ));
+    }
+    match lxm {
+        Some(lxm) => {
+            let insufficient = || {
+                invalid(format!(
+                    "insufficient access to request a service auth token for the following method: {lxm}"
+                ))
+            };
+            host.may_call(&acting, lxm, aud, insufficient)?;
+        }
+        None if service.is_none() => {
+            return Err(invalid(
+                "method-less service auth requires a service fragment in aud",
+            ));
+        }
+        None => host.may_call_any(&acting, aud)?,
     }
     let now = now_millis() / 1000;
     let exp = p.exp.unwrap_or(now + MINUTE);

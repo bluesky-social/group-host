@@ -859,11 +859,14 @@ async fn sends_preferences_asked_of_another_appview_on_to_it() {
 #[tokio::test]
 async fn refuses_what_it_never_proxies() {
     let (h, _) = network(true).await;
-    let (did, [alice, ..]) = group(&h).await;
+    let (did, [alice, mut bob, _]) = group(&h).await;
     let (app, token) = signed_in(&h, &alice, &did, "atproto transition:generic").await;
     let service_did = h.host.config.service_did.clone();
     let own = format!("{service_did}#atgrp");
     let group_pds = format!("{did}#atproto_pds");
+    bob.pds = h.host.config.public_url.clone();
+    bob.rotate(&h).await;
+    let local_endpoint = format!("{}#atproto_pds", bob.did);
     for (nsid, header, status, error, message) in [
         // Not a method of the host's, nor one sent on: as before.
         (
@@ -882,6 +885,13 @@ async fn refuses_what_it_never_proxies() {
         ),
         (
             "com.atproto.admin.getAccountInfo",
+            Some(APPVIEW),
+            400,
+            "InvalidToken",
+            "Bad token method",
+        ),
+        (
+            "com.atproto.managedspace.testMethod",
             Some(APPVIEW),
             400,
             "InvalidToken",
@@ -932,6 +942,13 @@ async fn refuses_what_it_never_proxies() {
         (
             "test.grain.x",
             Some(&group_pds),
+            400,
+            "InvalidRequest",
+            "a call is never proxied to this host itself",
+        ),
+        (
+            "test.grain.x",
+            Some(&local_endpoint),
             400,
             "InvalidRequest",
             "a call is never proxied to this host itself",
@@ -1025,6 +1042,62 @@ async fn service_auth(h: &Running, app: &App, token: &str, query: &str) -> Said 
     call(h, app, token, &target, &[], None).await
 }
 
+#[test]
+fn reserves_space_and_group_methods() {
+    for method in [
+        "com.atproto.space.testMethod",
+        "com.atproto.managedspace.testMethod",
+        "ORG.ATGRP.internal.testMethod",
+    ] {
+        assert!(group_host::proxy::protected(method), "{method}");
+    }
+    assert!(!group_host::proxy::protected("test.grain.feed.post"));
+}
+
+#[tokio::test]
+async fn gives_methodless_service_auth_only_for_an_explicit_service_audience() {
+    let (h, s) = network(true).await;
+    let (did, [_, bob, _]) = group(&h).await;
+    let audience = "did:web:grain.test%23grain_appview";
+    let scope = format!("atproto rpc:*?aud={audience}");
+    let (app, token) = signed_in(&h, &bob, &did, &scope).await;
+    let query = format!("aud={audience}");
+    let said = service_auth(&h, &app, &token, &query).await;
+    assert_eq!(said.status, 200, "{}", said.body);
+    let (_, claims) = service_auth::parts(said.body["token"].as_str().unwrap()).unwrap();
+    assert_eq!((claims.aud.as_str(), claims.lxm), (APPVIEW, None));
+    assert!((1..=60).contains(&(claims.exp - claims.iat.unwrap())));
+
+    let exp = now() + 30;
+    let said = service_auth(&h, &app, &token, &format!("{query}&exp={exp}")).await;
+    assert_eq!(said.status, 200, "{}", said.body);
+    let (_, claims) = service_auth::parts(said.body["token"].as_str().unwrap()).unwrap();
+    assert_eq!(claims.exp, exp);
+    let too_long = now() + 90;
+    let said = service_auth(&h, &app, &token, &format!("{query}&exp={too_long}")).await;
+    assert_eq!(said.error(), (400, "BadExpiration"));
+
+    let said = service_auth(&h, &app, &token, "aud=did:web:grain.test%23other").await;
+    assert_eq!(said.error(), (403, "ScopeMissingError"));
+    let said = service_auth(&h, &app, &token, "aud=did:web:grain.test").await;
+    assert_eq!(said.error(), (400, "InvalidRequest"));
+
+    let lxm = "test.grain.anything";
+    let said = call(&h, &app, &token, lxm, &to(APPVIEW), None).await;
+    assert_eq!(said.status, 200, "{}", said.body);
+    let took = s.took.lock().unwrap().pop().unwrap();
+    assert_eq!(took.claims.lxm.as_deref(), Some(lxm));
+    let protected = "com.atproto.managedspace.testMethod";
+    let said = call(&h, &app, &token, protected, &to(APPVIEW), None).await;
+    assert_eq!(said.error(), (400, "InvalidToken"));
+    let said = service_auth(&h, &app, &token, &format!("{query}&lxm={protected}")).await;
+    assert_eq!(said.error(), (400, "InvalidRequest"));
+
+    put_membership(&h, &did, &bob.did, &["member"]).await;
+    let said = service_auth(&h, &app, &token, &query).await;
+    assert_eq!(said.error(), (403, "Forbidden"));
+}
+
 #[tokio::test]
 async fn gives_service_auth_the_service_takes() {
     let (h, s) = network(true).await;
@@ -1093,31 +1166,32 @@ async fn gives_service_auth_the_service_takes() {
     let (app, token) = signed_in(&h, &alice, &did, "atproto transition:generic").await;
     let now = now();
     let soon = now + 30;
-    let ok = service_auth(&h, &app, &token, "aud=did:web:grain.test").await;
+    let ok = service_auth(&h, &app, &token, "aud=did:web:grain.test&lxm=test.grain.x").await;
     assert_eq!(ok.status, 200, "{}", ok.body);
     let (_, claims) = service_auth::parts(ok.body["token"].as_str().unwrap()).unwrap();
-    assert!(claims.lxm.is_none() && claims.exp <= now + 61, "{claims:?}");
+    assert_eq!(claims.lxm.as_deref(), Some("test.grain.x"));
+    assert!(claims.exp <= now + 61, "{claims:?}");
     let ok = service_auth(
         &h,
         &app,
         &token,
-        &format!("aud=did:web:grain.test&exp={soon}"),
+        &format!("aud=did:web:grain.test&lxm=test.grain.x&exp={soon}"),
     )
     .await;
     assert_eq!(ok.status, 200, "{}", ok.body);
     for (query, error, message) in [
         (
-            "aud=grain.test".to_string(),
+            "aud=grain.test&lxm=test.grain.x".to_string(),
             "InvalidRequest",
             "aud must be a valid atproto DID or did#serviceId reference",
         ),
         (
-            "aud=did:web:grain.test%23".into(),
+            "aud=did:web:grain.test%23&lxm=test.grain.x".into(),
             "InvalidRequest",
             "aud must be a valid atproto DID or did#serviceId reference",
         ),
         (
-            "aud=did:web:grain.test%23a%23b".into(),
+            "aud=did:web:grain.test%23a%23b&lxm=test.grain.x".into(),
             "InvalidRequest",
             "aud must be a valid atproto DID or did#serviceId reference",
         ),
@@ -1137,9 +1211,9 @@ async fn gives_service_auth_the_service_takes() {
             "cannot request a token with an expiration more than an hour in the future",
         ),
         (
-            format!("aud=did:web:grain.test&exp={}", now + 600),
-            "BadExpiration",
-            "cannot request a method-less token with an expiration more than a minute in the future",
+            "aud=did:web:grain.test".into(),
+            "InvalidRequest",
+            "method-less service auth requires a service fragment in aud",
         ),
         (
             "aud=did:web:grain.test&lxm=com.atproto.server.createAppPassword".into(),
@@ -1151,26 +1225,80 @@ async fn gives_service_auth_the_service_takes() {
         assert_eq!(said.error(), (400, error), "{query}: {}", said.body);
         assert_eq!(said.body["message"], message, "{query}");
     }
+    let said = service_auth(&h, &app, &token, "aud=did:web:grain.test%23grain_appview").await;
+    assert_eq!(said.error(), (403, "ScopeMissingError"));
 
-    // An app password's session, for anything but chat unless it may.
+    let service_did = &h.host.config.service_did;
+    for aud in [
+        service_did.clone(),
+        format!("{service_did}#atgrp"),
+        did.clone(),
+        format!("{did}#atproto_pds"),
+    ] {
+        let target = reqwest::Url::parse_with_params("https://host.test", [("aud", &aud)]).unwrap();
+        let query = target.query().unwrap();
+        for query in [query.to_string(), format!("{query}&lxm=test.grain.x")] {
+            let said = service_auth(&h, &app, &token, &query).await;
+            assert_eq!(said.error(), (400, "InvalidRequest"), "{aud}");
+            assert_eq!(
+                said.body["message"],
+                "service auth requires an audience outside this host and group"
+            );
+        }
+    }
+
+    // OAuth and app passwords share the same protected-method boundary.
+    let protected = [
+        "com.atproto.space.notifyRepoUpdate",
+        "com.atproto.space.notifyCredentialsRevoked",
+        "com.atproto.managedspace.checkAccess",
+        "org.atgrp.internal.migrateReceive",
+    ];
+    for method in protected {
+        let query = format!("aud={SERVICE}&lxm={method}");
+        let said = service_auth(&h, &app, &token, &query).await;
+        assert_eq!(said.error(), (400, "InvalidRequest"), "{method}");
+        assert!(said.body.get("token").is_none());
+    }
+
+    // App passwords still work with named external methods, including
+    // chat when the password is privileged.
     let lxm = format!("{INTERNAL}.createAppPassword");
-    let body = json!({"group": did, "name": "Phone"});
-    let (_, made) = post(&h, &lxm, &body, &[auth(&h, &alice, &lxm)]).await;
-    let signed = json!({"identifier": RIDERS, "password": made["password"]});
-    let (_, session) = post(&h, "com.atproto.server.createSession", &signed, &[]).await;
-    let access = session["accessJwt"].as_str().unwrap();
-    let target = "com.atproto.server.getServiceAuth?aud=did:web:grain.test&lxm=test.grain.x";
-    let (status, said) = bearer(&h, access, target, &[]).await;
-    assert_eq!(status, 200, "{said}");
-    let target =
-        "com.atproto.server.getServiceAuth?aud=did:web:grain.test&lxm=chat.bsky.convo.listConvos";
-    let (status, said) = bearer(&h, access, target, &[]).await;
-    assert_eq!(
-        (status, said["error"].as_str()),
-        (400, Some("InvalidRequest"))
-    );
-    assert_eq!(
-        said["message"],
-        "insufficient access to request a service auth token for the following method: chat.bsky.convo.listConvos"
-    );
+    for (privileged, chat_status) in [(false, 400), (true, 200)] {
+        let body =
+            json!({"group": did, "name": format!("Phone {privileged}"), "privileged": privileged});
+        let (_, made) = post(&h, &lxm, &body, &[auth(&h, &alice, &lxm)]).await;
+        let signed = json!({"identifier": RIDERS, "password": made["password"]});
+        let (_, session) = post(&h, "com.atproto.server.createSession", &signed, &[]).await;
+        let access = session["accessJwt"].as_str().unwrap();
+        let target = "com.atproto.server.getServiceAuth?aud=did:web:grain.test%23grain_appview";
+        let named = format!("{target}&lxm=test.grain.x");
+        let (status, said) = bearer(&h, access, &named, &[]).await;
+        assert_eq!(status, 200, "{said}");
+        let chat = format!("{target}&lxm=chat.bsky.convo.listConvos");
+        let (status, said) = bearer(&h, access, &chat, &[]).await;
+        assert_eq!(status, chat_status, "{said}");
+        if !privileged {
+            assert_eq!(said["error"], "InvalidRequest");
+            assert_eq!(
+                said["message"],
+                "insufficient access to request a service auth token for the following method: chat.bsky.convo.listConvos"
+            );
+        }
+        let (status, said) = bearer(&h, access, target, &[]).await;
+        assert_eq!(status, 400);
+        assert_eq!(said["error"], "InvalidRequest");
+        assert_eq!(
+            said["message"],
+            "method-less service auth requires an OAuth session"
+        );
+
+        for method in protected {
+            let reserved = format!("{target}&lxm={method}");
+            let (status, said) = bearer(&h, access, &reserved, &[]).await;
+            assert_eq!(status, 400, "{method}");
+            assert_eq!(said["error"], "InvalidRequest");
+            assert!(said.get("token").is_none());
+        }
+    }
 }
