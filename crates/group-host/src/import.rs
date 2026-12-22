@@ -282,7 +282,7 @@ impl Host {
 
     /// Whether `name`, a handle or an address, is another account's than
     /// `did`'s here: an earlier move of `did` holds nothing that counts.
-    fn held(&self, name: &str, did: &str) -> Result<bool, Error> {
+    pub(crate) fn held(&self, name: &str, did: &str) -> Result<bool, Error> {
         let by_handle = self.store.account(name).map_err(internal)?;
         let by_address = self.store.addressed(name).map_err(internal)?;
         let theirs = by_handle.map(|a| a.did).or(by_address);
@@ -593,7 +593,7 @@ impl Host {
             return Err(e);
         }
         let keep = self.keys_kept(&did, keep).await?;
-        let account = take_in(self, &did, &plan.handle, &plan.address, None).await?;
+        let account = take_in(self, &did, &plan.handle, &plan.address, None)?;
         let started = self.store.start_import(&did, me, &keep, now_millis());
         started.map_err(internal)?;
         let off = self.store.deactivate(&did, now_millis(), me, &[], &[]);

@@ -108,13 +108,6 @@ impl Store {
         Ok(found?.is_some())
     }
 
-    /// Keeps word that `group` is being taken in here, and is not whole.
-    pub fn start_receive(&self, group: &str) -> Result<()> {
-        let sql = "INSERT INTO group_receive (did, whole) VALUES (?1, 0)";
-        self.conn().execute(sql, [group])?;
-        Ok(())
-    }
-
     /// All of `group` is taken in here, and waits to be handed over.
     pub fn receive_whole(&self, group: &str) -> Result<()> {
         let sql = "UPDATE group_receive SET whole = 1 WHERE did = ?1";
@@ -429,54 +422,44 @@ impl Host {
     }
 }
 
-/// A new account here for `did`, at `address`, known by `handle`, with
-/// keys of its own, or those of the one `before` it here, as one arriving
-/// from another server is until the directory names this host: its records
-/// follow it in.
-pub(crate) async fn take_in(
+/// A new account's keys: its signing key, and its key for encryption.
+fn new_keys() -> (Keypair, Keypair) {
+    let signing = Keypair::generate(Curve::K256);
+    (signing, Keypair::generate(Curve::P256))
+}
+
+/// A new account here for `did`, at `address`, known by `handle`, as one
+/// arriving from another server is until the directory names this host: its
+/// records follow it in. A group is taken in under the `keys` given, and
+/// any other account under new ones. What an earlier try left of it goes
+/// as it comes, and stays if either name is another's here.
+pub(crate) fn take_in(
     host: &Host,
     did: &str,
     handle: &str,
     address: &str,
-    before: Option<Account>,
+    keys: Option<(Keypair, Keypair)>,
 ) -> Result<Account, Error> {
-    let (signing, kem) = match before {
-        Some(before) => (before.signing, before.kem),
-        None => (
-            Keypair::generate(Curve::K256),
-            Keypair::generate(Curve::P256),
-        ),
-    };
+    for name in [address, handle] {
+        if host.held(name, did)? {
+            let why = format!("{name} is taken here");
+            return Err(refused("HandleNotAvailable", why));
+        }
+    }
+    let group = keys.is_some();
+    let (signing, kem) = keys.unwrap_or_else(new_keys);
     let account = Account {
         did: did.into(),
-        handle: address.into(),
+        handle: handle.into(),
         signing,
         kem,
     };
     let empty = host.sign(&account, &Tree::build(&BTreeMap::new()));
-    let made = host
-        .store
-        .create_account(&account, &empty, now_millis() / 1000, &[]);
-    if !made.map_err(internal)? {
-        return Err(refused(
-            "HandleNotAvailable",
-            format!("{address} is taken here"),
-        ));
-    }
-    if handle != address {
-        let named = host.store.set_handle(did, handle, &[]);
-        if named.is_err() {
-            host.forget(did);
-            return Err(refused(
-                "HandleNotAvailable",
-                format!("{handle} is taken here"),
-            ));
-        }
-    }
-    Ok(Account {
-        handle: handle.into(),
-        ..account
-    })
+    let now = now_millis() / 1000;
+    let gone = host.store.arrive(&account, address, &empty, now, group);
+    let gone = gone.map_err(internal)?;
+    host.remove_blobs(gone.iter().map(|cid| (did, cid)));
+    Ok(account)
 }
 
 /// What an account's PLC operation should name for it to live here, as
@@ -591,11 +574,11 @@ pub async fn migrate_receive(
     // hand. Its keys stay: this host may have answered with them, and the
     // directory be told of them yet.
     let again = before.is_some();
-    if again {
-        host.forget(group);
-    }
-    let account = take_in(&host, group, &handle, &here, before).await?;
-    host.store.start_receive(group).map_err(internal)?;
+    let keys = match before {
+        Some(before) => (before.signing, before.kem),
+        None => new_keys(),
+    };
+    let account = take_in(&host, group, &handle, &here, Some(keys))?;
     let received = receive(&host, group, &me, &pds, token, snapshot, writes).await;
     let counts = match received {
         Ok(counts) => counts,

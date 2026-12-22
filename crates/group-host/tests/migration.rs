@@ -497,14 +497,25 @@ async fn takes_in_no_group_whose_own_domain_another_has_here() {
         .store
         .set_handle(&here, "others.groups.b.test", &[])
         .unwrap();
-    let (status, said) = call(&b, &alice, RECEIVE, receive).await;
+    let (status, said) = call(&b, &alice, RECEIVE, receive.clone()).await;
     assert_eq!(status, 200, "{said}");
-    let account = b.host.store.account(&did).unwrap().unwrap();
-    assert_eq!(account.handle, "riders.example.com");
+    let account = || b.host.store.account(&did).unwrap().unwrap();
+    assert_eq!(account().handle, "riders.example.com");
     assert_eq!(
         b.host.store.address(&did).unwrap().as_deref(),
         Some("riders.groups.b.test")
     );
+    // Asked for again at an address another has here, what was taken in
+    // stays, whole and under its keys.
+    let key = account().signing.public();
+    let walkers = b.host.create_account("walkers.groups.b.test").await;
+    walkers.unwrap();
+    let mut moved = receive;
+    moved["snapshot"]["address"] = json!("walkers.groups.test");
+    let said = call(&b, &alice, RECEIVE, moved).await;
+    assert_eq!(error(&said), (400, "HandleNotAvailable"), "{}", said.1);
+    assert_eq!(account().signing.public(), key);
+    assert_eq!(b.host.store.received(&did).unwrap(), Some(true));
 }
 
 #[tokio::test]
