@@ -1,16 +1,19 @@
 <script lang="ts">
   import { ParaglideMessage } from '@inlang/paraglide-js-svelte';
+  import { enhance } from '$app/forms';
+  import { inPlace } from '#lib/forms.ts';
   import { m } from '#lib/paraglide/messages.js';
   import { refusal, type Failure } from '#lib/errors.ts';
   /**
    * An account signed in to move here: before its move starts, what
-   * moving it would make of it, and its address here to choose, under
+   * moving it would make of it, its address here to choose, under
    * the host's `domain`, the box holding what was `asked` until the host
-   * gives a label for it; once started, the code its server emailed, to
-   * finish. `failed` is what the host said of the last try, if it
-   * refused it.
+   * gives a label for it, and which of the `keys` its owner added to it to
+   * keep; once started, the code its server emailed, to finish. `failed`
+   * is what the host said of the last try, if it refused it.
    */
-  type Moving = { did: string; handle?: string; pds?: string };
+  type Key = { key: string; keep: boolean };
+  type Moving = { did: string; handle?: string; pds?: string; keys: Key[] };
   type Plan = {
     handle?: string;
     address?: string;
@@ -78,13 +81,29 @@
           />
           <span class="mute mono">{domain}</span>
         </span>
+        {#if plan.keeps}<span class="mute small">{m.account_move_address_own()}</span>{/if}
       </label>
       <div class="actions start">
         <button class="quiet" type="submit">{m.account_move_check()}</button>
       </div>
     </form>
-    <form class="stack" method="post" action="?/start">
+    <form class="stack" method="post" action="?/start" use:enhance={inPlace}>
       <input type="hidden" name="address" value={plan.label} />
+      {#if moving.keys.length}
+        <fieldset class="choices">
+          <legend>{m.account_move_keys()}</legend>
+          <p class="mute small">{m.account_move_keys_body()}</p>
+          {#if moving.keys.some((k) => !k.keep)}
+            <p class="attention">{m.account_move_keys_unsure()}</p>
+          {/if}
+          {#each moving.keys as k (k.key)}
+            <label
+              ><input type="checkbox" name="keepKey" value={k.key} checked={k.keep} />
+              <span class="described"><code class="key">{k.key}</code></span></label
+            >
+          {/each}
+        </fieldset>
+      {/if}
       <p>{m.account_move_copy_body()}</p>
       <div class="actions start">
         {@render cancel()}
@@ -93,7 +112,7 @@
     </form>
   {:else}
     <p><ParaglideMessage message={m.account_move_copied} {account} /></p>
-    <form class="stack" method="post" action="?/finish">
+    <form class="stack" method="post" action="?/finish" use:enhance={inPlace}>
       <label class="field"
         >{m.account_move_code()}
         <input name="code" required autocomplete="one-time-code" maxlength="64" /></label

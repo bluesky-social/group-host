@@ -7,7 +7,7 @@
 pub const NSID: &str = "org.atgrp.internal.checkImport";
 
 /// The lexicon, as JSON.
-pub const LEXICON: &str = r#"{"defs":{"main":{"description":"What moving an account here would make of it, before anything moves (importAccount moves it so): its handle here, whether that's the one it has, and its address, this host's own name for it. A handle on a domain of the account's own that still names it comes along; one its old server gives out becomes the address. `refused` says why it can't have that address, as importAccount would. While the caller's own move of it is pending, `recommendedCreds` says again what the operation should name, as importAccount did.","errors":[{"name":"NotPlc"}],"output":{"encoding":"application/json","schema":{"properties":{"address":{"description":"Its address here: one label under this host's handle domain. Left out of a refusal for an address that gives no label.","type":"string"},"did":{"format":"did","type":"string"},"from":{"description":"The handle it has now.","type":"string"},"handle":{"description":"Its handle once moved. Left out of a refusal for an address that gives no label.","format":"handle","type":"string"},"keeps":{"description":"Whether that's the handle it has now.","type":"boolean"},"label":{"description":"Its address's label. Left out of a refusal for an address that gives no label.","type":"string"},"pds":{"description":"The server it lives on now, as its DID document names it.","format":"uri","type":"string"},"recommendedCreds":{"description":"While the caller's own move of it is pending: rotationKeys, alsoKnownAs, verificationMethods and services, as importAccount answered, for the account's server to sign (com.atproto.identity.signPlcOperation).","type":"unknown"},"refused":{"description":"{error, message}: InvalidHandle or HandleNotAvailable.","type":"unknown"}},"required":["did","keeps"],"type":"object"}},"parameters":{"properties":{"address":{"description":"The label of its address here, if not its handle's first label.","type":"string"},"did":{"format":"did","type":"string"}},"required":["did"],"type":"params"},"type":"query"}},"id":"org.atgrp.internal.checkImport","lexicon":1}"#;
+pub const LEXICON: &str = r#"{"defs":{"main":{"description":"What moving an account here would make of it, before anything moves (importAccount moves it so): its handle here, whether that's the one it has, and its address, this host's own name for it. A handle on a domain of the account's own that still names it comes along; one its old server gives out becomes the address. `refused` says why it can't have that address, as importAccount would. While the caller's own move of it is pending, `recommendedCreds` says again what the operation should name, as importAccount did.","errors":[{"name":"NotPlc"}],"output":{"encoding":"application/json","schema":{"properties":{"address":{"description":"Its address here: one label under this host's handle domain. Left out of a refusal for an address that gives no label.","type":"string"},"did":{"format":"did","type":"string"},"from":{"description":"The handle it has now.","type":"string"},"handle":{"description":"Its handle once moved. Left out of a refusal for an address that gives no label.","format":"handle","type":"string"},"keeps":{"description":"Whether that's the handle it has now.","type":"boolean"},"label":{"description":"Its address's label. Left out of a refusal for an address that gives no label.","type":"string"},"otherKeys":{"description":"The rotation keys on its DID but this host's, highest priority first: its server's own, and any its owner added. Its server says which are its own (com.atproto.identity.getRecommendedDidCredentials).","items":{"ref":"org.atgrp.internal.defs#keyRef","type":"ref"},"type":"array"},"pds":{"description":"The server it lives on now, as its DID document names it.","format":"uri","type":"string"},"recommendedCreds":{"description":"While the caller's own move of it is pending: rotationKeys, alsoKnownAs, verificationMethods and services, as importAccount answered, for the account's server to sign (com.atproto.identity.signPlcOperation).","type":"unknown"},"refused":{"description":"{error, message}: InvalidHandle or HandleNotAvailable.","type":"unknown"}},"required":["did","keeps"],"type":"object"}},"parameters":{"properties":{"address":{"description":"The label of its address here, if not its handle's first label.","type":"string"},"did":{"format":"did","type":"string"}},"required":["did"],"type":"params"},"type":"query"}},"id":"org.atgrp.internal.checkImport","lexicon":1}"#;
 
 /// What moving an account here would make of it, before anything moves
 /// (importAccount moves it so): its handle here, whether that's the one it has,
@@ -76,6 +76,12 @@ pub struct Output {
     /// label.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// The rotation keys on its DID but this host's, highest priority first:
+    /// its server's own, and any its owner added. Its server says which are its
+    /// own (com.atproto.identity.getRecommendedDidCredentials).
+    #[serde(rename = "otherKeys")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_keys: Option<Vec<super::defs::KeyRef>>,
     /// The server it lives on now, as its DID document names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pds: Option<::atproto::format::Uri>,
@@ -105,6 +111,7 @@ impl Output {
             handle: None,
             keeps,
             label: None,
+            other_keys: None,
             pds: None,
             recommended_creds: None,
             refused: None,

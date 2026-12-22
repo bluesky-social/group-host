@@ -99,6 +99,23 @@ failed to send or one larger than `BLOB_UPLOAD_LIMIT`, stops the move
 before anything is kept here or its server is asked for the code, so no
 account moves without a file it still has.
 
+The account's rotation keys go from its document as it moves, but for the
+ones you keep. The console and the command ask its server which keys are
+its own (`getRecommendedDidCredentials`) and offer to keep the others,
+since those are keys its owner added. If the server doesn't say, any key
+on the document could be the server's, and a server that kept one could
+take the group back. So the console lists every key with none picked, and
+the command stops until you name the ones to keep. The keys you keep rank
+ahead of this host's, as a group's recovery keys do
+([recovery](recovery.md)). `completeImport` refuses an operation that
+leaves one out.
+
+The host notes who is moving an account before it copies anything. If the
+host stops or the connection drops partway, the copy counts as unfinished,
+and the same person can start again or cancel. A new start discards what
+the last one copied. One copy of an account runs at a time, so starting or
+cancelling during a copy fails with `Copying`.
+
 The account keeps its handle only on a domain of its own that still
 resolves to it, and always gets an address under `HANDLE_DOMAIN`. The
 [API reference](../reference/api.md#moving) lists the handle rules.
@@ -110,8 +127,8 @@ policy is `UnsupportedPolicy`. `checkImport` shows the plan before
 anything moves.
 
 `completeImport` takes the operation the account's server signed, which
-must point the account here with this host's keys (else
-`InvalidOperation`). One the directory already has isn't sent again, so
+must point the account here with this host's keys and the ones you kept
+(else `InvalidOperation`). One the directory already has isn't sent again, so
 a retry works. The host then switches the account on, tells its spaces
 (silent while it was off, since they'd check the old key), and makes it
 a group with the mover as founder. The old server keeps its copy until

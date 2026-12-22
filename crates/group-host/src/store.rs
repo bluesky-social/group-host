@@ -649,6 +649,13 @@ pub const MIGRATIONS: &[&str] = &[
     DROP TABLE mcp_request;
     DROP TABLE mcp_grant;
 ",
+    // An account's move here is kept from its first write, before its copy
+    // is whole, which `copied` says; every one kept before was. And the
+    // rotation keys its DID keeps, as JSON.
+    "
+    ALTER TABLE account_import ADD COLUMN copied INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE account_import ADD COLUMN keep_keys TEXT NOT NULL DEFAULT '[]';
+",
 ];
 
 /// The host's own tables, migrated with atproto-sqlite's stores in one

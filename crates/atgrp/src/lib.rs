@@ -127,9 +127,11 @@ admin
   admin founder list [--limit <n>] [--cursor <cursor>]
                          who may start groups here, newest first, and how each came in
 account
-  account import <account> [--address <label>] [--invite-code <code>]
+  account import <account> [--address <label>] [--keep-keys <key,…>] [--invite-code <code>]
                          move an account from its server here, its spaces with it, to
-                         become a group run by you; its server emails a code
+                         become a group run by you; its server emails a code. The
+                         rotation keys you added to it stay, or with --keep-keys only
+                         those it names (\"\" for none)
   account import <account> --code <code>
                          with that code, finish moving it
 
@@ -297,6 +299,12 @@ impl Client {
     /// or none for one that takes none.
     async fn own_call(&self, nsid: &str, body: Option<&Value>) -> Result<Value> {
         let answer = self.pds.procedure(nsid, body, Some(&self.auth)).await;
+        said(nsid, self.pds.base(), answer)
+    }
+
+    /// The query `nsid` of the person's own PDS, as them.
+    async fn own_query(&self, nsid: &str) -> Result<Value> {
+        let answer = self.pds.query(nsid, &[], Some(&self.auth)).await;
         said(nsid, self.pds.base(), answer)
     }
 
@@ -653,7 +661,7 @@ pub async fn run(args: &[String], env: &Env) -> Result<String> {
             delete(&signed_in(env).await?, &host, group).await
         }
         ["account", "import", rest @ ..] => {
-            let a = parse(rest, &["address", "code", "invite-code"])?;
+            let a = parse(rest, &["address", "keep-keys", "code", "invite-code"])?;
             let [account] = a.take()?;
             let me = signed_in(env).await?;
             redeem(&me, &host, &a).await?;
@@ -1230,9 +1238,25 @@ async fn import(
     };
     let theirs = Client::sign_in(text(&plan["pds"]), account, password).await?;
     match a.flags.get("code") {
-        None => start_import(me, &theirs, host, &plan, account, a.flags.get("address")).await,
+        None => start_import(me, &theirs, host, &plan, account, a).await,
         Some(code) => finish_import(me, &theirs, host, &plan, code).await,
     }
+}
+
+/// The rotation keys on an account's DID for its move here to keep: those
+/// `named`, or else each of `others`, the keys on it, that its server does
+/// not say is its own.
+async fn keys_to_keep(theirs: &Client, others: &Value, named: Option<&&str>) -> Result<Vec<Value>> {
+    if let Some(named) = named {
+        let named = named.split(',').map(str::trim).filter(|k| !k.is_empty());
+        return Ok(named.map(|k| json!({ "key": k })).collect());
+    }
+    let nsid = "com.atproto.identity.getRecommendedDidCredentials";
+    let said = theirs.own_query(nsid).await.ok();
+    let own = said.and_then(|creds| creds["rotationKeys"].as_array().cloned());
+    let own = own.context("its server doesn't say which rotation keys are its own: name those to keep with --keep-keys, or \"\" for none")?;
+    let others = others.as_array().cloned().unwrap_or_default().into_iter();
+    Ok(others.filter(|k| !own.contains(&k["key"])).collect())
 }
 
 async fn start_import(
@@ -1241,14 +1265,15 @@ async fn start_import(
     host: &Host,
     plan: &Value,
     account: &str,
-    address: Option<&&str>,
+    a: &Args<'_>,
 ) -> Result<String> {
     let did = theirs.did.as_str();
+    let keep = keys_to_keep(theirs, &plan["otherKeys"], a.flags.get("keep-keys")).await?;
     let proof = theirs
         .token(&host.did, "com.atproto.server.createAccount")
         .await?;
-    let mut body = json!({ "serviceJwt": proof });
-    if let Some(label) = address {
+    let mut body = json!({ "serviceJwt": proof, "keepKeys": keep });
+    if let Some(label) = a.flags.get("address") {
         body["address"] = json!(label);
     }
     let copied = me.call(host, &internal("importAccount"), &body).await?;
@@ -1257,6 +1282,9 @@ async fn start_import(
         text(&plan["pds"]),
         text(&copied["handle"])
     );
+    for k in &keep {
+        out += &format!("keeping   {}\n", text(&k["key"]));
+    }
     out += &format!(
         "copied    {} records, {} files\n",
         copied["records"], copied["blobs"]

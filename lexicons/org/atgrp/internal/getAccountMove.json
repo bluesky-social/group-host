@@ -26,9 +26,35 @@
             },
             "started": {
               "type": "boolean",
-              "description": "Whether the caller's move of it is started (startAccountMove) and not finished."
+              "description": "Whether the caller's move of it is started (startAccountMove), copied whole and its code asked for, and not finished."
+            },
+            "otherKeys": {
+              "type": "array",
+              "items": {
+                "type": "ref",
+                "ref": "#otherKey"
+              },
+              "description": "Until its move is started, the rotation keys on its DID that its server does not say are its own, highest priority first, to keep or not (startAccountMove's `keepKeys`)."
             }
           }
+        }
+      }
+    },
+    "otherKey": {
+      "type": "object",
+      "required": [
+        "key",
+        "keep"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "format": "did",
+          "description": "The key, as a did:key."
+        },
+        "keep": {
+          "type": "boolean",
+          "description": "Whether keeping it is suggested: its server said which keys are its own, and this is none of them. False when its server did not say, and it may be the server's."
         }
       }
     }

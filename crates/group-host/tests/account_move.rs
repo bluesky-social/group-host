@@ -9,7 +9,7 @@
 mod common;
 
 use atproto::mst::Tree;
-use atproto::plc::{Op, Service};
+use atproto::plc::{Op, Service, Signed, tombstone};
 use atproto::service_auth::{self, Claims};
 use atproto::space::{Commit as SpaceCommit, LtHash, element, star, write_star};
 use atproto::{Cid, Commit, Curve, Keypair, car, drisl, jose};
@@ -27,6 +27,8 @@ use serde_json::{Value as Json_, json};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
+/// How long to wait between two looks at something under way.
+const BRIEFLY: std::time::Duration = std::time::Duration::from_millis(10);
 const PHOTO: &[u8] = &[9, 8, 7];
 const CODE: &str = "plc-code-1";
 
@@ -57,6 +59,8 @@ struct Old {
     /// no refresh token.
     spaces: Mutex<bool>,
     undescribed: Mutex<bool>,
+    /// Whether it holds its answer of the account's repo back.
+    held: Mutex<bool>,
     no_refresh: Mutex<bool>,
     /// The error it refuses a refresh with, if it does.
     refuse_refresh: Mutex<Option<&'static str>>,
@@ -294,7 +298,12 @@ async fn xrpc(
     // What anyone may read: the account's public repo, its files, and who
     // its handle names.
     match nsid.as_str() {
-        "com.atproto.sync.getRepo" => return public_repo(&old.did(), &old.key()).into_response(),
+        "com.atproto.sync.getRepo" => {
+            while *old.held.lock().unwrap() {
+                tokio::time::sleep(BRIEFLY).await;
+            }
+            return public_repo(&old.did(), &old.key()).into_response();
+        }
         "com.atproto.sync.listBlobs" => return Json(json!({"cids": []})).into_response(),
         "com.atproto.server.describeServer" => {
             if *old.undescribed.lock().unwrap() {
@@ -362,6 +371,13 @@ async fn xrpc(
             assert!(body.is_empty(), "a body sent where none is taken");
             *old.asked_code.lock().unwrap() += 1;
             Json(json!({})).into_response()
+        }
+        "com.atproto.identity.getRecommendedDidCredentials" => {
+            if *old.undescribed.lock().unwrap() {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            let own = old.rotation.lock().unwrap().clone().unwrap();
+            Json(json!({"rotationKeys": [own.public().did_key()]})).into_response()
         }
         "com.atproto.identity.signPlcOperation" => {
             let asked: Json_ = serde_json::from_slice(&body).unwrap();
@@ -764,10 +780,11 @@ async fn signs_in_to_move_only_for_someone_signed_in_to_the_console() {
     );
     op.also_known_as.clear();
     let last = *w.old.last.lock().unwrap();
+    let op = op.sign(last, &rotation);
     let renamed =
         w.h.http
             .post(format!("{}/{}", plc_url(&w.h), w.did))
-            .json(&op.sign(last, &rotation).to_json())
+            .json(&op.to_json())
             .send()
             .await
             .unwrap();
@@ -778,6 +795,97 @@ async fn signs_in_to_move_only_for_someone_signed_in_to_the_console() {
     assert_eq!(moving["did"], w.did.as_str());
     assert_eq!(moving["pds"], w.old.base().as_str());
     assert_eq!(moving.get("handle"), None, "{moving}");
+    // Nor has one ended any keys to keep.
+    let end = tombstone(op.cid(), &rotation);
+    w.h.host.plc.publish(&w.did, &end).await.unwrap();
+    let (status, moving) = w.call("getAccountMove", None).await;
+    assert_eq!((status, &moving["otherKeys"]), (200, &json!([])));
+}
+
+#[tokio::test]
+async fn keeps_the_rotation_keys_the_one_moving_it_keeps() {
+    let w = world().await;
+    // Two keys its owner added, ahead of its server's own.
+    let key = |curve| Keypair::generate(curve).public().did_key();
+    let (phone, safe) = (key(Curve::K256), key(Curve::P256));
+    let server = w.old.rotation.lock().unwrap().clone().unwrap();
+    let own = server.public().did_key();
+    let Signed::Update { mut op, .. } = w.h.host.plc.last_op(&w.did).await.unwrap() else {
+        panic!("ended")
+    };
+    op.rotation_keys = vec![phone.clone(), safe.clone(), own.clone()];
+    let last = *w.old.last.lock().unwrap();
+    let added = op.sign(last, &server);
+    w.h.host.plc.publish(&w.did, &added).await.unwrap();
+    *w.old.last.lock().unwrap() = Some(added.cid());
+    w.sign_in_to_move().await;
+
+    // Its server says which is its own: the others are to keep.
+    let (_, moving) = w.call("getAccountMove", None).await;
+    let theirs = json!([{"key": phone, "keep": true}, {"key": safe, "keep": true}]);
+    assert_eq!(moving["otherKeys"], theirs);
+    // Not saying, any may be its own: all are shown, none suggested.
+    *w.old.undescribed.lock().unwrap() = true;
+    let (_, moving) = w.call("getAccountMove", None).await;
+    let any = json!([{"key": phone, "keep": false}, {"key": safe, "keep": false}, {"key": own, "keep": false}]);
+    assert_eq!(moving["otherKeys"], any);
+    *w.old.undescribed.lock().unwrap() = false;
+
+    // A key not on it is none to keep.
+    let keep = |k: &str| Some(json!({"keepKeys": [{"key": k}]}));
+    let said = w.call("startAccountMove", keep(&key(Curve::K256))).await;
+    assert_eq!(error(&said), (400, "UnknownKey"));
+    assert!(w.h.host.store.account(&w.did).unwrap().is_none());
+    // The one kept stays, ahead of this host's; its server's own and the
+    // one not kept go.
+    let said = w.call("startAccountMove", keep(&safe)).await;
+    assert_eq!(said.0, 200, "{}", said.1);
+    let (_, moving) = w.call("getAccountMove", None).await;
+    assert_eq!(moving.get("otherKeys"), None, "{moving}");
+    let code = Some(json!({ "code": CODE }));
+    let said = w.call("finishAccountMove", code).await;
+    assert_eq!(said.0, 200, "{}", said.1);
+    let ours = w.h.host.secrets.rotation.public().did_key();
+    let Signed::Update { op, .. } = w.h.host.plc.last_op(&w.did).await.unwrap() else {
+        panic!("ended")
+    };
+    assert_eq!(op.rotation_keys, [safe, ours]);
+}
+
+#[tokio::test]
+async fn a_copy_cut_short_is_not_started_and_one_under_way_is_left_alone() {
+    let w = world().await;
+    w.sign_in_to_move().await;
+    *w.old.held.lock().unwrap() = true;
+    let start = || w.call("startAccountMove", Some(json!({})));
+    let store = &w.h.host.store;
+    let meanwhile = async {
+        while store.pending_import(&w.did).unwrap().is_none() {
+            tokio::time::sleep(BRIEFLY).await;
+        }
+        // Under way, it is not started, and not to start over or cancel.
+        let (_, moving) = w.call("getAccountMove", None).await;
+        assert_eq!(moving["started"], false);
+        assert_eq!(error(&start().await), (400, "Copying"));
+        assert_eq!(error(&w.cancel().await), (400, "Copying"));
+    };
+    tokio::select! {
+        said = start() => panic!("copied without its repo: {said:?}"),
+        () = meanwhile => {}
+    }
+    // Its caller gone, the copy ends where it was, and can be discarded.
+    let mut cancelled = w.cancel().await;
+    while error(&cancelled) == (400, "Copying") {
+        tokio::time::sleep(BRIEFLY).await;
+        cancelled = w.cancel().await;
+    }
+    assert_eq!(cancelled.0, 200, "{}", cancelled.1);
+    assert!(store.account(&w.did).unwrap().is_none());
+    // Started again, it is copied whole.
+    *w.old.held.lock().unwrap() = false;
+    w.sign_in_to_move().await;
+    let said = start().await;
+    assert_eq!(said.0, 200, "{}", said.1);
 }
 
 #[tokio::test]
