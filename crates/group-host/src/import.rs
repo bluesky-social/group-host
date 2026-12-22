@@ -31,6 +31,7 @@
 
 use crate::Host;
 use crate::api::{ANSWER_AT_MOST, REPO_AT_MOST, invalid};
+use crate::copies::Copying;
 use crate::group::NewGroup;
 use crate::group_api::{Member, for_host};
 use crate::import_space::keeps;
@@ -38,7 +39,7 @@ use crate::migration::{creds, repo_writes, take_in};
 use crate::repo::{Asked, Write};
 use crate::schema::org::atgrp::internal::defs::KeyRef;
 use crate::schema::org::atgrp::internal::{check_import, complete_import, import_account};
-use crate::store::Store;
+use crate::store::{Account, Store};
 use crate::time::now_millis;
 use crate::xrpc::internal;
 use anyhow::Result;
@@ -58,9 +59,8 @@ use axum::http::StatusCode;
 use futures::StreamExt;
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
 use std::fmt::Display;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 /// The method an account's token for moving here is for.
 const CREATE_ACCOUNT: &str = "com.atproto.server.createAccount";
@@ -112,17 +112,13 @@ impl Pending {
     }
 }
 
-/// An account being copied here, for as long as this is held: no other
-/// copy of it starts, and this one is not discarded.
-pub(crate) struct Copying<'a> {
-    all: &'a Mutex<BTreeSet<String>>,
-    pub(crate) did: String,
-}
-
-impl Drop for Copying<'_> {
-    fn drop(&mut self) {
-        self.all.lock().unwrap().remove(&self.did);
-    }
+/// A move begun: its account here, switched off and empty, held as being
+/// copied, with what it is to be and the keys it keeps.
+pub(crate) struct Begun {
+    pub(crate) copying: Copying,
+    pub(crate) plan: Plan,
+    account: Account,
+    keep: Vec<String>,
 }
 
 impl Store {
@@ -216,15 +212,15 @@ fn under(handle: &str, domain: &str) -> bool {
 }
 
 /// What a move here would make of an account.
-struct Plan {
+pub(crate) struct Plan {
     /// Its server, and the key its repo is signed with there.
     pds: String,
     key: PublicKey,
     /// The handle it has now.
     from: Option<String>,
     label: String,
-    address: String,
-    handle: String,
+    pub(crate) address: String,
+    pub(crate) handle: String,
     keeps: bool,
     /// Why it cannot have that address, or that handle.
     refused: Option<Error>,
@@ -315,21 +311,28 @@ impl Host {
         self.names(handle, did).await
     }
 
-    /// Every file `did` holds at `at`, its server, copied four at a time:
-    /// how many came. One its server lists but no longer has, or sends as
-    /// other than it is, is left out, as a file deleted there is: it is
-    /// lost there already. Any other that does not come stops the move
-    /// before anything of the account's moves, all its files said: one
-    /// larger than this host keeps (`BlobTooLarge`), or one its server
-    /// failed to send (`UpstreamFailure`).
-    async fn copy_blobs(&self, did: &str, at: &Xrpc) -> Result<usize, Error> {
+    /// Every file the account held as `copying` has at `at`, its server,
+    /// copied four at a time, and counted as it goes: how many came. One
+    /// its server lists but no longer has, or sends as other than it is,
+    /// is left out, as a file deleted there is: it is lost there already.
+    /// Any other that does not come stops the move before anything of the
+    /// account's moves, all its files said: one larger than this host
+    /// keeps (`BlobTooLarge`), or one its server failed to send
+    /// (`UpstreamFailure`).
+    async fn copy_blobs(&self, copying: &Copying, at: &Xrpc) -> Result<usize, Error> {
+        let did = copying.did.as_str();
         let listing = sync::list_blobs(at, did).all().await;
         let cids = listing.map_err(|e| upstream(format!("listBlobs: {e}")))?;
+        copying.step("files", cids.len());
         let most = self.config.blob_upload_limit as usize;
-        let at = at.clone().at_most(most);
+        let at = &at.clone().at_most(most);
         let copies: Vec<_> = cids
             .iter()
-            .map(|cid| self.copy_blob(did, &at, cid))
+            .map(|cid| async move {
+                let came = self.copy_blob(did, at, cid).await;
+                copying.one_done();
+                came
+            })
             .collect();
         let copies = futures::stream::iter(copies).buffer_unordered(4);
         let copied: Vec<Result<bool, Error>> = copies.collect().await;
@@ -380,14 +383,17 @@ impl Host {
         }
     }
 
-    /// `did`'s files and repo, copied from its server and checked against
-    /// its key, into its account here, switched off: how many records and
-    /// files, and its profile. A record this host would not keep (one not
-    /// of its collection's type) is left out.
-    async fn copy(&self, did: &str, plan: &Plan) -> Result<(usize, usize, Value), Error> {
+    /// The files and repo of the account held as `copying`, copied from
+    /// its server and checked against its key, into its account here,
+    /// switched off: how many records and files, and its profile. A record
+    /// this host would not keep (one not of its collection's type) is left
+    /// out.
+    async fn copy(&self, copying: &Copying, plan: &Plan) -> Result<(usize, usize, Value), Error> {
+        let did = copying.did.as_str();
         let at = Xrpc::new(self.reading.clone(), &plan.pds).at_most(ANSWER_AT_MOST);
         // Its files first: its records hold them.
-        let blobs = self.copy_blobs(did, &at).await?;
+        let blobs = self.copy_blobs(copying, &at).await?;
+        copying.step("records", 0);
         let at = at.at_most(REPO_AT_MOST);
         let writes = match repo_writes(&at, did, &plan.key).await {
             Ok(writes) => writes,
@@ -494,9 +500,13 @@ pub async fn import_account(
 ) -> Result<import_account::Output, Error> {
     let address = input.address.as_deref();
     let keep = kept(input.keep_keys);
-    let started = host.import_as(&me, &input.service_jwt, address, &keep);
-    let (started, copying) = started.await?;
-    let whole = host.store.import_copied(&copying.did);
+    let begun = host.begin_import(&me, &input.service_jwt, address, &keep);
+    let begun = begun.await?;
+    let did = begun.copying.did.as_str();
+    let started = host.copy_begun(&begun).await;
+    // Nothing half copied stays.
+    let started = started.inspect_err(|_| host.forget(did))?;
+    let whole = host.store.import_copied(did);
     whole.map_err(internal)?;
     Ok(typed(started)?)
 }
@@ -509,17 +519,14 @@ pub(crate) fn kept(asked: Option<Vec<KeyRef>>) -> Vec<String> {
 
 impl Host {
     /// Holds `did` as being copied here, until what this answers is
-    /// dropped, however its copy ends: refused while another is.
-    pub(crate) fn copying(&self, did: &str) -> Result<Copying<'_>, Error> {
-        if !self.copying.lock().unwrap().insert(did.to_string()) {
-            return Err(refused(
+    /// dropped: refused while a copy of it is under way.
+    pub(crate) fn copying(&self, did: &str) -> Result<Copying, Error> {
+        let held = self.copies.hold(did);
+        held.ok_or_else(|| {
+            refused(
                 "Copying",
                 "that account is being copied here already: wait for it to end",
-            ));
-        }
-        Ok(Copying {
-            all: &self.copying,
-            did: did.to_string(),
+            )
         })
     }
 
@@ -546,17 +553,18 @@ impl Host {
         Ok(keys)
     }
 
-    /// Starts moving the account `jwt` is the word of here, for `me`, at
-    /// `address` if asked, keeping `keep` of its rotation keys: what
-    /// importAccount answers, and the account held as being copied, until
-    /// the caller says its copy is whole (`import_copied`).
-    pub(crate) async fn import_as(
+    /// Begins moving the account `jwt` is the word of here, for `me`, at
+    /// `address` if asked, keeping `keep` of its rotation keys: all that
+    /// can refuse it before it is copied, and its account here, switched
+    /// off, for [`Host::copy_begun`] to fill. The caller says once its copy
+    /// is whole (`import_copied`).
+    pub(crate) async fn begin_import(
         &self,
         me: &str,
         jwt: &str,
         address: Option<&str>,
         keep: &[String],
-    ) -> Result<(Value, Copying<'_>), Error> {
+    ) -> Result<Begun, Error> {
         self.founding(me)?;
         let did = proof(self, jwt).await?;
         if did == me {
@@ -581,8 +589,8 @@ impl Host {
             }
             None => {}
         }
-        let plan = self.plan_import(&did, address).await?;
-        if let Some(e) = plan.refused {
+        let mut plan = self.plan_import(&did, address).await?;
+        if let Some(e) = plan.refused.take() {
             return Err(e);
         }
         let keep = self.keys_kept(&did, keep).await?;
@@ -591,14 +599,19 @@ impl Host {
         started.map_err(internal)?;
         let off = self.store.deactivate(&did, now_millis(), me, &[], &[]);
         off.map_err(internal)?;
-        let (records, blobs, profile) = match self.copy(&did, &plan).await {
-            Ok(copied) => copied,
-            Err(e) => {
-                // Nothing half copied stays.
-                self.forget(&did);
-                return Err(e);
-            }
-        };
+        Ok(Begun {
+            copying,
+            plan,
+            account,
+            keep,
+        })
+    }
+
+    /// Copies the account of a move `begun`: what importAccount answers.
+    /// Failing, what it copied is the caller's to discard (`forget`).
+    pub(crate) async fn copy_begun(&self, begun: &Begun) -> Result<Value, Error> {
+        let (did, plan) = (begun.copying.did.as_str(), &begun.plan);
+        let (records, blobs, profile) = self.copy(&begun.copying, plan).await?;
         let named = profile["displayName"].as_str().map(str::trim);
         let display_name = named.filter(|n| !n.is_empty()).unwrap_or(&plan.label);
         // As long as a group's name may be, as its description is cut.
@@ -608,31 +621,25 @@ impl Host {
             description.map(|d| d.chars().take(DESCRIPTION_MAX).collect());
         let named = self
             .store
-            .name_import(&did, &display_name, description.as_deref());
+            .name_import(did, &display_name, description.as_deref());
         named.map_err(internal)?;
         tracing::info!(did, records, blobs, "an account copied here, switched off");
-        let copied = json!({
+        Ok(json!({
             "did": did,
             "handle": plan.handle,
             "address": plan.address,
             "displayName": display_name,
             "records": records,
             "blobs": blobs,
-            "recommendedCreds": creds(self, &account, &keep),
-        });
-        Ok((copied, copying))
+            "recommendedCreds": creds(self, &begun.account, &begun.keep),
+        }))
     }
 }
 
 /// Whether `signed` gives `account` to this host, as importAccount said
 /// it should: this host its server and a key to its DID, the rotation
 /// keys it keeps (`keep`), the keys made for it here, and its handle.
-fn gives_here(
-    host: &Host,
-    account: &crate::store::Account,
-    keep: &[String],
-    signed: &Signed,
-) -> bool {
+fn gives_here(host: &Host, account: &Account, keep: &[String], signed: &Signed) -> bool {
     let Signed::Update { op, .. } = signed else {
         return false;
     };

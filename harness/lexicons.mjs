@@ -71,7 +71,13 @@ const retracted = new Set([
     'defs#groupViewBasic.url',
     'defs#roleBinding',
     'provisionGroup#main.input.joinPolicy'
-  ].map((at) => `org.atgrp.internal.${at}`)
+  ].map((at) => `org.atgrp.internal.${at}`),
+  // The console's own: a move is started before its copy is made, so there
+  // is nothing of the copy to answer with.
+  ...['displayName', 'records', 'blobs', 'recommendedCreds', 'spaces'].map(
+    (field) => `org.atgrp.internal.startAccountMove#main.output.${field}`
+  ),
+  'org.atgrp.internal.startAccountMove#spacesBrought'
 ]);
 
 // Where the Atmosphere Groups spec's shape, which the host takes as it is,

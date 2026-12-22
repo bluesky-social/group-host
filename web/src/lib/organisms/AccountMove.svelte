@@ -1,7 +1,9 @@
 <script lang="ts">
   import { ParaglideMessage } from '@inlang/paraglide-js-svelte';
   import { enhance } from '$app/forms';
+  import { invalidateAll } from '$app/navigation';
   import { inPlace } from '#lib/forms.ts';
+  import { intl } from '#lib/locale.ts';
   import { m } from '#lib/paraglide/messages.js';
   import { refusal, type Failure } from '#lib/errors.ts';
   /**
@@ -9,8 +11,10 @@
    * moving it would make of it, its address here to choose, under
    * the host's `domain`, the box holding what was `asked` until the host
    * gives a label for it, and which of the `keys` its owner added to it to
-   * keep; once started, the code its server emailed, to finish. `failed`
-   * is what the host said of the last try, if it refused it.
+   * keep; while it's copied, how far that is (`copying`), drawn again as
+   * it goes; once started, the code its server emailed, to finish.
+   * `stopped` is why the last copy failed, if it did, and `failed` what
+   * the host said of the last try, if it refused it.
    */
   type Key = { key: string; keep: boolean };
   type Moving = { did: string; handle?: string; pds?: string; keys: Key[] };
@@ -21,15 +25,20 @@
     keeps: boolean;
     refused?: Failure;
   };
+  type Copying = { step: string; done: number; of: number };
   let {
     moving,
     plan,
+    copying,
+    stopped,
     domain,
     asked,
     failed
   }: {
     moving: Moving;
     plan: Plan | null;
+    copying?: Copying;
+    stopped?: Failure;
     domain: string;
     asked?: string;
     failed?: string;
@@ -43,6 +52,28 @@
         InvalidHandle: m.account_move_invalid
       })
   );
+  /** Why the last try was refused, or the last copy failed. */
+  const said = $derived(
+    failed ??
+      (stopped &&
+        refusal(stopped, 400, {
+          BlobTooLarge: m.account_move_blob_too_large,
+          Interrupted: m.account_move_interrupted
+        }))
+  );
+  /** What is being copied, and how much of it is, by the step it's at. */
+  function soFar({ step, done, of }: Copying): string {
+    const count = { done: done.toLocaleString(intl()), of: of.toLocaleString(intl()) };
+    if (step === 'records') return m.account_move_records();
+    if (step === 'spaces') return m.account_move_spaces(count);
+    return of ? m.account_move_files(count) : m.account_move_files_starting();
+  }
+  /** While it's copied, the page is drawn again every so often. */
+  $effect(() => {
+    if (!copying) return;
+    const again = setTimeout(() => invalidateAll(), 2000);
+    return () => clearTimeout(again);
+  });
 </script>
 
 {#snippet account()}<span class="mono">@{name}</span>{/snippet}
@@ -52,7 +83,7 @@
   >{/snippet}
 
 <div class="stack">
-  {#if failed}<p class="danger">{failed}</p>{/if}
+  {#if said}<p class="danger">{said}</p>{/if}
   {#if plan}
     <p>
       <ParaglideMessage message={m.account_move_moving} {account}>
@@ -109,6 +140,21 @@
         {@render cancel()}
         <button type="submit" disabled={!!plan.refused}>{m.account_move_copy()}</button>
       </div>
+    </form>
+  {:else if copying}
+    <p>
+      <ParaglideMessage message={m.account_move_copying} {account}>
+        {#snippet server()}<span class="mono">{moving.pds}</span>{/snippet}
+      </ParaglideMessage>
+    </p>
+    <label class="field"
+      >{soFar(copying)}
+      <progress max={copying.of || 1} value={copying.of ? copying.done : undefined}
+      ></progress></label
+    >
+    <p class="mute">{m.account_move_leave()}</p>
+    <form method="post" use:enhance={inPlace}>
+      <div class="actions start">{@render cancel()}</div>
     </form>
   {:else}
     <p><ParaglideMessage message={m.account_move_copied} {account} /></p>

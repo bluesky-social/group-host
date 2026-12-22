@@ -7,13 +7,15 @@
 pub const NSID: &str = "org.atgrp.internal.startAccountMove";
 
 /// The lexicon, as JSON.
-pub const LEXICON: &str = r##"{"defs":{"main":{"description":"Start moving the account the caller signed in to move (getAccountMove) here, to become a group they run: the host asks its server for its token for this host, copies it as importAccount does, brings its spaces as importAccountSpace takes them, and asks its server to email the code that lets its identity move (finishAccountMove). Started again, it starts over.","errors":[{"description":"No account is signed in for the caller to move.","name":"NotFound"},{"description":"The account is being copied here already: wait for that copy to end.","name":"Copying"},{"description":"A key to keep is not on the account's DID.","name":"UnknownKey"},{"description":"The account's server failed, refused what the move asked of it, or failed to send a file it has. The move stops before its server is asked for the code.","name":"UpstreamFailure"},{"description":"A file of the account's is larger than this host keeps. The move stops before its server is asked for the code.","name":"BlobTooLarge"},{"description":"The account's sign-in at its server has lapsed, with no way to renew it: sign in to it again.","name":"SignInAgain"},{"description":"This host starts groups by invite, and the caller is none of its founders: they redeem an invite code (redeemInviteCode) or an app's admission (redeemAdmission) first.","name":"NotAllowed"},{"description":"The address asked for gives no label of letters, digits and dashes.","name":"InvalidHandle"},{"description":"The address, or the handle the account keeps, is another account's here, or the address is one this host reserves for its deployment's own use (RESERVED_ADDRESSES).","name":"HandleNotAvailable"}],"input":{"encoding":"application/json","schema":{"properties":{"address":{"description":"The label of its address here, if not its handle's first label.","maxLength":63,"type":"string"},"keepKeys":{"description":"The rotation keys to keep on its DID, of those getAccountMove lists as `otherKeys`, ahead of this host's. Any other is taken off as it moves.","items":{"ref":"org.atgrp.internal.defs#keyRef","type":"ref"},"maxLength":4,"type":"array"}},"type":"object"}},"output":{"encoding":"application/json","schema":{"properties":{"address":{"description":"Its address here: one label under this host's handle domain.","type":"string"},"blobs":{"description":"Files copied.","type":"integer"},"did":{"format":"did","type":"string"},"displayName":{"type":"string"},"handle":{"description":"Its handle once moved: its own domain if it has one that still names it, otherwise its address.","format":"handle","type":"string"},"recommendedCreds":{"description":"rotationKeys, alsoKnownAs, verificationMethods and services, as com.atproto.identity.getRecommendedDidCredentials answers: what the account's server signs into its PLC operation (com.atproto.identity.signPlcOperation).","type":"unknown"},"records":{"description":"Records copied.","type":"integer"},"spaces":{"ref":"#spacesBrought","type":"ref"}},"required":["did","handle","address","displayName","records","blobs","recommendedCreds"],"type":"object"}},"type":"procedure"},"spacesBrought":{"description":"What came of the account's spaces.","properties":{"blobs":{"description":"Its files in them.","type":"integer"},"records":{"description":"Its records in them, kept.","type":"integer"},"spaces":{"description":"The spaces it governs or wrote in.","type":"integer"}},"required":["spaces","records","blobs"],"type":"object"}},"id":"org.atgrp.internal.startAccountMove","lexicon":1}"##;
+pub const LEXICON: &str = r#"{"defs":{"main":{"description":"Start moving the account the caller signed in to move (getAccountMove) here, to become a group they run: the host asks its server for its token for this host, then copies it as importAccount does, brings its spaces as importAccountSpace takes them, and asks its server to email the code that lets its identity move (finishAccountMove). It answers once the copy has begun, and the copy goes on: getAccountMove says how far it is, and why it failed if it does. Started again, it starts over.","errors":[{"description":"No account is signed in for the caller to move.","name":"NotFound"},{"description":"The account is being copied here already: wait for that copy to end, or cancel it (cancelAccountMove).","name":"Copying"},{"description":"A key to keep is not on the account's DID.","name":"UnknownKey"},{"description":"The account's server failed, or refused its token for this host.","name":"UpstreamFailure"},{"description":"The account's sign-in at its server has lapsed, with no way to renew it: sign in to it again.","name":"SignInAgain"},{"description":"This host starts groups by invite, and the caller is none of its founders: they redeem an invite code (redeemInviteCode) or an app's admission (redeemAdmission) first.","name":"NotAllowed"},{"description":"The address asked for gives no label of letters, digits and dashes.","name":"InvalidHandle"},{"description":"The address, or the handle the account keeps, is another account's here, or the address is one this host reserves for its deployment's own use (RESERVED_ADDRESSES).","name":"HandleNotAvailable"}],"input":{"encoding":"application/json","schema":{"properties":{"address":{"description":"The label of its address here, if not its handle's first label.","maxLength":63,"type":"string"},"keepKeys":{"description":"The rotation keys to keep on its DID, of those getAccountMove lists as `otherKeys`, ahead of this host's. Any other is taken off as it moves.","items":{"ref":"org.atgrp.internal.defs#keyRef","type":"ref"},"maxLength":4,"type":"array"}},"type":"object"}},"output":{"encoding":"application/json","schema":{"properties":{"address":{"description":"Its address here: one label under this host's handle domain.","type":"string"},"did":{"format":"did","type":"string"},"handle":{"description":"Its handle once moved: its own domain if it has one that still names it, otherwise its address.","format":"handle","type":"string"}},"required":["did","handle","address"],"type":"object"}},"type":"procedure"}},"id":"org.atgrp.internal.startAccountMove","lexicon":1}"#;
 
 /// Start moving the account the caller signed in to move (getAccountMove) here,
 /// to become a group they run: the host asks its server for its token for this
-/// host, copies it as importAccount does, brings its spaces as
+/// host, then copies it as importAccount does, brings its spaces as
 /// importAccountSpace takes them, and asks its server to email the code that
-/// lets its identity move (finishAccountMove). Started again, it starts over.
+/// lets its identity move (finishAccountMove). It answers once the copy has
+/// begun, and the copy goes on: getAccountMove says how far it is, and why it
+/// failed if it does. Started again, it starts over.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Main;
 
@@ -73,27 +75,11 @@ impl ::atproto::lex::Data for Input {}
 pub struct Output {
     /// Its address here: one label under this host's handle domain.
     pub address: String,
-    /// Files copied.
-    pub blobs: i64,
     /// `did`.
     pub did: ::atproto::format::Did,
-    /// `displayName`.
-    #[serde(rename = "displayName")]
-    pub display_name: String,
     /// Its handle once moved: its own domain if it has one that still names it,
     /// otherwise its address.
     pub handle: ::atproto::format::Handle,
-    /// rotationKeys, alsoKnownAs, verificationMethods and services, as
-    /// com.atproto.identity.getRecommendedDidCredentials answers: what the
-    /// account's server signs into its PLC operation
-    /// (com.atproto.identity.signPlcOperation).
-    #[serde(rename = "recommendedCreds")]
-    pub recommended_creds: ::serde_json::Value,
-    /// Records copied.
-    pub records: i64,
-    /// `spaces`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub spaces: Option<SpacesBrought>,
     /// The fields its lexicon does not name, as they came.
     #[serde(flatten)]
     pub extra: ::atproto::lex::Extra<Output>,
@@ -107,20 +93,11 @@ impl Output {
         did: ::atproto::format::Did,
         handle: ::atproto::format::Handle,
         address: String,
-        display_name: String,
-        records: i64,
-        blobs: i64,
-        recommended_creds: ::serde_json::Value,
     ) -> Self {
         Self {
             address,
-            blobs,
             did,
-            display_name,
             handle,
-            recommended_creds,
-            records,
-            spaces: None,
             extra: ::atproto::lex::Extra::new(),
         }
     }
@@ -134,17 +111,13 @@ impl ::atproto::lex::Data for Output {}
 pub enum Error {
     /// No account is signed in for the caller to move.
     NotFound,
-    /// The account is being copied here already: wait for that copy to end.
+    /// The account is being copied here already: wait for that copy to end, or
+    /// cancel it (cancelAccountMove).
     Copying,
     /// A key to keep is not on the account's DID.
     UnknownKey,
-    /// The account's server failed, refused what the move asked of it, or
-    /// failed to send a file it has. The move stops before its server is asked
-    /// for the code.
+    /// The account's server failed, or refused its token for this host.
     UpstreamFailure,
-    /// A file of the account's is larger than this host keeps. The move stops
-    /// before its server is asked for the code.
-    BlobTooLarge,
     /// The account's sign-in at its server has lapsed, with no way to renew it:
     /// sign in to it again.
     SignInAgain,
@@ -166,7 +139,6 @@ impl ::atproto::lex::Declared for Error {
         Error::Copying,
         Error::UnknownKey,
         Error::UpstreamFailure,
-        Error::BlobTooLarge,
         Error::SignInAgain,
         Error::NotAllowed,
         Error::InvalidHandle,
@@ -179,49 +151,10 @@ impl ::atproto::lex::Declared for Error {
             Error::Copying => "Copying",
             Error::UnknownKey => "UnknownKey",
             Error::UpstreamFailure => "UpstreamFailure",
-            Error::BlobTooLarge => "BlobTooLarge",
             Error::SignInAgain => "SignInAgain",
             Error::NotAllowed => "NotAllowed",
             Error::InvalidHandle => "InvalidHandle",
             Error::HandleNotAvailable => "HandleNotAvailable",
         }
-    }
-}
-
-/// What came of the account's spaces.
-#[derive(Debug, Clone, PartialEq, ::serde::Serialize, ::serde::Deserialize)]
-pub struct SpacesBrought {
-    /// Its files in them.
-    pub blobs: i64,
-    /// Its records in them, kept.
-    pub records: i64,
-    /// The spaces it governs or wrote in.
-    pub spaces: i64,
-    /// The fields its lexicon does not name, as they came.
-    #[serde(flatten)]
-    pub extra: ::atproto::lex::Extra<SpacesBrought>,
-}
-
-impl SpacesBrought {
-    /// `SpacesBrought` of the fields its lexicon requires, in the order its
-    /// `required` lists them: each other one `None`, and no field its lexicon
-    /// does not name.
-    pub fn new(spaces: i64, records: i64, blobs: i64) -> Self {
-        Self {
-            blobs,
-            records,
-            spaces,
-            extra: ::atproto::lex::Extra::new(),
-        }
-    }
-}
-
-impl ::atproto::lex::Data for SpacesBrought {}
-
-impl ::atproto::lex::Object for SpacesBrought {
-    const TYPE: &'static str = "org.atgrp.internal.startAccountMove#spacesBrought";
-
-    fn lexicons() -> &'static ::atproto::lexicon::Lexicons {
-        super::super::super::super::lexicons()
     }
 }

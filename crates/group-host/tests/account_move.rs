@@ -30,6 +30,7 @@ use std::sync::{Arc, Mutex};
 /// How long to wait between two looks at something under way.
 const BRIEFLY: std::time::Duration = std::time::Duration::from_millis(10);
 const PHOTO: &[u8] = &[9, 8, 7];
+const LOST: &[u8] = b"lost";
 const CODE: &str = "plc-code-1";
 
 /// Both the PDS the account and the person moving it live on and its
@@ -59,7 +60,8 @@ struct Old {
     /// no refresh token.
     spaces: Mutex<bool>,
     undescribed: Mutex<bool>,
-    /// Whether it holds its answer of the account's repo back.
+    /// Whether it holds back what it says of the lost file and its answer
+    /// of the account's repo.
     held: Mutex<bool>,
     no_refresh: Mutex<bool>,
     /// The error it refuses a refresh with, if it does.
@@ -304,7 +306,21 @@ async fn xrpc(
             }
             return public_repo(&old.did(), &old.key()).into_response();
         }
-        "com.atproto.sync.listBlobs" => return Json(json!({"cids": []})).into_response(),
+        // Two files: the photo, and one that was lost there, which it says
+        // only once nothing holds it back.
+        "com.atproto.sync.listBlobs" => {
+            let files = [PHOTO, LOST].map(|f| Cid::of_raw(f).to_string());
+            return Json(json!({ "cids": files })).into_response();
+        }
+        "com.atproto.sync.getBlob" => {
+            if q["cid"] == Cid::of_raw(PHOTO).to_string() {
+                return PHOTO.into_response();
+            }
+            while *old.held.lock().unwrap() {
+                tokio::time::sleep(BRIEFLY).await;
+            }
+            return StatusCode::NOT_FOUND.into_response();
+        }
         "com.atproto.server.describeServer" => {
             if *old.undescribed.lock().unwrap() {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -558,6 +574,26 @@ impl World {
         )
         .await
     }
+
+    /// What `getAccountMove` says once it is as `told`.
+    async fn until(&self, told: impl Fn(&Json_) -> bool) -> Json_ {
+        loop {
+            let (status, moving) = self.call("getAccountMove", None).await;
+            assert_eq!(status, 200, "{moving}");
+            if told(&moving) {
+                return moving;
+            }
+            tokio::time::sleep(BRIEFLY).await;
+        }
+    }
+
+    /// `startAccountMove` with `input`: its status, and what
+    /// `getAccountMove` says once its copy ends.
+    async fn copied(&self, input: Json_) -> (u16, Json_) {
+        let (status, _) = self.call("startAccountMove", Some(input)).await;
+        let ended = self.until(|moving| moving.get("copying").is_none()).await;
+        (status, ended)
+    }
 }
 
 fn error(said: &(u16, Json_)) -> (u16, &str) {
@@ -605,16 +641,8 @@ async fn moves_an_account_signed_in_at_its_server_and_gives_its_tokens_back() {
     // Started: the account copied, its spaces brought, and a code asked
     // for; the token lapses partway and is refreshed.
     w.old.lapsed.lock().unwrap().push("at3".into());
-    let (status, started) = w
-        .call("startAccountMove", Some(json!({"address": "harbor-club"})))
-        .await;
-    assert_eq!(status, 200, "{started}");
-    assert_eq!(started["handle"], "harbor-club.groups.test");
-    assert_eq!(started["records"], 1);
-    assert_eq!(
-        started["spaces"],
-        json!({"spaces": 3, "records": 2, "blobs": 1})
-    );
+    let (status, moving) = w.copied(json!({"address": "harbor-club"})).await;
+    assert_eq!((status, &moving["started"]), (200, &json!(true)));
     assert_eq!(*w.old.asked_code.lock().unwrap(), 1);
     let host = &w.h.host;
     assert!(
@@ -627,7 +655,6 @@ async fn moves_an_account_signed_in_at_its_server_and_gives_its_tokens_back() {
     assert!(host.store.space(&w.old.empty()).unwrap().is_some());
     let calendar = "at:space/did:plc:elsewhere/com.example.calendar/main";
     assert_eq!(host.store.space_paths(&w.did, calendar).unwrap().len(), 1);
-    assert_eq!(w.call("getAccountMove", None).await.1["started"], true);
 
     // The wrong code is its server's to refuse; the right one finishes it.
     let wrong = w
@@ -670,16 +697,12 @@ async fn refreshes_a_token_about_to_lapse_and_says_what_its_server_refused() {
     *w.old.first_lasts.lock().unwrap() = 10;
     *w.old.spaces.lock().unwrap() = false;
     w.sign_in_to_move().await;
-    let (status, started) = w.call("startAccountMove", Some(json!({}))).await;
-    assert_eq!(status, 200, "{started}");
+    let (status, moving) = w.copied(json!({})).await;
+    assert_eq!((status, &moving["started"]), (200, &json!(true)));
     assert_eq!(
         w.old.tokens.lock().unwrap().len(),
         3,
         "the person's, the account's, and its refresh"
-    );
-    assert_eq!(
-        started["spaces"],
-        json!({"spaces": 0, "records": 0, "blobs": 0})
     );
     let calls = w.old.calls.lock().unwrap().clone();
     assert!(
@@ -838,9 +861,8 @@ async fn keeps_the_rotation_keys_the_one_moving_it_keeps() {
     assert!(w.h.host.store.account(&w.did).unwrap().is_none());
     // The one kept stays, ahead of this host's; its server's own and the
     // one not kept go.
-    let said = w.call("startAccountMove", keep(&safe)).await;
-    assert_eq!(said.0, 200, "{}", said.1);
-    let (_, moving) = w.call("getAccountMove", None).await;
+    let (status, moving) = w.copied(json!({"keepKeys": [{"key": safe}]})).await;
+    assert_eq!((status, &moving["started"]), (200, &json!(true)));
     assert_eq!(moving.get("otherKeys"), None, "{moving}");
     let code = Some(json!({ "code": CODE }));
     let said = w.call("finishAccountMove", code).await;
@@ -853,39 +875,57 @@ async fn keeps_the_rotation_keys_the_one_moving_it_keeps() {
 }
 
 #[tokio::test]
-async fn a_copy_cut_short_is_not_started_and_one_under_way_is_left_alone() {
+async fn copies_on_its_own_and_says_how_far_until_it_is_cancelled() {
     let w = world().await;
     w.sign_in_to_move().await;
     *w.old.held.lock().unwrap() = true;
     let start = || w.call("startAccountMove", Some(json!({})));
-    let store = &w.h.host.store;
-    let meanwhile = async {
-        while store.pending_import(&w.did).unwrap().is_none() {
-            tokio::time::sleep(BRIEFLY).await;
-        }
-        // Under way, it is not started, and not to start over or cancel.
-        let (_, moving) = w.call("getAccountMove", None).await;
-        assert_eq!(moving["started"], false);
-        assert_eq!(error(&start().await), (400, "Copying"));
-        assert_eq!(error(&w.cancel().await), (400, "Copying"));
-    };
-    tokio::select! {
-        said = start() => panic!("copied without its repo: {said:?}"),
-        () = meanwhile => {}
-    }
-    // Its caller gone, the copy ends where it was, and can be discarded.
-    let mut cancelled = w.cancel().await;
-    while error(&cancelled) == (400, "Copying") {
-        tokio::time::sleep(BRIEFLY).await;
-        cancelled = w.cancel().await;
-    }
-    assert_eq!(cancelled.0, 200, "{}", cancelled.1);
-    assert!(store.account(&w.did).unwrap().is_none());
+    // It answers with the copy under way, its second file not come yet.
+    assert_eq!(start().await.0, 200);
+    let half = json!({"step": "files", "done": 1, "of": 2});
+    let moving = w.until(|moving| moving["copying"] == half).await;
+    assert_eq!(moving["started"], false);
+    assert_eq!(moving["handle"], "harbor.old.test");
+    assert_eq!(moving.get("otherKeys"), None, "{moving}");
+    // One copy of it at a time.
+    assert_eq!(error(&start().await), (400, "Copying"));
+    // Cancelled, it stops, and nothing of it is kept.
+    assert_eq!(w.cancel().await.0, 200);
+    assert!(w.h.host.store.account(&w.did).unwrap().is_none());
     // Started again, it is copied whole.
     *w.old.held.lock().unwrap() = false;
     w.sign_in_to_move().await;
-    let said = start().await;
-    assert_eq!(said.0, 200, "{}", said.1);
+    let (status, moving) = w.copied(json!({})).await;
+    assert_eq!((status, &moving["started"]), (200, &json!(true)));
+}
+
+#[tokio::test]
+async fn a_copy_cut_short_is_said_and_one_its_caller_waits_on_is_left_alone() {
+    let w = world().await;
+    w.sign_in_to_move().await;
+    *w.old.held.lock().unwrap() = true;
+    // Copied by importAccount, as the command does: as long as it is asked.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let lxm = "com.atproto.server.createAccount";
+    let aud = &w.h.host.config.service_did;
+    let claims = Claims::new(&w.did, aud, Some(lxm), now.unwrap().as_secs(), 60);
+    let jwt = service_auth::sign(&w.old.key(), &claims);
+    let import = w.call("importAccount", Some(json!({ "serviceJwt": jwt })));
+    let meanwhile = async {
+        w.until(|moving| moving.get("copying").is_some()).await;
+        assert_eq!(error(&w.cancel().await), (400, "Copying"));
+    };
+    tokio::select! {
+        said = import => panic!("copied without its repo: {said:?}"),
+        () = meanwhile => {}
+    }
+    // Its caller gone, it ends where it was, as a host stopped ends one.
+    let moving = w.until(|moving| moving.get("copying").is_none()).await;
+    assert_eq!(moving["started"], false);
+    assert_eq!(moving["failed"]["error"], "Interrupted", "{moving}");
+    assert!(moving["otherKeys"].is_array(), "{moving}");
+    assert_eq!(w.cancel().await.0, 200);
+    assert!(w.h.host.store.account(&w.did).unwrap().is_none());
 }
 
 #[tokio::test]
@@ -895,8 +935,10 @@ async fn stops_rather_than_move_without_what_it_cannot_read_or_renew() {
     // Its server not saying whether it holds spaces: the move stops before
     // the identity moves, rather than leave them behind.
     *w.old.undescribed.lock().unwrap() = true;
-    let said = w.call("startAccountMove", Some(json!({}))).await;
-    assert_eq!(error(&said), (502, "UpstreamFailure"));
+    let (status, moving) = w.copied(json!({})).await;
+    assert_eq!((status, &moving["started"]), (200, &json!(false)));
+    assert_eq!(moving["failed"]["error"], "UpstreamFailure", "{moving}");
+    assert!(w.h.host.store.account(&w.did).unwrap().is_none());
     assert_eq!(*w.old.asked_code.lock().unwrap(), 0);
     *w.old.undescribed.lock().unwrap() = false;
     // A token about to lapse with nothing to renew it by: sign in again.

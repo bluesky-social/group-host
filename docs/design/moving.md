@@ -111,10 +111,19 @@ ahead of this host's, as a group's recovery keys do
 leaves one out.
 
 The host notes who is moving an account before it copies anything. If the
-host stops or the connection drops partway, the copy counts as unfinished,
-and the same person can start again or cancel. A new start discards what
-the last one copied. One copy of an account runs at a time, so starting or
-cancelling during a copy fails with `Copying`.
+copy stops partway, the move counts as unfinished, and the same person can
+start again or cancel. A new start discards what the last one copied. One
+copy of an account runs at a time, and starting another during it fails
+with `Copying`.
+
+A large account takes longer to copy than a browser or a proxy waits for
+an answer. So a move started from the console answers once the copy has
+begun, and the host goes on with it by itself. `getAccountMove` says how
+many files and spaces are done, or why the last copy failed. Cancelling
+stops the copy. The host keeps this in memory, so if it restarts, the copy
+stops and the page says so. A move started with `importAccount`, as the
+command does, copies while the caller waits, and it can't be cancelled
+from the console until that copy ends.
 
 The account keeps its handle only on a domain of its own that still
 resolves to it, and always gets an address under `HANDLE_DOMAIN`. The
@@ -142,7 +151,8 @@ changes and reading its own spaces
 ([permissions](https://atproto.com/specs/permission)). The host holds
 that session, refreshes it, and revokes it when you finish or cancel,
 or after 24 hours. `atgrp account import` does the same with the
-account's password, and takes the emailed code on a second run.
+account's password, and takes the emailed code on a second run. The page
+shows how far the copy is, and you can leave it and come back.
 
 ## When the host changes its address
 
