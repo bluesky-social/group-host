@@ -900,6 +900,27 @@ async fn copies_on_its_own_and_says_how_far_until_it_is_cancelled() {
 }
 
 #[tokio::test]
+async fn leaves_someone_elses_move_of_the_account_alone() {
+    let mut w = world().await;
+    w.sign_in_to_move().await;
+    let (_, moving) = w.copied(json!({})).await;
+    assert_eq!(moving["started"], true);
+    // Another person signs in to the same account to move it.
+    let (other, ..) = plc_account(&w.h, &w.old.base(), "erin.old.test").await;
+    let signed = through(&w.h, "/console/login", &other, None).await;
+    w.cookie = set_cookie(&signed, "group_host_session").unwrap();
+    w.sign_in_to_move().await;
+    let start = w.call("startAccountMove", Some(json!({}))).await;
+    assert_eq!(error(&start), (400, "AlreadyHere"));
+    // Cancelling theirs keeps the copy the first one made.
+    assert_eq!(w.cancel().await.0, 200);
+    let store = &w.h.host.store;
+    assert!(store.account(&w.did).unwrap().is_some());
+    let pending = store.pending_import(&w.did).unwrap().unwrap();
+    assert_eq!((pending.founder, pending.copied), (w.person, true));
+}
+
+#[tokio::test]
 async fn a_copy_cut_short_is_said_and_one_its_caller_waits_on_is_left_alone() {
     let w = world().await;
     w.sign_in_to_move().await;

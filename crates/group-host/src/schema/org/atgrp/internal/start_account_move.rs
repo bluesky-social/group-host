@@ -7,7 +7,7 @@
 pub const NSID: &str = "org.atgrp.internal.startAccountMove";
 
 /// The lexicon, as JSON.
-pub const LEXICON: &str = r#"{"defs":{"main":{"description":"Start moving the account the caller signed in to move (getAccountMove) here, to become a group they run: the host asks its server for its token for this host, then copies it as importAccount does, brings its spaces as importAccountSpace takes them, and asks its server to email the code that lets its identity move (finishAccountMove). It answers once the copy has begun, and the copy goes on: getAccountMove says how far it is, and why it failed if it does. Started again, it starts over.","errors":[{"description":"No account is signed in for the caller to move.","name":"NotFound"},{"description":"The account is being copied here already: wait for that copy to end, or cancel it (cancelAccountMove).","name":"Copying"},{"description":"A key to keep is not on the account's DID.","name":"UnknownKey"},{"description":"The account's server failed, or refused its token for this host.","name":"UpstreamFailure"},{"description":"The account's sign-in at its server has lapsed, with no way to renew it: sign in to it again.","name":"SignInAgain"},{"description":"This host starts groups by invite, and the caller is none of its founders: they redeem an invite code (redeemInviteCode) or an app's admission (redeemAdmission) first.","name":"NotAllowed"},{"description":"The address asked for gives no label of letters, digits and dashes.","name":"InvalidHandle"},{"description":"The address, or the handle the account keeps, is another account's here, or the address is one this host reserves for its deployment's own use (RESERVED_ADDRESSES).","name":"HandleNotAvailable"}],"input":{"encoding":"application/json","schema":{"properties":{"address":{"description":"The label of its address here, if not its handle's first label.","maxLength":63,"type":"string"},"keepKeys":{"description":"The rotation keys to keep on its DID, of those getAccountMove lists as `otherKeys`, ahead of this host's. Any other is taken off as it moves.","items":{"ref":"org.atgrp.internal.defs#keyRef","type":"ref"},"maxLength":4,"type":"array"}},"type":"object"}},"output":{"encoding":"application/json","schema":{"properties":{"address":{"description":"Its address here: one label under this host's handle domain.","type":"string"},"did":{"format":"did","type":"string"},"handle":{"description":"Its handle once moved: its own domain if it has one that still names it, otherwise its address.","format":"handle","type":"string"}},"required":["did","handle","address"],"type":"object"}},"type":"procedure"}},"id":"org.atgrp.internal.startAccountMove","lexicon":1}"#;
+pub const LEXICON: &str = r#"{"defs":{"main":{"description":"Start moving the account the caller signed in to move (getAccountMove) here, to become a group they run: the host asks its server for its token for this host, then copies it as importAccount does, brings its spaces as importAccountSpace takes them, and asks its server to email the code that lets its identity move (finishAccountMove). It answers once the copy has begun, and the copy goes on: getAccountMove says how far it is, and why it failed if it does. Started again, it starts over.","errors":[{"description":"No account is signed in for the caller to move.","name":"NotFound"},{"description":"The account is being copied here already: wait for that copy to end, or cancel it (cancelAccountMove).","name":"Copying"},{"description":"A key to keep is not on the account's DID.","name":"UnknownKey"},{"description":"Someone else is moving the account here, or it lives on this host already.","name":"AlreadyHere"},{"description":"The account is no did:plc: a did:web one is repointed on its own domain.","name":"NotPlc"},{"description":"The account is the caller's own, which would run the group it becomes.","name":"SameAccount"},{"description":"The account's server failed, or refused its token for this host.","name":"UpstreamFailure"},{"description":"The account's sign-in at its server has lapsed, with no way to renew it: sign in to it again.","name":"SignInAgain"},{"description":"This host starts groups by invite, and the caller is none of its founders: they redeem an invite code (redeemInviteCode) or an app's admission (redeemAdmission) first.","name":"NotAllowed"},{"description":"The address asked for gives no label of letters, digits and dashes.","name":"InvalidHandle"},{"description":"The address, or the handle the account keeps, is another account's here, or the address is one this host reserves for its deployment's own use (RESERVED_ADDRESSES).","name":"HandleNotAvailable"}],"input":{"encoding":"application/json","schema":{"properties":{"address":{"description":"The label of its address here, if not its handle's first label.","maxLength":63,"type":"string"},"keepKeys":{"description":"The rotation keys to keep on its DID, of those getAccountMove lists as `otherKeys`, ahead of this host's. Any other is taken off as it moves.","items":{"ref":"org.atgrp.internal.defs#keyRef","type":"ref"},"maxLength":4,"type":"array"}},"type":"object"}},"output":{"encoding":"application/json","schema":{"properties":{"address":{"description":"Its address here: one label under this host's handle domain.","type":"string"},"did":{"format":"did","type":"string"},"handle":{"description":"Its handle once moved: its own domain if it has one that still names it, otherwise its address.","format":"handle","type":"string"}},"required":["did","handle","address"],"type":"object"}},"type":"procedure"}},"id":"org.atgrp.internal.startAccountMove","lexicon":1}"#;
 
 /// Start moving the account the caller signed in to move (getAccountMove) here,
 /// to become a group they run: the host asks its server for its token for this
@@ -116,6 +116,13 @@ pub enum Error {
     Copying,
     /// A key to keep is not on the account's DID.
     UnknownKey,
+    /// Someone else is moving the account here, or it lives on this host
+    /// already.
+    AlreadyHere,
+    /// The account is no did:plc: a did:web one is repointed on its own domain.
+    NotPlc,
+    /// The account is the caller's own, which would run the group it becomes.
+    SameAccount,
     /// The account's server failed, or refused its token for this host.
     UpstreamFailure,
     /// The account's sign-in at its server has lapsed, with no way to renew it:
@@ -138,6 +145,9 @@ impl ::atproto::lex::Declared for Error {
         Error::NotFound,
         Error::Copying,
         Error::UnknownKey,
+        Error::AlreadyHere,
+        Error::NotPlc,
+        Error::SameAccount,
         Error::UpstreamFailure,
         Error::SignInAgain,
         Error::NotAllowed,
@@ -150,6 +160,9 @@ impl ::atproto::lex::Declared for Error {
             Error::NotFound => "NotFound",
             Error::Copying => "Copying",
             Error::UnknownKey => "UnknownKey",
+            Error::AlreadyHere => "AlreadyHere",
+            Error::NotPlc => "NotPlc",
+            Error::SameAccount => "SameAccount",
             Error::UpstreamFailure => "UpstreamFailure",
             Error::SignInAgain => "SignInAgain",
             Error::NotAllowed => "NotAllowed",

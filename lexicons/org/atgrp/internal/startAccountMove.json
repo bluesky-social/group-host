@@ -67,6 +67,18 @@
           "description": "A key to keep is not on the account's DID."
         },
         {
+          "name": "AlreadyHere",
+          "description": "Someone else is moving the account here, or it lives on this host already."
+        },
+        {
+          "name": "NotPlc",
+          "description": "The account is no did:plc: a did:web one is repointed on its own domain."
+        },
+        {
+          "name": "SameAccount",
+          "description": "The account is the caller's own, which would run the group it becomes."
+        },
+        {
           "name": "UpstreamFailure",
           "description": "The account's server failed, or refused its token for this host."
         },
