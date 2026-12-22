@@ -27,6 +27,9 @@ use std::sync::Arc;
 
 pub const REQUEST_URI_PREFIX: &str = "urn:ietf:params:oauth:request_uri:";
 
+/// The source of a grant issued through an OAuth code exchange.
+pub(crate) const SOURCE: &str = "oauth";
+
 /// How long a pushed request waits on a member, and a code on its client.
 const REQUEST_TTL: i64 = 5 * 60_000;
 const CODE_TTL: i64 = 60_000;
@@ -464,7 +467,7 @@ async fn exchange(host: &Host, headers: &HeaderMap, form: OAuthForm) -> Result<V
                 access_expires: tokens.access_expires,
                 expires_at: tokens.expires_at,
                 created_at: now,
-                source: "oauth".into(),
+                source: SOURCE.into(),
                 used_at: None,
             };
             host.issue_grant(&grant, &tokens)?;
