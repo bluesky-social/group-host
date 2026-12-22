@@ -5,9 +5,9 @@
 # pull that already releases them alone. Merging that pull is the release,
 # which release.yaml publishes.
 #
-# It acts with the workflow's own token. GitHub starts no workflow for a
-# pull that token opens or pushes to, so the script asks for the pull's
-# checks itself, as that token may (`actions: write`).
+# It acts with the workflow's own token, so GitHub holds the pull's checks
+# until someone who can write here approves them on its page, each time
+# this pushes to it.
 name: release-pull
 
 on:
@@ -21,7 +21,6 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  actions: write
   contents: write
   pull-requests: write
 

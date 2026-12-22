@@ -649,6 +649,13 @@ pub const MIGRATIONS: &[&str] = &[
     DROP TABLE mcp_request;
     DROP TABLE mcp_grant;
 ",
+    // An account's move here is kept from its first write, before its copy
+    // is whole, which `copied` says; every one kept before was. And the
+    // rotation keys its DID keeps, as JSON.
+    "
+    ALTER TABLE account_import ADD COLUMN copied INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE account_import ADD COLUMN keep_keys TEXT NOT NULL DEFAULT '[]';
+",
     // A writer the group has taken down is held out of the writer set as
     // its syncers see it, but kept, its writes still known (`takedown.rs`).
     "

@@ -131,6 +131,32 @@ async fn keeps_for_each_role_what_its_grants_hold() {
 }
 
 #[tokio::test]
+async fn keeps_rpc_wildcards_only_for_an_external_service_and_repo_authority() {
+    let h = start(&[("SERVICE_DID", "did:web:groups.test")], false).await;
+    let (did, _, _) = group(&h).await;
+    let external = "rpc:*?aud=did:web:example.com%23app";
+    let group_pds = format!("rpc:*?aud={did}%23atproto_pds");
+    let requested = asked(&[
+        "atproto",
+        external,
+        "rpc:*?aud=did:web:groups.test%23atgrp",
+        &group_pds,
+        "rpc:*?aud=did:web:example.com",
+        "rpc:*?aud=*",
+    ]);
+    for (role, expected) in [
+        ("admin", asked(&["atproto", external])),
+        ("poster", asked(&["atproto"])),
+    ] {
+        let granted = h
+            .host
+            .narrow(&did, &roles(&[role]), &requested, &Default::default())
+            .unwrap();
+        assert_eq!(granted, expected);
+    }
+}
+
+#[tokio::test]
 async fn reads_every_form_a_scope_may_take() {
     let h = start(&[], false).await;
     let (did, _, _) = group(&h).await;

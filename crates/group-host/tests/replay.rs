@@ -17,7 +17,7 @@ use atproto::space_auth::sign_request;
 use atproto::{Curve, Keypair, dpop, jose};
 use common::groups::{INTERNAL, Issuer, NS, auth_for, people, start_group};
 use common::members::{keep, membership};
-use common::oauth::{App, REDIRECT, param};
+use common::oauth::{App, REDIRECT, WEB_REDIRECT, param};
 use common::spaces::{Authority, endpoint, now};
 use common::{Running, serve, start, start_reachable};
 use group_host::group::{members_space, meta_space};
@@ -1868,7 +1868,7 @@ async fn grain_client(scope: &str) -> (String, Arc<Keypair>) {
         "application_type": "web",
         "grant_types": ["authorization_code", "refresh_token"],
         "response_types": ["code"],
-        "redirect_uris": [REDIRECT],
+        "redirect_uris": [WEB_REDIRECT],
         "scope": scope,
         "token_endpoint_auth_method": "private_key_jwt",
         "token_endpoint_auth_signing_alg": "ES256",
@@ -1895,6 +1895,7 @@ async fn grain() {
     let scope = "atproto space:org.atgrp.meta?action=read space:org.atgrp.members?action=read space:social.grain.group.pool?action=read rpc:org.atgrp.listJoinRequests?aud=*";
     let (id, key) = grain_client(scope).await;
     let mut app = App::new(&id);
+    app.redirect_uri = WEB_REDIRECT;
     let (assert_id, assert_key) = (id.clone(), key.clone());
     app.assert = Some(Box::new(move |h: &Running| {
         let claims = json!({"iss": assert_id, "sub": assert_id, "aud": h.host.config.public_url,
@@ -1963,7 +1964,7 @@ async fn grain() {
     let pushed = app.request(
         &challenge,
         &[
-            ("redirect_uri", REDIRECT),
+            ("redirect_uri", WEB_REDIRECT),
             ("scope", scope),
             ("login_hint", g),
         ],

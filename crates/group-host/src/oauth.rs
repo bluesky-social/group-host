@@ -12,7 +12,7 @@
 //! it is revoked or its member is put out of the group.
 
 use crate::Host;
-use crate::oauth_clients::{registered, same_auth};
+use crate::oauth_clients::{is_loopback, redirect_url, registered, same_auth};
 use crate::oauth_store::{Grant, Request, Tokens};
 use crate::time::now_millis;
 use atproto::{dpop, jose};
@@ -26,6 +26,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 pub const REQUEST_URI_PREFIX: &str = "urn:ietf:params:oauth:request_uri:";
+
+/// The source of a grant issued through an OAuth code exchange.
+pub(crate) const SOURCE: &str = "oauth";
 
 /// How long a pushed request waits on a member, and a code on its client.
 const REQUEST_TTL: i64 = 5 * 60_000;
@@ -210,7 +213,8 @@ async fn push(host: &Host, headers: &HeaderMap, form: OAuthForm) -> Result<Value
         .collect();
     let only = (uris.len() == 1).then(|| uris[0]);
     let redirect = form.get("redirect_uri").map(String::as_str).or(only);
-    let redirect = redirect.filter(|r| registered(&uris, r));
+    let native = client.metadata["application_type"] == "native";
+    let redirect = redirect.filter(|r| registered(&client.id, native, &uris, r));
     let redirect =
         redirect.ok_or_else(|| invalid_request("redirect_uri is not one the client registered"))?;
     let challenge = form
@@ -251,6 +255,7 @@ async fn push(host: &Host, headers: &HeaderMap, form: OAuthForm) -> Result<Value
     }
     let mut parameters = json!({
         "redirect_uri": redirect,
+        "native": native,
         "scope": scope.join(" "),
         "code_challenge": challenge,
         "response_mode": mode,
@@ -281,6 +286,19 @@ async fn push(host: &Host, headers: &HeaderMap, form: OAuthForm) -> Result<Value
     }))
 }
 
+/// The registered redirect kept with the request. Older requests lack the
+/// client type. Apply the stricter native check to their HTTPS redirects,
+/// and keep HTTP loopback redirects for the synthetic native client.
+fn stored_redirect(request: &Request) -> Option<reqwest::Url> {
+    let uri = request.parameters["redirect_uri"].as_str()?;
+    let native = match request.parameters["native"].as_bool() {
+        Some(native) => native,
+        None if uri.starts_with("https://") || is_loopback(&request.client_id) => true,
+        None => return None,
+    };
+    redirect_url(&request.client_id, native, uri)
+}
+
 impl Host {
     /// The request `request_uri` names, while it waits on a member.
     pub fn pending_request(&self, request_uri: &str) -> anyhow::Result<Option<Request>> {
@@ -292,10 +310,9 @@ impl Host {
 
     /// The URL the browser goes back to the client with: a code, or an
     /// error, its state, and this issuer.
-    fn redirect_to(&self, request: &Request, values: &[(&str, &str)]) -> String {
+    fn redirect_to(&self, request: &Request, values: &[(&str, &str)]) -> Option<String> {
         let p = &request.parameters;
-        let mut url = reqwest::Url::parse(p["redirect_uri"].as_str().unwrap_or_default())
-            .expect("a redirect the client registered");
+        let mut url = stored_redirect(request)?;
         let mut pairs = reqwest::Url::parse("http://x/").expect("a URL");
         {
             let mut q = pairs.query_pairs_mut();
@@ -312,12 +329,12 @@ impl Host {
             let mut q = url.query_pairs_mut();
             q.extend_pairs(pairs.query_pairs());
         }
-        url.to_string()
+        Some(url.into())
     }
 
     /// A member approved `request` for `group` with `scope`: binds it and
     /// hands back where the browser goes, with its code. `None` if it
-    /// waits no longer.
+    /// waits no longer or has an invalid redirect.
     pub fn approve_request(
         &self,
         request: &Request,
@@ -327,6 +344,9 @@ impl Host {
     ) -> anyhow::Result<Option<String>> {
         let now = now_millis();
         let code = format!("cod-{}", jose::random(24));
+        let Some(redirect) = self.redirect_to(request, &[("code", &code)]) else {
+            return Ok(None);
+        };
         let approved = Request {
             group: Some(group.into()),
             member: Some(member.into()),
@@ -337,18 +357,22 @@ impl Host {
         let approved = self
             .store
             .approve_request(&request.id, &approved, &code, now)?;
-        Ok(approved.then(|| self.redirect_to(request, &[("code", &code)])))
+        Ok(approved.then_some(redirect))
     }
 
     /// A member declined `request`: forgets it, and hands back where the
-    /// browser goes, with access_denied. `None` if it waits no longer.
+    /// browser goes, with access_denied. `None` if it waits no longer or
+    /// has an invalid redirect.
     pub fn decline_request(&self, request: &Request) -> anyhow::Result<Option<String>> {
-        let dropped = self.store.drop_request(&request.id, now_millis())?;
         let values = [
             ("error", "access_denied"),
             ("error_description", "the request was declined"),
         ];
-        Ok(dropped.then(|| self.redirect_to(request, &values)))
+        let Some(redirect) = self.redirect_to(request, &values) else {
+            return Ok(None);
+        };
+        let dropped = self.store.drop_request(&request.id, now_millis())?;
+        Ok(dropped.then_some(redirect))
     }
 }
 
@@ -411,7 +435,9 @@ async fn exchange(host: &Host, headers: &HeaderMap, form: OAuthForm) -> Result<V
             if request.client_id != client.id {
                 return Err(invalid_grant("the code was not issued to this client"));
             }
-            if form.get("redirect_uri").map(String::as_str) != p["redirect_uri"].as_str() {
+            if stored_redirect(&request).is_none()
+                || form.get("redirect_uri").map(String::as_str) != p["redirect_uri"].as_str()
+            {
                 return Err(invalid_grant("redirect_uri is not the request's"));
             }
             let verifier = form.get("code_verifier").map_or("", String::as_str);
@@ -441,7 +467,7 @@ async fn exchange(host: &Host, headers: &HeaderMap, form: OAuthForm) -> Result<V
                 access_expires: tokens.access_expires,
                 expires_at: tokens.expires_at,
                 created_at: now,
-                source: "oauth".into(),
+                source: SOURCE.into(),
                 used_at: None,
             };
             host.issue_grant(&grant, &tokens)?;
@@ -557,4 +583,49 @@ pub async fn revoke(State(host): State<Arc<Host>>, form: OAuthForm) -> Response 
         }
     }
     answer(&host, StatusCode::OK, json!({}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Request, stored_redirect};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn checks_stored_redirects_with_and_without_the_client_type() {
+        let id = "https://app.example.com/oauth-client.json";
+        for (client, native, uri, valid) in [
+            (id, None, "https://app.example.com/callback", true),
+            (id, None, "https://elsewhere.example.com/callback", false),
+            (id, None, "http://127.0.0.1/callback", false),
+            ("http://localhost", None, "http://127.0.0.1/callback", true),
+            (
+                id,
+                Some(false),
+                "https://elsewhere.example.com/callback",
+                true,
+            ),
+            (
+                id,
+                Some(true),
+                "https://elsewhere.example.com/callback",
+                false,
+            ),
+        ] {
+            let request = Request {
+                id: "request".into(),
+                client_id: client.into(),
+                client_auth: Value::Null,
+                parameters: json!({"redirect_uri": uri, "native": native}),
+                expires_at: 1,
+                group: None,
+                member: None,
+                scope: None,
+            };
+            assert_eq!(
+                stored_redirect(&request).is_some(),
+                valid,
+                "{client}: {uri}"
+            );
+        }
+    }
 }

@@ -438,10 +438,13 @@ pub(crate) async fn take_in(
 }
 
 /// What an account's PLC operation should name for it to live here, as
-/// com.atproto.identity.getRecommendedDidCredentials answers it.
-pub(crate) fn creds(host: &Host, account: &Account) -> Value {
+/// com.atproto.identity.getRecommendedDidCredentials answers it: the keys
+/// it keeps (`keep`) ranked ahead of this host's.
+pub(crate) fn creds(host: &Host, account: &Account, keep: &[String]) -> Value {
+    let ours = host.secrets.rotation.public().did_key();
+    let keys: Vec<&String> = keep.iter().chain([&ours]).collect();
     json!({
-        "rotationKeys": [host.secrets.rotation.public().did_key()],
+        "rotationKeys": keys,
         "alsoKnownAs": [format!("at://{}", account.handle)],
         "verificationMethods": {
             "atproto": account.signing.public().did_key(),
@@ -538,7 +541,7 @@ pub async fn migrate_receive(
         }
     };
     tracing::info!(group, from = pds, "a group taken in, switched off");
-    let creds = creds(&host, &account);
+    let creds = creds(&host, &account, &[]);
     let mut out = migrate_receive::Output::new(creds);
     let count = |n: usize| Some(n as i64);
     (out.records, out.blobs, out.spaces) = (count(counts.0), count(counts.1), count(counts.2));

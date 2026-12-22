@@ -987,8 +987,8 @@ test('moving an account here to become a group', async () => {
   await approve(page, 'harbor');
   await page.waitForURL(url('/move'));
   await expect.poll(() => signedInAs(page)).toBe('@alice.test');
-  await expect(page.getByText('Here it will be')).toContainText('@harbor.groups.test');
-  await page.getByRole('button', { name: 'Copy it here' }).click();
+  await expect(page.getByText('Its handle will change to')).toContainText('@harbor.groups.test');
+  await page.getByRole('button', { name: 'Copy the account' }).click();
   const code = page.getByRole('textbox', { name: 'The code' });
   await expect(code).toBeVisible();
   // The code its server emailed, from its inbox.

@@ -25,7 +25,8 @@
 //                           last the one in use, the others to switch to
 //   --seed <name|file>      runs a seed first: one of harness/look/seeds
 //                           by name (full, long, waiting, apps, reports,
-//                           invite-code, moving, and the guides' own), or
+//                           invite-code, moving, moving-keys, and the
+//                           guides' own), or
 //                           a file of your own. On a kept world each runs once
 //   --click <selector>      click it first (a button that opens a dialog
 //                           or a menu), in turn; then only the screen is

@@ -17,6 +17,7 @@ pub mod blobs;
 pub mod brand;
 pub mod config;
 pub mod console_login;
+pub(crate) mod copies;
 pub mod firehose;
 pub mod founders;
 pub mod group;
@@ -113,6 +114,8 @@ pub struct Host {
     /// The console's sign-in, of people as themselves and to accounts
     /// being moved here, over its OAuth client (`console_login::sign_in`).
     pub(crate) console: atproto_server::sign_in::SignIn,
+    /// The accounts being copied here now, and how far each copy is.
+    pub(crate) copies: Arc<copies::Copies>,
     /// The console's OAuth client's metadata, as it serves it.
     console_client: atproto_server::sign_in::Clients,
     /// The MCP server's OAuth server, MCP clients' tokens checked
@@ -174,6 +177,7 @@ impl Host {
             guarded: net.guarded,
             reading,
             console,
+            copies: Default::default(),
             console_client,
             mcp,
             mcp_tools: mcp::tools(),

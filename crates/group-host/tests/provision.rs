@@ -53,14 +53,15 @@ fn asking(app: &App, extra: Json) -> Json {
 async fn makes_a_group_and_a_session_on_it_for_the_app() {
     let h = start(&[("PROVISIONING_CLIENTS", "*")], false).await;
     let [alice, bob, ..] = people(&h).await;
-    let app = App::loopback(SCOPE);
+    let scope = format!("{SCOPE} rpc:*?aud=did:web:app.test%23service");
+    let app = App::loopback(&scope);
     let said = provision(
         &h,
         &app,
         Some(&alice),
         &asking(
             &app,
-            json!({"joinPolicy": "invite", "stewards": [{"did": bob.did}]}),
+            json!({"joinPolicy": "invite", "stewards": [{"did": bob.did}], "scope": scope}),
         ),
     )
     .await;
@@ -73,7 +74,7 @@ async fn makes_a_group_and_a_session_on_it_for_the_app() {
     let session = &said.body["session"];
     assert_eq!(session["token_type"], "DPoP");
     assert_eq!(session["sub"], did.as_str());
-    assert_eq!(session["scope"], SCOPE);
+    assert_eq!(session["scope"], scope);
     // Alice founded it, and Bob, its steward, runs it beside her.
     for who in [&alice, &bob] {
         let roles = h.host.roles(&did, &who.did).unwrap();
@@ -98,6 +99,19 @@ async fn makes_a_group_and_a_session_on_it_for_the_app() {
         .call(&h, "com.atproto.repo.createRecord", token, Some(&body))
         .await;
     assert_eq!(made.status, 200, "{}", made.body);
+    let signed = app
+        .call(
+            &h,
+            "com.atproto.server.getServiceAuth?aud=did:web:app.test%23service",
+            token,
+            None,
+        )
+        .await;
+    assert_eq!(signed.status, 200, "{}", signed.body);
+    let jwt = signed.body["token"].as_str().unwrap();
+    let (_, claims) = atproto::service_auth::parts(jwt).unwrap();
+    assert_eq!(claims.aud, "did:web:app.test#service");
+    assert!(claims.lxm.is_none());
     let refreshed = app
         .refresh(&h, session["refresh_token"].as_str().unwrap())
         .await;

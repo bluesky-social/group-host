@@ -7,7 +7,7 @@
 pub const NSID: &str = "org.atgrp.internal.importAccount";
 
 /// The lexicon, as JSON.
-pub const LEXICON: &str = r#"{"defs":{"main":{"description":"Start moving an account that already exists on the network, on any server, here to become a group: check the account's proof that it hands its DID to this host, make it here switched off with new keys, and copy its whole repo and its files from its server. Answers with the credentials the account's PLC operation should name; once its server has signed one, completeImport finishes the move. The caller becomes the group's admin. Only a did:plc account, and never the caller's own. Starting again for an account the caller started on discards what the first start copied.","errors":[{"description":"This host starts groups by invite, and the caller is none of its founders: they redeem an invite code (redeemInviteCode) or an app's admission (redeemAdmission) first.","name":"NotAllowed"},{"name":"InvalidToken"},{"name":"NotPlc"},{"name":"SameAccount"},{"name":"AlreadyHere"},{"name":"InvalidHandle"},{"description":"The address, or the handle the account keeps, is another account's here, or the address is one this host reserves for its deployment's own use (RESERVED_ADDRESSES).","name":"HandleNotAvailable"},{"name":"InvalidRepo"},{"description":"The account's server failed, or failed to send a file it has: nothing of the account is copied.","name":"UpstreamFailure"},{"description":"A file of the account's is larger than this host keeps: nothing of the account is copied.","name":"BlobTooLarge"}],"input":{"encoding":"application/json","schema":{"properties":{"address":{"description":"The label of its address on this host; by default its handle's first label.","maxLength":253,"type":"string"},"serviceJwt":{"description":"A service token from the account's own server (com.atproto.server.getServiceAuth), with this host's DID as aud and com.atproto.server.createAccount as lxm.","maxLength":8192,"type":"string"}},"required":["serviceJwt"],"type":"object"}},"output":{"encoding":"application/json","schema":{"properties":{"address":{"description":"Its address here: one label under this host's handle domain.","type":"string"},"blobs":{"description":"Files copied.","type":"integer"},"did":{"format":"did","type":"string"},"displayName":{"type":"string"},"handle":{"description":"Its handle once moved: its own domain if it has one that still names it, otherwise its address.","format":"handle","type":"string"},"recommendedCreds":{"description":"rotationKeys, alsoKnownAs, verificationMethods and services, as com.atproto.identity.getRecommendedDidCredentials answers: what the account's server signs into its PLC operation (com.atproto.identity.signPlcOperation).","type":"unknown"},"records":{"description":"Records copied.","type":"integer"}},"required":["did","handle","address","displayName","records","blobs","recommendedCreds"],"type":"object"}},"type":"procedure"}},"id":"org.atgrp.internal.importAccount","lexicon":1}"#;
+pub const LEXICON: &str = r#"{"defs":{"main":{"description":"Start moving an account that already exists on the network, on any server, here to become a group: check the account's proof that it hands its DID to this host, make it here switched off with new keys, and copy its whole repo and its files from its server. Answers with the credentials the account's PLC operation should name; once its server has signed one, completeImport finishes the move. The caller becomes the group's admin. Only a did:plc account, and never the caller's own. Starting again for an account the caller started on discards what the first start copied.","errors":[{"description":"This host starts groups by invite, and the caller is none of its founders: they redeem an invite code (redeemInviteCode) or an app's admission (redeemAdmission) first.","name":"NotAllowed"},{"name":"InvalidToken"},{"name":"NotPlc"},{"name":"SameAccount"},{"name":"AlreadyHere"},{"description":"The account is being copied here already: wait for that copy to end.","name":"Copying"},{"description":"A key to keep is not on the account's DID.","name":"UnknownKey"},{"name":"InvalidHandle"},{"description":"The address, or the handle the account keeps, is another account's here, or the address is one this host reserves for its deployment's own use (RESERVED_ADDRESSES).","name":"HandleNotAvailable"},{"name":"InvalidRepo"},{"description":"The account's server failed, or failed to send a file it has: nothing of the account is copied.","name":"UpstreamFailure"},{"description":"A file of the account's is larger than this host keeps: nothing of the account is copied.","name":"BlobTooLarge"}],"input":{"encoding":"application/json","schema":{"properties":{"address":{"description":"The label of its address on this host; by default its handle's first label.","maxLength":253,"type":"string"},"keepKeys":{"description":"The rotation keys to keep on the account's DID, of those checkImport lists as `otherKeys`, ahead of this host's: `recommendedCreds` names them, and completeImport wants them in the operation. Any other is taken off as it moves.","items":{"ref":"org.atgrp.internal.defs#keyRef","type":"ref"},"maxLength":4,"type":"array"},"serviceJwt":{"description":"A service token from the account's own server (com.atproto.server.getServiceAuth), with this host's DID as aud and com.atproto.server.createAccount as lxm.","maxLength":8192,"type":"string"}},"required":["serviceJwt"],"type":"object"}},"output":{"encoding":"application/json","schema":{"properties":{"address":{"description":"Its address here: one label under this host's handle domain.","type":"string"},"blobs":{"description":"Files copied.","type":"integer"},"did":{"format":"did","type":"string"},"displayName":{"type":"string"},"handle":{"description":"Its handle once moved: its own domain if it has one that still names it, otherwise its address.","format":"handle","type":"string"},"recommendedCreds":{"description":"rotationKeys, alsoKnownAs, verificationMethods and services, as com.atproto.identity.getRecommendedDidCredentials answers: what the account's server signs into its PLC operation (com.atproto.identity.signPlcOperation).","type":"unknown"},"records":{"description":"Records copied.","type":"integer"}},"required":["did","handle","address","displayName","records","blobs","recommendedCreds"],"type":"object"}},"type":"procedure"}},"id":"org.atgrp.internal.importAccount","lexicon":1}"#;
 
 /// Start moving an account that already exists on the network, on any server,
 /// here to become a group: check the account's proof that it hands its DID to
@@ -42,6 +42,13 @@ pub struct Input {
     /// label.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
+    /// The rotation keys to keep on the account's DID, of those checkImport
+    /// lists as `otherKeys`, ahead of this host's: `recommendedCreds` names
+    /// them, and completeImport wants them in the operation. Any other is taken
+    /// off as it moves.
+    #[serde(rename = "keepKeys")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_keys: Option<Vec<super::defs::KeyRef>>,
     /// A service token from the account's own server
     /// (com.atproto.server.getServiceAuth), with this host's DID as aud and
     /// com.atproto.server.createAccount as lxm.
@@ -55,6 +62,8 @@ pub struct Input {
 impl Input {
     /// The most bytes of `address` (`maxLength`).
     pub const ADDRESS_MAX_LENGTH: usize = 253;
+    /// The most items of `keepKeys` (`maxLength`).
+    pub const KEEP_KEYS_MAX_LENGTH: usize = 4;
     /// The most bytes of `serviceJwt` (`maxLength`).
     pub const SERVICE_JWT_MAX_LENGTH: usize = 8192;
 
@@ -64,6 +73,7 @@ impl Input {
     pub fn new(service_jwt: String) -> Self {
         Self {
             address: None,
+            keep_keys: None,
             service_jwt,
             extra: ::atproto::lex::Extra::new(),
         }
@@ -144,6 +154,10 @@ pub enum Error {
     SameAccount,
     /// `AlreadyHere`.
     AlreadyHere,
+    /// The account is being copied here already: wait for that copy to end.
+    Copying,
+    /// A key to keep is not on the account's DID.
+    UnknownKey,
     /// `InvalidHandle`.
     InvalidHandle,
     /// The address, or the handle the account keeps, is another account's here,
@@ -167,6 +181,8 @@ impl ::atproto::lex::Declared for Error {
         Error::NotPlc,
         Error::SameAccount,
         Error::AlreadyHere,
+        Error::Copying,
+        Error::UnknownKey,
         Error::InvalidHandle,
         Error::HandleNotAvailable,
         Error::InvalidRepo,
@@ -181,6 +197,8 @@ impl ::atproto::lex::Declared for Error {
             Error::NotPlc => "NotPlc",
             Error::SameAccount => "SameAccount",
             Error::AlreadyHere => "AlreadyHere",
+            Error::Copying => "Copying",
+            Error::UnknownKey => "UnknownKey",
             Error::InvalidHandle => "InvalidHandle",
             Error::HandleNotAvailable => "HandleNotAvailable",
             Error::InvalidRepo => "InvalidRepo",

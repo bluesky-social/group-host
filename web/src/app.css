@@ -449,6 +449,11 @@ input[type='file']::file-selector-button {
   color: var(--fg);
   cursor: pointer;
 }
+/* How far something under way is, under its words: the whole line. */
+progress {
+  accent-color: var(--primary);
+  width: 100%;
+}
 .field {
   display: flex;
   flex-direction: column;

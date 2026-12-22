@@ -7,7 +7,7 @@
 pub const NSID: &str = "org.atgrp.internal.getAccountMove";
 
 /// The lexicon, as JSON.
-pub const LEXICON: &str = r#"{"defs":{"main":{"description":"The account the caller signed in to move here from the console (/console/move/login), if any: the host keeps its tokens at its server for them until the move is finished or cancelled, for a day at most. Empty when there is none.","output":{"encoding":"application/json","schema":{"properties":{"did":{"format":"did","type":"string"},"handle":{"description":"Its handle now, as its DID document names it.","format":"handle","type":"string"},"pds":{"description":"The server it lives on.","format":"uri","type":"string"},"started":{"description":"Whether the caller's move of it is started (startAccountMove) and not finished.","type":"boolean"}},"type":"object"}},"type":"query"}},"id":"org.atgrp.internal.getAccountMove","lexicon":1}"#;
+pub const LEXICON: &str = r##"{"defs":{"failure":{"description":"Why the last copy of it failed, when none is under way and none has started since. Nothing of that copy is kept once another starts.","properties":{"error":{"description":"As importAccount names it (BlobTooLarge, InvalidRepo, UpstreamFailure), as importAccountSpace names it (UnsupportedPolicy), SignInAgain, or Interrupted: the host stopped partway.","type":"string"},"message":{"type":"string"}},"required":["error","message"],"type":"object"},"main":{"description":"The account the caller signed in to move here from the console (/console/move/login), if any: the host keeps its tokens at its server for them until the move is finished or cancelled, for a day at most. Empty when there is none.","output":{"encoding":"application/json","schema":{"properties":{"copying":{"ref":"#soFar","type":"ref"},"did":{"format":"did","type":"string"},"failed":{"ref":"#failure","type":"ref"},"handle":{"description":"Its handle now, as its DID document names it.","format":"handle","type":"string"},"otherKeys":{"description":"Until its move is started, the rotation keys on its DID that its server does not say are its own, highest priority first, to keep or not (startAccountMove's `keepKeys`).","items":{"ref":"#otherKey","type":"ref"},"type":"array"},"pds":{"description":"The server it lives on.","format":"uri","type":"string"},"started":{"description":"Whether the caller's move of it is started (startAccountMove), copied whole and its code asked for, and not finished.","type":"boolean"}},"type":"object"}},"type":"query"},"otherKey":{"properties":{"keep":{"description":"Whether keeping it is suggested: its server said which keys are its own, and this is none of them. False when its server did not say, and it may be the server's.","type":"boolean"},"key":{"description":"The key, as a did:key.","format":"did","type":"string"}},"required":["key","keep"],"type":"object"},"soFar":{"description":"How far the copy of it under way is. Present only while one is.","properties":{"done":{"description":"How many of the step's are done.","type":"integer"},"of":{"description":"How many the step has: 0 until that is known, and for its records, which come in one piece.","type":"integer"},"step":{"description":"What is being copied: its files, then its records, then its spaces.","knownValues":["files","records","spaces"],"type":"string"}},"required":["step","done","of"],"type":"object"}},"id":"org.atgrp.internal.getAccountMove","lexicon":1}"##;
 
 /// The account the caller signed in to move here from the console
 /// (/console/move/login), if any: the host keeps its tokens at its server for
@@ -32,17 +32,29 @@ impl ::atproto::lex::Query for Main {}
 /// What `org.atgrp.internal.getAccountMove` answers.
 #[derive(Debug, Clone, PartialEq, Default, ::serde::Serialize, ::serde::Deserialize)]
 pub struct Output {
+    /// `copying`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copying: Option<SoFar>,
     /// `did`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub did: Option<::atproto::format::Did>,
+    /// `failed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<Failure>,
     /// Its handle now, as its DID document names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handle: Option<::atproto::format::Handle>,
+    /// Until its move is started, the rotation keys on its DID that its server
+    /// does not say are its own, highest priority first, to keep or not
+    /// (startAccountMove's `keepKeys`).
+    #[serde(rename = "otherKeys")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_keys: Option<Vec<OtherKey>>,
     /// The server it lives on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pds: Option<::atproto::format::Uri>,
-    /// Whether the caller's move of it is started (startAccountMove) and not
-    /// finished.
+    /// Whether the caller's move of it is started (startAccountMove), copied
+    /// whole and its code asked for, and not finished.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started: Option<bool>,
     /// The fields its lexicon does not name, as they came.
@@ -56,8 +68,11 @@ impl Output {
     /// name.
     pub fn new() -> Self {
         Self {
+            copying: None,
             did: None,
+            failed: None,
             handle: None,
+            other_keys: None,
             pds: None,
             started: None,
             extra: ::atproto::lex::Extra::new(),
@@ -66,3 +81,120 @@ impl Output {
 }
 
 impl ::atproto::lex::Data for Output {}
+
+/// Why the last copy of it failed, when none is under way and none has started
+/// since. Nothing of that copy is kept once another starts.
+#[derive(Debug, Clone, PartialEq, ::serde::Serialize, ::serde::Deserialize)]
+pub struct Failure {
+    /// As importAccount names it (BlobTooLarge, InvalidRepo, UpstreamFailure),
+    /// as importAccountSpace names it (UnsupportedPolicy), SignInAgain, or
+    /// Interrupted: the host stopped partway.
+    pub error: String,
+    /// `message`.
+    pub message: String,
+    /// The fields its lexicon does not name, as they came.
+    #[serde(flatten)]
+    pub extra: ::atproto::lex::Extra<Failure>,
+}
+
+impl Failure {
+    /// `Failure` of the fields its lexicon requires, in the order its
+    /// `required` lists them: each other one `None`, and no field its lexicon
+    /// does not name.
+    pub fn new(error: String, message: String) -> Self {
+        Self {
+            error,
+            message,
+            extra: ::atproto::lex::Extra::new(),
+        }
+    }
+}
+
+impl ::atproto::lex::Data for Failure {}
+
+impl ::atproto::lex::Object for Failure {
+    const TYPE: &'static str = "org.atgrp.internal.getAccountMove#failure";
+
+    fn lexicons() -> &'static ::atproto::lexicon::Lexicons {
+        super::super::super::super::lexicons()
+    }
+}
+
+/// `org.atgrp.internal.getAccountMove#otherKey`.
+#[derive(Debug, Clone, PartialEq, ::serde::Serialize, ::serde::Deserialize)]
+pub struct OtherKey {
+    /// Whether keeping it is suggested: its server said which keys are its own,
+    /// and this is none of them. False when its server did not say, and it may
+    /// be the server's.
+    pub keep: bool,
+    /// The key, as a did:key.
+    pub key: ::atproto::format::Did,
+    /// The fields its lexicon does not name, as they came.
+    #[serde(flatten)]
+    pub extra: ::atproto::lex::Extra<OtherKey>,
+}
+
+impl OtherKey {
+    /// `OtherKey` of the fields its lexicon requires, in the order its
+    /// `required` lists them: each other one `None`, and no field its lexicon
+    /// does not name.
+    pub fn new(key: ::atproto::format::Did, keep: bool) -> Self {
+        Self {
+            keep,
+            key,
+            extra: ::atproto::lex::Extra::new(),
+        }
+    }
+}
+
+impl ::atproto::lex::Data for OtherKey {}
+
+impl ::atproto::lex::Object for OtherKey {
+    const TYPE: &'static str = "org.atgrp.internal.getAccountMove#otherKey";
+
+    fn lexicons() -> &'static ::atproto::lexicon::Lexicons {
+        super::super::super::super::lexicons()
+    }
+}
+
+/// How far the copy of it under way is. Present only while one is.
+#[derive(Debug, Clone, PartialEq, ::serde::Serialize, ::serde::Deserialize)]
+pub struct SoFar {
+    /// How many of the step's are done.
+    pub done: i64,
+    /// How many the step has: 0 until that is known, and for its records, which
+    /// come in one piece.
+    pub of: i64,
+    /// What is being copied: its files, then its records, then its spaces.
+    pub step: String,
+    /// The fields its lexicon does not name, as they came.
+    #[serde(flatten)]
+    pub extra: ::atproto::lex::Extra<SoFar>,
+}
+
+impl SoFar {
+    /// The values known of `step` (`knownValues`).
+    pub const STEP_KNOWN_VALUES: &[&str] = &["files", "records", "spaces"];
+
+    /// `SoFar` of the fields its lexicon requires, in the order its `required`
+    /// lists them: each other one `None`, and no field its lexicon does not
+    /// name.
+    pub fn new(step: String, done: i64, of: i64) -> Self {
+        Self {
+            done,
+            of,
+            step,
+            extra: ::atproto::lex::Extra::new(),
+        }
+    }
+}
+
+impl ::atproto::lex::Data for SoFar {}
+
+impl ::atproto::lex::Object for SoFar {
+    const TYPE: &'static str = "org.atgrp.internal.getAccountMove#soFar";
+
+    fn lexicons() -> &'static ::atproto::lexicon::Lexicons {
+        super::super::super::super::lexicons()
+    }
+}

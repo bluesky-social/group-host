@@ -36,6 +36,20 @@
         }
       }
     },
+    "keyRef": {
+      "type": "object",
+      "description": "A rotation key on a did:plc, by its public half.",
+      "required": [
+        "key"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "format": "did",
+          "description": "The key, as a did:key."
+        }
+      }
+    },
     "joinPolicy": {
       "type": "string",
       "knownValues": [

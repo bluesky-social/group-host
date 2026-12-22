@@ -199,7 +199,7 @@ export async function serveApps(host) {
     const app = APPS[name];
     if (!app) return send(404, 'text/plain', 'no such app');
     const id = `${origin}/${name}/client-metadata.json`;
-    const redirect = `${origin}/${name}/callback`;
+    const redirect = `${origin.replace('localhost', '127.0.0.1')}/${name}/callback`;
     try {
       if (what === 'client-metadata.json') {
         const metadata = {
@@ -211,7 +211,7 @@ export async function serveApps(host) {
           grant_types: ['authorization_code', 'refresh_token'],
           response_types: ['code'],
           token_endpoint_auth_method: 'none',
-          application_type: 'web',
+          application_type: 'native',
           dpop_bound_access_tokens: true
         };
         return send(200, 'application/json', JSON.stringify(metadata));

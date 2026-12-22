@@ -713,13 +713,10 @@ async fn moves_an_account_and_its_spaces_here_to_become_a_group() {
         format!("{name}@test.com"),
         "harbor-password",
     );
-    let made = pds(
-        "com.atproto.server.createAccount",
-        "",
-        Some(json!({"handle": handle, "email": email, "password": password})),
-        None,
-    )
-    .await;
+    let recovery = Keypair::generate(Curve::K256).public().did_key();
+    let account =
+        json!({"handle": handle, "email": email, "password": password, "recoveryKey": recovery});
+    let made = pds("com.atproto.server.createAccount", "", Some(account), None).await;
     let (did, jwt) = (
         made["did"].as_str().unwrap(),
         made["accessJwt"].as_str().unwrap(),
@@ -791,14 +788,25 @@ async fn moves_an_account_and_its_spaces_here_to_become_a_group() {
     )
     .await;
     assert!(said.contains("no move of"), "{said}");
+    // A key it is told to keep has to be one the account has.
+    let other = Keypair::generate(Curve::K256).public().did_key();
+    let said = fails(
+        &mover,
+        &["account", "import", &handle, "--keep-keys", &other],
+    )
+    .await;
+    assert!(said.contains("so it cannot be kept"), "{said}");
     // Asked for no address, it comes under its own label; started again at
     // another, it is brought under that one instead, and finished with the
-    // code alone.
-    let said = ok(&mover, &["account", "import", &handle]).await;
+    // code alone. The key its owner added stays unless told otherwise.
+    let said = ok(&mover, &["account", "import", &handle, "--keep-keys", ""]).await;
     assert!(said.contains(&format!("as   {name}.groups.test")), "{said}");
+    assert!(!said.contains("keeping"), "{said}");
     let club = format!("{name}-club");
     let said = ok(&mover, &["account", "import", &handle, "--address", &club]).await;
     assert!(said.contains(&format!("as   {club}.groups.test")), "{said}");
+    let keeping = format!("keeping   {recovery}\ncopied");
+    assert!(said.contains(&keeping), "{said}");
     assert!(
         said.contains("brought   3 spaces: 2 records, 1 files"),
         "{said}"
@@ -819,6 +827,9 @@ async fn moves_an_account_and_its_spaces_here_to_become_a_group() {
         said,
         format!("moved: {club}.groups.test is a group here, run by you\n")
     );
+    let last = h.host.plc.last_op(did).await.unwrap().to_json();
+    let ours = h.host.secrets.rotation.public().did_key();
+    assert_eq!(last["rotationKeys"], json!([recovery, ours]));
     let store = &h.host.store;
     assert!(h.host.deactivation(did).unwrap().is_none());
     assert!(store.space(&forum).unwrap().unwrap().public_read);
