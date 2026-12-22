@@ -240,7 +240,8 @@ pub(crate) async fn notify_repo_update(
 /// repo, a write or its removal, without the revision before it, which
 /// only a syncer told of each change needs, to a credential for the
 /// space's authority, not a repo. Who syncs it reads each repo written
-/// from its host.
+/// from its host. None while the authority is switched off, as it is
+/// given no new credential.
 pub async fn list_writers(
     State(host): State<Arc<Host>>,
     Extension(credential): Extension<SpaceCredential>,
@@ -249,6 +250,7 @@ pub async fn list_writers(
     let space = space_of(&p.space)?;
     let uri = p.space.as_str();
     credential.holds(uri, &space.authority)?;
+    host.active(&space.authority)?;
     host.hosted_space(uri)?;
     // 1 to 1000, as its lexicon holds it.
     let limit = p.limit as u32;

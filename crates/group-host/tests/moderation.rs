@@ -1695,10 +1695,17 @@ async fn holds_out_writers_as_their_takedowns_come_and_lapse() {
     let kept = h.host.store.writers(&space, None, 100).unwrap();
     assert!(kept.iter().any(|w| w.did == dan && w.held));
 
-    // Lapsed, he is back at the next round.
+    // Lapsed, he is back at the next round, though another space before
+    // it can't be read then.
     let mut lapsed = label(&dan, "!takedown");
     lapsed["exp"] = json!("2000-01-01T00:00:00Z");
     label_behind(&h, &did, &members, down, lapsed, false).await;
+    let policy = json!({"$type": "org.atgrp.policy", "grants": [{"role": "member", "read": true, "write": true}]});
+    let first = common::oauth::make_space(&h, &alice, &did, CALENDAR, "aaa", policy).await;
+    assert!(first < space);
+    let spoilt = format!("UPDATE space_writer SET data = 1 WHERE space = '{first}'");
+    common::oauth::age(&h, &spoilt);
+    assert!(h.host.store.writers(&first, None, 100).is_err());
     h.host.hold_every_space().unwrap();
     assert_eq!(out(&dan), Some(false));
 
