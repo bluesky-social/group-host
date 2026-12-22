@@ -77,7 +77,7 @@ fn strings(value: &Value) -> Vec<&str> {
 /// Whether `id` is the loopback client's: `http://localhost`, with
 /// nothing but its query. One with a port or a path is a document's, as
 /// an app run on this machine serves one.
-fn is_loopback(id: &str) -> bool {
+pub(crate) fn is_loopback(id: &str) -> bool {
     let rest = id.strip_prefix(oauth::LOOPBACK).unwrap_or("x");
     rest.is_empty() || rest == "/" || rest.starts_with('?') || rest.starts_with("/?")
 }
@@ -88,6 +88,72 @@ fn loopback(id: &str) -> Result<Value, OAuthError> {
     let mut metadata = oauth::loopback_metadata(id).map_err(|e| invalid_metadata(e.message()))?;
     metadata["client_name"] = "An app on this device".into();
     Ok(metadata)
+}
+
+/// The host and port as written, without user information.
+fn redirect_authority(rest: &str) -> Option<&str> {
+    let authority = rest
+        .strip_prefix("//")?
+        .split(['/', '?'])
+        .next()
+        .unwrap_or_default();
+    (!authority.is_empty() && !authority.contains('@')).then_some(authority)
+}
+
+/// Whether the host is one of the IP literals native clients can use.
+fn redirect_loopback(at: &Url) -> bool {
+    matches!(at.host_str(), Some("127.0.0.1" | "[::1]"))
+}
+
+/// A redirect URI this client may use, parsed before it is matched or sent.
+pub(crate) fn redirect_url(id: &str, native: bool, uri: &str) -> Option<Url> {
+    if uri
+        .bytes()
+        .any(|b| b.is_ascii_control() || b == b' ' || b == b'\\')
+    {
+        return None;
+    }
+    let at = Url::parse(uri).ok()?;
+    if at.fragment().is_some() {
+        return None;
+    }
+    let (scheme, rest) = uri.split_once(':')?;
+    let valid = match scheme {
+        "https" => {
+            let authority = redirect_authority(rest)?;
+            let host = at.host_str()?.trim_end_matches('.');
+            let local_name = host.rsplit_once('.').is_none_or(|(_, tld)| {
+                matches!(tld, "test" | "local" | "localhost" | "invalid" | "example")
+            });
+            let default_port = authority
+                .rsplit_once(':')
+                .is_some_and(|(_, port)| port.is_empty() || port.parse::<u16>() == Ok(443));
+            let native_origin = || Url::parse(id).is_ok_and(|id| id.origin() == at.origin());
+            !redirect_loopback(&at)
+                && !default_port
+                && (!local_name || host.starts_with('['))
+                && (!native || native_origin())
+        }
+        "http" => {
+            let authority = redirect_authority(rest)?;
+            let host = at.host_str()?;
+            let literal = authority == host
+                || authority
+                    .strip_prefix(host)
+                    .is_some_and(|p| p.starts_with(':'));
+            native && redirect_loopback(&at) && literal
+        }
+        custom => {
+            native
+                && custom.contains('.')
+                && rest.starts_with('/')
+                && !rest.starts_with("//")
+                && !at.path().starts_with("//")
+                && at.path().len() > 1
+                && oauth::native_scheme(id).as_deref() == Some(custom)
+        }
+    };
+    valid.then_some(at)
 }
 
 /// `metadata`, once it is what an atproto client registers.
@@ -118,8 +184,25 @@ fn validate(id: &str, metadata: Value) -> Result<Value, OAuthError> {
     if m["dpop_bound_access_tokens"] != true {
         return Err(invalid_metadata("dpop_bound_access_tokens is true"));
     }
-    if strings(&m["redirect_uris"]).is_empty() {
-        return Err(invalid_metadata("a client has a redirect_uri"));
+    let native = match m.get("application_type") {
+        Some(kind) if kind == "native" => true,
+        None => false,
+        Some(kind) if kind == "web" => false,
+        Some(_) => return Err(invalid_metadata("application_type must be web or native")),
+    };
+    let redirects = m["redirect_uris"]
+        .as_array()
+        .filter(|uris| !uris.is_empty());
+    let redirects = redirects.ok_or_else(|| invalid_metadata("a client has a redirect_uri"))?;
+    let valid = |uri: &Value| {
+        uri.as_str()
+            .and_then(|uri| redirect_url(id, native, uri))
+            .is_some()
+    };
+    if !redirects.iter().all(valid) {
+        return Err(invalid_metadata(
+            "every redirect_uri must be valid for the client",
+        ));
     }
     let signing = m.get("token_endpoint_auth_signing_alg");
     match m["token_endpoint_auth_method"].as_str() {
@@ -133,7 +216,7 @@ fn validate(id: &str, metadata: Value) -> Result<Value, OAuthError> {
         Some("private_key_jwt") if signing.is_none() => Err(invalid_metadata(
             "private_key_jwt needs token_endpoint_auth_signing_alg",
         )),
-        Some("private_key_jwt") if m["application_type"] == "native" => {
+        Some("private_key_jwt") if native => {
             Err(invalid_metadata("a native client is a public one"))
         }
         Some("private_key_jwt") => Ok(metadata),
@@ -152,15 +235,14 @@ pub fn same_auth(first: &Value, now: &Value) -> bool {
 /// Whether a client registered the redirect `uri`: exactly, or at a
 /// loopback address on whatever port the app listens on now (RFC 8252
 /// § 7.3), as a native app registers it without one.
-pub fn registered(uris: &[&str], uri: &str) -> bool {
+pub(crate) fn registered(id: &str, native: bool, uris: &[&str], uri: &str) -> bool {
+    let Some(mut at) = redirect_url(id, native, uri) else {
+        return false;
+    };
     if uris.contains(&uri) {
         return true;
     }
-    let Ok(mut at) = Url::parse(uri) else {
-        return false;
-    };
-    let loopback = matches!(at.host_str(), Some("127.0.0.1" | "[::1]"));
-    if at.scheme() != "http" || !loopback {
+    if at.scheme() != "http" {
         return false;
     }
     let _ = at.set_port(None);
@@ -190,8 +272,9 @@ impl Host {
         }
         let metadata = match is_loopback(id) {
             true => loopback(id)?,
-            false => validate(id, self.fetch_json(id, "client metadata").await?)?,
+            false => self.fetch_json(id, "client metadata").await?,
         };
+        let metadata = validate(id, metadata)?;
         self.clients.metadata.keep(id, now, &metadata);
         Ok(Client {
             id: id.into(),
@@ -370,5 +453,38 @@ impl Host {
             return Err(refused("an attestation used before"));
         }
         Ok(id.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redirect_url;
+
+    #[test]
+    fn checks_a_native_redirect_against_the_client_id() {
+        let id = "https://app.example.com/oauth-client.json";
+        for (native, uri, valid) in [
+            (false, "not-a-url", false),
+            (true, "https://app.example.com/callback", true),
+            (true, "https://app.example.com:8443/callback", false),
+            (true, "https://elsewhere.example.com/callback", false),
+            (false, "https://elsewhere.example.com:8443/callback", true),
+            (false, "https://[2001:db8::1]/callback", true),
+            (true, "http://127.0.0.1:8342/callback", true),
+            (true, "http://[::1]/callback", true),
+            (true, "http://localhost/callback", false),
+            (true, "http://127.1/callback", false),
+            (true, "https://localhost./callback", false),
+            (true, "com.example.app:/callback?part=one", true),
+            (false, "com.example.app:/callback", false),
+            (true, "com.example.other:/callback", false),
+            (true, "com.example.app:callback", false),
+            (true, "com.example.app://callback", false),
+            (true, "com.example.app:/callback#part", false),
+            (true, "com.example.app:/", false),
+            (true, "https://app.example.com/with space", false),
+        ] {
+            assert_eq!(redirect_url(id, native, uri).is_some(), valid, "{uri}");
+        }
     }
 }

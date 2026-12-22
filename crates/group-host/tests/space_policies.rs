@@ -712,7 +712,7 @@ fn client(id: &str, keys: Json) -> Json {
     let mut metadata = json!({
         "client_id": id,
         "client_name": "Forum",
-        "redirect_uris": [REDIRECT],
+        "redirect_uris": [WEB_REDIRECT],
         "scope": "atproto",
         "grant_types": ["authorization_code", "refresh_token"],
         "response_types": ["code"],
