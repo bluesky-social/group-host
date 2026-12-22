@@ -149,11 +149,35 @@ async fn moves_a_group_whole_to_another_host() {
             .unwrap()
             .contains(&"admin".to_string())
     );
-    // Taken in once.
+    // Never handed over, it is taken in again, for one who configures it,
+    // with what was written since, and under the keys answered before.
+    let ferry = group_host::repo::Write::Create {
+        collection: "app.bsky.feed.post".into(),
+        rkey: "ferry".into(),
+        value: json!({"$type": "app.bsky.feed.post", "text": "The ferry is late", "createdAt": "2026-11-04T00:00:00Z"}),
+    };
+    a.host.write(&did, &[ferry]).unwrap();
     assert_eq!(
-        error(&call(&b, &alice, RECEIVE, receive).await),
-        (400, "AlreadyHere")
+        error(&call(&b, &bob, RECEIVE, receive.clone()).await),
+        (403, "Forbidden")
     );
+    // A try that fails partway leaves no group to switch on, but its keys.
+    let mut broken = receive.clone();
+    let asked = broken["snapshot"]["spaces"].as_array_mut().unwrap();
+    asked.push(json!("not a space"));
+    assert_eq!(
+        error(&call(&b, &alice, RECEIVE, broken).await),
+        (400, "InvalidRequest")
+    );
+    let said = call(&b, &alice, ACTIVATE, json!({"did": did})).await;
+    assert_eq!(error(&said), (400, "NotYet"));
+    let message = said.1["message"].as_str().unwrap();
+    assert!(message.contains("not taken in whole"), "{message}");
+    let (status, again) = call(&b, &alice, RECEIVE, receive.clone()).await;
+    assert_eq!(status, 200, "{again}");
+    assert_eq!(&again["recommendedCreds"], creds);
+    let ferry = b.host.store.record(&did, "app.bsky.feed.post", "ferry");
+    assert!(ferry.unwrap().is_some());
     // Not switched on before the directory names it.
     assert_eq!(
         error(&call(&b, &alice, ACTIVATE, json!({"did": did})).await),
@@ -232,6 +256,11 @@ async fn moves_a_group_whole_to_another_host() {
     let (_, view) = get(&b, &lxm, &format!("group={did}"), &[auth(&b, &alice, &lxm)]).await;
     assert_eq!(view["group"]["displayName"], "Riders");
     assert_eq!(view["group"]["handle"], "riders.groups.b.test");
+    // Living there, it is taken in no more.
+    assert_eq!(
+        error(&call(&b, &alice, RECEIVE, receive).await),
+        (400, "AlreadyHere")
+    );
 }
 
 #[tokio::test]
@@ -557,6 +586,8 @@ async fn hands_over_only_what_names_the_destination() {
 #[derive(Default)]
 struct Fake {
     said: Mutex<HashMap<String, Vec<u8>>>,
+    /// Whether it holds its export back.
+    held: Mutex<bool>,
 }
 
 /// Its repo, or, once `said` has `repo-gone`, a 404 of the PDS's.
@@ -575,6 +606,9 @@ async fn fake_export(
     Query(q): Query<HashMap<String, String>>,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
+    while *f.held.lock().unwrap() {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
     let part = q["part"].clone();
     // The export's repo part is the space's STAR; getRepo serves the CAR.
     let key = if part == "repo" {
@@ -595,9 +629,15 @@ async fn fake_export(
     }
 }
 
-/// A group on a host of the test's own making, signed by `key`, which
-/// asks the destination to take it in: what the destination says.
+/// `faked`, asked of the destination as `alice`: what it says.
 async fn from_fake(b: &Running, alice: &Authority, fake: Arc<Fake>, key: &Keypair) -> (u16, Json) {
+    let body = faked(b, fake, key).await;
+    call(b, alice, RECEIVE, body).await
+}
+
+/// A group on a host of the test's own making, signed by `key`: what asks
+/// the destination to take it in.
+async fn faked(b: &Running, fake: Arc<Fake>, key: &Keypair) -> Json {
     let router = Router::new()
         .route("/xrpc/com.atproto.sync.getRepo", route(fake_repo))
         .route("/xrpc/org.atgrp.internal.migrateExport", route(fake_export))
@@ -649,7 +689,7 @@ async fn from_fake(b: &Running, alice: &Authority, fake: Arc<Fake>, key: &Keypai
             let commit = SpaceCommit {
                 repo: did.clone(),
                 space: space.clone(),
-                rev: "3lz".into(),
+                rev: "3lzaaaaaaaaad".into(),
                 data: hash.digest(),
             };
             said.insert(
@@ -663,8 +703,7 @@ async fn from_fake(b: &Running, alice: &Authority, fake: Arc<Fake>, key: &Keypai
             .unwrap_or_else(|| repo_of(&did, key));
         said.insert("repo".into(), repo);
     }
-    let body = json!({"did": did, "serviceJwt": jwt, "exportToken": "t", "snapshot": {"handle": "faked.groups.test", "spaces": [space]}});
-    call(b, alice, RECEIVE, body).await
+    json!({"did": did, "serviceJwt": jwt, "exportToken": "t", "snapshot": {"handle": "faked.groups.test", "spaces": [space]}})
 }
 
 /// The meta archive of `space`, a space under `policy`, with no writers.
@@ -692,6 +731,41 @@ fn repo_of(did: &str, key: &Keypair) -> Vec<u8> {
         &[commit.cid()],
         blocks.iter().map(|(c, b)| (c, b.as_slice())),
     )
+}
+
+#[tokio::test]
+async fn a_group_cut_short_on_its_way_in_is_taken_in_again() {
+    let (_, b, _, _, [alice, ..]) = two_hosts().await;
+    let key = Keypair::generate(Curve::K256);
+    let fake = Arc::new(Fake::default());
+    let body = faked(&b, fake.clone(), &key).await;
+    let did = body["did"].as_str().unwrap();
+    let store = &b.host.store;
+    let receive = || call(&b, &alice, RECEIVE, body.clone());
+    let briefly = std::time::Duration::from_millis(10);
+    *fake.held.lock().unwrap() = true;
+    let meanwhile = async {
+        while store.received(did).unwrap().is_none() {
+            tokio::time::sleep(briefly).await;
+        }
+        // One try at a time.
+        assert_eq!(error(&receive().await), (400, "Copying"));
+    };
+    tokio::select! {
+        said = receive() => panic!("taken in without its files: {said:?}"),
+        () = meanwhile => {}
+    }
+    // Its caller gone, it stays as it was, not whole.
+    assert_eq!(store.received(did).unwrap(), Some(false));
+    // Asked again, it is taken in again, as far as its records let Alice,
+    // whom they give no role.
+    *fake.held.lock().unwrap() = false;
+    let mut said = receive().await;
+    while error(&said) == (400, "Copying") {
+        tokio::time::sleep(briefly).await;
+        said = receive().await;
+    }
+    assert_eq!(error(&said), (403, "Forbidden"), "{}", said.1);
 }
 
 #[tokio::test]

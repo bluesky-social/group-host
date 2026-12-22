@@ -53,6 +53,17 @@ commits under them, so old commits go but each record keeps its CID.
 It holds the account switched off, checks `group.configure` last
 against the records that arrived, and forgets it all if anything fails.
 
+A move can stop after the destination starts: its host restarts, the
+connection drops, or the directory refuses the hand-over. So the
+destination notes a group it's taking in from its first write until it
+switches the group on. Until then, `migrateReceive` can take the group in
+again. It discards the earlier copy, so changes made at the source since
+then arrive too. It keeps the keys it made the first time, even if the new
+try fails, because the directory may still be told of them. Losing those
+keys would lose the group. `migratePrepare` waits for a hand-over in
+progress to end, so a new try starts from what the directory really says.
+One try runs at a time (`Copying`).
+
 `migrateComplete` then signs the next operation. It keeps the stewards'
 recovery keys first, swaps the source's rotation key for the
 destination's, and points the group's PDS and keys at the destination.
@@ -68,9 +79,10 @@ the group is whole on exactly one host at every step.
 
 Moving takes `group.configure` on the group, and the member who holds it
 chooses the destination, where they must be allowed to start groups.
-`atgrp group move` makes the four calls and resumes at activation after
-an earlier run ([CLI](../reference/cli.md)). There's no console page or
-MCP tool for it, since an MCP client should never take a group away.
+`atgrp group move` makes the four calls. Run again after one that stopped,
+it takes the group in again, or switches it on if it was handed over
+([CLI](../reference/cli.md)). There's no console page or MCP tool for it,
+since an MCP client should never take a group away.
 
 Details:
 

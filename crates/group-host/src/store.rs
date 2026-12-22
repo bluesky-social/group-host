@@ -656,6 +656,14 @@ pub const MIGRATIONS: &[&str] = &[
     ALTER TABLE account_import ADD COLUMN copied INTEGER NOT NULL DEFAULT 1;
     ALTER TABLE account_import ADD COLUMN keep_keys TEXT NOT NULL DEFAULT '[]';
 ",
+    // A group being taken in from another host, from its first write here
+    // until it is switched on: `whole` once all of it is.
+    "
+    CREATE TABLE group_receive (
+        did TEXT PRIMARY KEY REFERENCES account (did),
+        whole INTEGER NOT NULL
+    );
+",
 ];
 
 /// The host's own tables, migrated with atproto-sqlite's stores in one
@@ -818,6 +826,7 @@ const ACTIVATE: &str = "DELETE FROM deactivation WHERE did = ?1";
 const FORGET_ACCOUNT: &[&str] = &[
     "DELETE FROM atproto_mcp_connection WHERE json_extract(connection, '$.app.group') = ?1",
     "DELETE FROM account_import WHERE did = ?1",
+    "DELETE FROM group_receive WHERE did = ?1",
     "DELETE FROM migration_export WHERE did = ?1",
     "DELETE FROM recovery_key WHERE grp = ?1",
     "DELETE FROM mod_event WHERE grp = ?1",

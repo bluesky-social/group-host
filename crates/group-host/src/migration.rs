@@ -108,6 +108,36 @@ impl Store {
         Ok(found?.is_some())
     }
 
+    /// Keeps word that `group` is being taken in here, and is not whole.
+    pub fn start_receive(&self, group: &str) -> Result<()> {
+        let sql = "INSERT INTO group_receive (did, whole) VALUES (?1, 0)";
+        self.conn().execute(sql, [group])?;
+        Ok(())
+    }
+
+    /// All of `group` is taken in here, and waits to be handed over.
+    pub fn receive_whole(&self, group: &str) -> Result<()> {
+        let sql = "UPDATE group_receive SET whole = 1 WHERE did = ?1";
+        self.conn().execute(sql, [group])?;
+        Ok(())
+    }
+
+    /// Whether `group` was taken in here whole, while it waits to be
+    /// switched on; none for one that lives here, or is not here at all.
+    pub fn received(&self, group: &str) -> Result<Option<bool>> {
+        let sql = "SELECT whole FROM group_receive WHERE did = ?1";
+        let conn = self.conn();
+        let found = conn.query_row(sql, [group], |r| r.get(0));
+        Ok(found.optional()?)
+    }
+
+    /// `group` lives here: it is switched on.
+    pub fn end_receive(&self, group: &str) -> Result<()> {
+        let sql = "DELETE FROM group_receive WHERE did = ?1";
+        self.conn().execute(sql, [group])?;
+        Ok(())
+    }
+
     /// `did`'s files that records hold, and their types.
     pub fn held_blobs(&self, did: &str) -> Result<Vec<(String, String)>> {
         let conn = self.conn();
@@ -151,7 +181,12 @@ pub async fn migrate_prepare(
 ) -> Result<migrate_prepare::Output, Error> {
     let (group, dest) = (input.group.as_str(), input.dest_did.as_str());
     host.mover(group, &me)?;
+    // A hand-over under way ends first: one that landed leaves nothing to
+    // prepare, and one that did not is over, so the group can be taken in
+    // again there.
+    let turn = host.plc.turn().await;
     let last = host.plc.last_op(group).await.map_err(internal)?;
+    drop(turn);
     let ours = host.secrets.rotation.public().did_key();
     let holds = matches!(&last, atproto::plc::Signed::Update { op, .. } if op.rotation_keys.contains(&ours));
     if !holds {
@@ -395,19 +430,28 @@ impl Host {
 }
 
 /// A new account here for `did`, at `address`, known by `handle`, with
-/// keys of its own, as one arriving from another server is until the
-/// directory names this host: its records follow it in.
+/// keys of its own, or those of the one `before` it here, as one arriving
+/// from another server is until the directory names this host: its records
+/// follow it in.
 pub(crate) async fn take_in(
     host: &Host,
     did: &str,
     handle: &str,
     address: &str,
+    before: Option<Account>,
 ) -> Result<Account, Error> {
+    let (signing, kem) = match before {
+        Some(before) => (before.signing, before.kem),
+        None => (
+            Keypair::generate(Curve::K256),
+            Keypair::generate(Curve::P256),
+        ),
+    };
     let account = Account {
         did: did.into(),
         handle: address.into(),
-        signing: Keypair::generate(Curve::K256),
-        kem: Keypair::generate(Curve::P256),
+        signing,
+        kem,
     };
     let empty = host.sign(&account, &Tree::build(&BTreeMap::new()));
     let made = host
@@ -471,6 +515,21 @@ impl Host {
     }
 }
 
+/// The account an earlier try of taking `group` in left here, to start
+/// over from, if one did: one cut short, or one taken in whole and never
+/// handed over, for `me` who configures it by the records it brought. A
+/// group that lives here is refused.
+fn left_by_a_try(host: &Host, group: &str, me: &str) -> Result<Option<Account>, Error> {
+    let Some(account) = host.store.account(group).map_err(internal)? else {
+        return Ok(None);
+    };
+    match host.store.received(group).map_err(internal)? {
+        None => Err(refused("AlreadyHere", "the group is on this host already")),
+        Some(true) => host.mover(group, me).map(|()| Some(account)),
+        Some(false) => Ok(Some(account)),
+    }
+}
+
 /// Step 2, at the destination: the group taken in, switched off; what
 /// the PLC operation should name.
 pub async fn migrate_receive(
@@ -481,9 +540,7 @@ pub async fn migrate_receive(
     host.founding(&me)?;
     let group = input.did.as_str();
     let (token, jwt) = (input.export_token.as_str(), input.service_jwt.as_str());
-    if host.store.account(group).map_err(internal)?.is_some() {
-        return Err(refused("AlreadyHere", "the group is on this host already"));
-    }
+    left_by_a_try(&host, group, &me)?;
     // The group itself says it is moving here, by its current key.
     let doc = host.identity.document_now(group).await.map_err(source)?;
     let (Ok(key), Some(pds)) = (did::signing_key(&doc), did::pds(&doc)) else {
@@ -497,6 +554,9 @@ pub async fn migrate_receive(
             "not the group's token for moving here",
         ));
     }
+    // One try at a time, so starting over never undoes one under way.
+    let _copying = host.copying(group)?;
+    let before = left_by_a_try(&host, group, &me)?;
     let snapshot = &input.snapshot;
     let handle = snapshot["handle"]
         .as_str()
@@ -527,17 +587,29 @@ pub async fn migrate_receive(
         Err(e) => return Err(source(format!("getRepo: {e}"))),
     };
 
-    let account = take_in(&host, group, &handle, &here).await?;
+    // What an earlier try took in goes only now, with the group's repo in
+    // hand. Its keys stay: this host may have answered with them, and the
+    // directory be told of them yet.
+    let again = before.is_some();
+    if again {
+        host.forget(group);
+    }
+    let account = take_in(&host, group, &handle, &here, before).await?;
+    host.store.start_receive(group).map_err(internal)?;
     let received = receive(&host, group, &me, &pds, token, snapshot, writes).await;
     let counts = match received {
         Ok(counts) => counts,
         Err(e) => {
-            // Nothing half taken in stays.
-            host.forget(group);
+            // Nothing half taken in stays, but for keys already answered
+            // with, kept for the next try.
+            if !again {
+                host.forget(group);
+            }
             tracing::warn!(group, error = ?e, "a group not taken in");
             return Err(e);
         }
     };
+    host.store.receive_whole(group).map_err(internal)?;
     tracing::info!(group, from = pds, "a group taken in, switched off");
     let creds = creds(&host, &account, &[]);
     let mut out = migrate_receive::Output::new(creds);
@@ -714,7 +786,15 @@ pub async fn migrate_activate(
     Sent(input): Sent<migrate_activate::Input>,
 ) -> Result<migrate_activate::Output, Error> {
     let group = input.did.as_str();
+    // Not while it is being taken in again.
+    let _copying = host.copying(group)?;
     host.mover(group, &me)?;
+    if host.store.received(group).map_err(internal)? == Some(false) {
+        return Err(refused(
+            "NotYet",
+            "the group was not taken in whole: take it in again first",
+        ));
+    }
     let doc = host.identity.document_now(group).await.map_err(source)?;
     let account = host
         .store
@@ -731,6 +811,7 @@ pub async fn migrate_activate(
     }
     let on = host.activate_arrived(group, &account.handle);
     on.map_err(internal)?;
+    host.store.end_receive(group).map_err(internal)?;
     // Its repos in spaces were written while it was off, which no space
     // hears of: each is told now, as an account brought here is.
     host.tell_spaces(group).await?;

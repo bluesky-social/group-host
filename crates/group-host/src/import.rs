@@ -593,7 +593,7 @@ impl Host {
             return Err(e);
         }
         let keep = self.keys_kept(&did, keep).await?;
-        let account = take_in(self, &did, &plan.handle, &plan.address).await?;
+        let account = take_in(self, &did, &plan.handle, &plan.address, None).await?;
         let started = self.store.start_import(&did, me, &keep, now_millis());
         started.map_err(internal)?;
         let off = self.store.deactivate(&did, now_millis(), me, &[], &[]);

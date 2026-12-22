@@ -34,7 +34,11 @@
       "errors": [
         {
           "name": "NotYet",
-          "description": "The group's DID document doesn't yet name this host and the signing key made here: ask again once the directory catches up."
+          "description": "The group's DID document doesn't yet name this host and the signing key made here: ask again once the directory catches up. Or the group wasn't taken in whole: take it in again first (migrateReceive)."
+        },
+        {
+          "name": "Copying",
+          "description": "The group is being taken in again: wait for that to end."
         },
         {
           "name": "SourceUnreadable",
