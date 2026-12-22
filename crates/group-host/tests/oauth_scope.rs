@@ -223,10 +223,8 @@ async fn keeps_a_space_scope_a_spaces_policy_grants() {
         let narrowed = member(&["atproto", &scope, "blob:*/*"]);
         let expected = if !kept {
             vec!["atproto".to_string()]
-        } else if scope.contains("action=read") && !scope.contains("create") {
-            vec!["atproto".to_string(), scope.clone()]
         } else {
-            vec!["atproto".to_string(), scope.clone(), "blob:*/*".into()]
+            vec!["atproto".to_string(), scope.clone()]
         };
         assert_eq!(narrowed, expected, "{scope}");
     }
@@ -374,6 +372,8 @@ async fn keeps_a_manage_scope_for_roles_that_may_do_it_to_spaces() {
         assert!(narrow(&["admin"], &scope), "{scope}");
         assert!(!narrow(&["member"], &scope), "{scope}");
     }
+    let foreign = format!("space:{CALENDAR}?authority=did:plc:other&skey=rides&manage=update");
+    assert!(!narrow(&["admin"], &foreign));
     // A space's policy lets members change that one space.
     let policy = json!({"$type": "org.atgrp.policy", "grants": [
         {"role": "member", "read": true, "permissions": [format!("space:{CALENDAR}?manage=update")]},

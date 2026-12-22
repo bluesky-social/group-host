@@ -113,7 +113,8 @@ part of the request the member's roles grant at that moment:
   member's roles. A policy can authorize `update` or `delete` for its
   exact space. When a request combines management and record collections,
   the host checks each part and issues the scopes the member can grant.
-  The host keeps a `blob:` scope when the grant includes record writes.
+  The host keeps a `blob:` scope when the grant includes record writes
+  and the member's role records allow its file types.
 - `space:org.atgrp.inbox?...` for someone else's inbox is kept when the
   roles hold `invite` and the scope asks to write invites alone.
 - A space scope for another authority, or for any (`authority=*`), is

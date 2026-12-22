@@ -42,9 +42,10 @@ use crate::rbac::{
     EVERY_ROLE, Grant, NS, actions_for, actions_of, assigns, members_records_writes, roles_of,
 };
 use crate::repo::Write;
-use crate::scopes::{Permissions, covers};
+use crate::scopes::{Permissions, blob_scopes, covers};
 use crate::time::now_millis;
 use crate::xrpc::internal;
+use atproto::scope::{Scope, SpaceAction};
 use atproto::space::SpaceRef;
 use atproto::syntax::is_did;
 use atproto_server::Error;
@@ -157,6 +158,38 @@ pub(crate) fn held(grants: &[Grant], roles: &[String]) -> Vec<String> {
     let theirs = grants.iter().filter(|g| roles.contains(&g.role));
     theirs
         .flat_map(|g| g.permissions.iter().flat_map(|s| expanded(s)))
+        .collect()
+}
+
+/// The MIME types a role record lets the member upload for the group.
+pub(crate) fn upload_grants(grants: &[Grant], roles: &[String]) -> Vec<String> {
+    let scopes: Vec<Scope> = held(grants, roles)
+        .iter()
+        .map(|s| Scope::parse(s))
+        .collect();
+    let writes = |scope: &Scope| match scope {
+        Scope::Repo(_) => true,
+        Scope::Space(s) => {
+            s.manage.is_none()
+                && s.collections.is_some()
+                && s.actions.iter().any(|a| {
+                    matches!(
+                        a,
+                        SpaceAction::Create | SpaceAction::Update | SpaceAction::Delete
+                    )
+                })
+        }
+        _ => false,
+    };
+    if scopes.iter().any(writes) {
+        return vec!["blob:*/*".into()];
+    }
+    scopes
+        .iter()
+        .flat_map(|scope| match scope {
+            Scope::Blob(blob) => blob_scopes(blob),
+            _ => Vec::new(),
+        })
         .collect()
 }
 
@@ -276,7 +309,8 @@ impl Writer<'_> {
                 format!("not yours to change: {key}'s grant"),
             ));
         }
-        let held = held(self.grants, self.roles);
+        let mut held = held(self.grants, self.roles);
+        held.extend(upload_grants(self.grants, self.roles));
         let added = after
             .permissions
             .iter()

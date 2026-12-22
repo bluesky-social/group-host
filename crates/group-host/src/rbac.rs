@@ -13,7 +13,7 @@
 use crate::group::{members_space, meta_space};
 use crate::oauth_scope::{concrete, scopes_of, set_of};
 use crate::scopes::Permissions;
-use atproto::scope::{Scope, Space, SpaceAction, Write};
+use atproto::scope::{Repo, Scope, Space, SpaceAction, Write};
 use atproto::space::SpaceRef;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -365,18 +365,40 @@ pub fn actions_for(grants: &[Grant], roles: &[String], group: &str) -> BTreeSet<
     actions_of(&theirs(grants, roles), group)
 }
 
-/// The public-repo collections a holder of `roles` may write as the group.
-pub fn repo_collections_for(grants: &[Grant], roles: &[String]) -> BTreeSet<String> {
-    let collections = |s: &String| match Scope::parse(s) {
-        Scope::Repo(r) => r.collections,
-        _ => Vec::new(),
-    };
+fn repo_grants<'a>(grants: &'a [Grant], roles: &'a [String]) -> impl Iterator<Item = Repo> + 'a {
     grants
         .iter()
         .filter(|g| roles.contains(&g.role))
-        .flat_map(|g| g.permissions.iter())
-        .flat_map(collections)
+        .flat_map(|g| &g.permissions)
+        .filter_map(|scope| match Scope::parse(scope) {
+            Scope::Repo(repo) => Some(repo),
+            _ => None,
+        })
+}
+
+/// The public-repo collections a holder of `roles` may write as the group.
+pub fn repo_collections_for(grants: &[Grant], roles: &[String]) -> BTreeSet<String> {
+    repo_grants(grants, roles)
+        .flat_map(|r| r.collections)
         .collect()
+}
+
+/// The public-repo operations granted by a holder's role records.
+pub(crate) fn repo_writes_for(
+    grants: &[Grant],
+    roles: &[String],
+) -> BTreeMap<String, BTreeSet<String>> {
+    let mut writes = BTreeMap::<String, BTreeSet<String>>::new();
+    for repo in repo_grants(grants, roles) {
+        for collection in repo.collections {
+            let actions = repo
+                .actions
+                .iter()
+                .map(|action| String::from(action.as_str()));
+            writes.entry(collection).or_default().extend(actions);
+        }
+    }
+    writes
 }
 
 /// The writes of `collection` a holder of `roles` may make as `group` in

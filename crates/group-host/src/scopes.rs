@@ -372,7 +372,7 @@ mod tests {
             forms.extend(scopes_of(set_of(&set).unwrap()));
             forms.extend(words(concrete(&[set], group, &Default::default())));
         }
-        forms.extend(scopes_for(&space, &writes));
+        forms.extend(scopes_for(&space, &writes, &writes));
         forms.extend(own_scopes(&space, &writes));
         forms.extend(words(inviting_scope(&space)));
         let set = json!({"defs": {"main": {"type": "permission-set", "permissions": [

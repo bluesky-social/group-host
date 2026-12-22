@@ -379,7 +379,7 @@ impl Host {
     fn session_for(&self, who: &McpGrant, uri: &str) -> Result<(Acting, SpaceRef), Error> {
         let group = &who.group;
         let space = SpaceRef::parse(uri).map_err(|e| invalid(e.to_string()))?;
-        let (_, _, scope) = self.group_scope(group, &who.member, uri, &space)?;
+        let (scope, _, _) = self.group_scope(group, &who.member, uri, &space)?;
         let now = now_millis();
         let grant = Grant {
             id: who.id.clone(),

@@ -4,11 +4,12 @@
 mod common;
 
 use common::groups::*;
+use common::members::Session;
 use common::oauth::*;
 use common::spaces::*;
 use common::{Running, start};
 use group_host::group::members_space;
-use group_host::repo::Write;
+use group_host::repo::{Asked, Write};
 use serde_json::{Value as Json, json};
 
 const CALENDAR: &str = "com.example.calendar";
@@ -24,7 +25,15 @@ async fn membership(h: &Running, did: &str, who: &str, roles: &[&str]) {
         value,
     };
     h.host
-        .space_write(did, &members_space(did), &[write])
+        .space_write_asked(
+            did,
+            &members_space(did),
+            &[write],
+            &Asked {
+                put: true,
+                ..Asked::default()
+            },
+        )
         .await
         .unwrap();
 }
@@ -92,18 +101,18 @@ async fn gives_a_member_a_token_for_what_their_roles_write_in_a_space() {
     assert_eq!(body["did"], did.as_str());
     assert_eq!(body["pds"], "https://host.test");
     assert_eq!(body["collections"], json!([{"collection": EVENT}]));
-    assert_eq!(body["repoCollections"], json!([{"collection": EVENT}]));
+    assert_eq!(body["repoCollections"], json!([]));
     let scope = body["scope"].as_str().unwrap();
     assert_eq!(
         scope,
         format!(
-            "atproto space:{CALENDAR}?authority={did}&skey=rides&collection={EVENT}&action=read&action=create repo:{EVENT}?action=create blob:image/*"
+            "atproto space:{CALENDAR}?authority={did}&skey=rides&collection={EVENT}&action=read&action=create"
         )
     );
     assert!(body["expiresAt"].is_string());
     let token = body["accessJwt"].as_str().unwrap();
 
-    // It writes events, in the calendar and the group's repo, and no more.
+    // Bob's policy grant writes events in this calendar.
     let in_space =
         json!({"repo": did, "space": calendar, "collection": EVENT, "record": record(EVENT)});
     let said = app
@@ -114,12 +123,32 @@ async fn gives_a_member_a_token_for_what_their_roles_write_in_a_space() {
     let said = app
         .call(&h, "com.atproto.repo.createRecord", token, Some(&in_repo))
         .await;
-    assert_eq!(said.status, 200, "{}", said.body);
+    assert_eq!(said.error(), (403, "ScopeMissing"));
     let post = json!({"repo": did, "collection": "app.bsky.feed.post", "record": record("app.bsky.feed.post")});
     let said = app
         .call(&h, "com.atproto.repo.createRecord", token, Some(&post))
         .await;
     assert_eq!(said.error(), (403, "ScopeMissing"));
+
+    // The shared upload needs a role grant, even with calendar writes.
+    let upload = app.upload(&h, token, b"image".to_vec(), "image/png").await;
+    assert_eq!(upload.error(), (403, "Forbidden"));
+    let runs = Session::runs(&h, &alice, &did).await;
+    let grant = json!({"$type": format!("{NS}.role"), "permissions": ["blob:image/png"]});
+    let made = runs.put(&h, "role", "uploader", grant).await;
+    assert_eq!(made.status, 200, "{}", made.body);
+    membership(&h, &did, &bob.did, &["member", "uploader"]).await;
+    let given = group_auth(&h, &app, &bob, &json!({"group": did, "space": calendar})).await;
+    assert_eq!(given.status, 200, "{}", given.body);
+    let token = given.body["accessJwt"].as_str().unwrap();
+    let upload = app.upload(&h, token, b"image".to_vec(), "image/png").await;
+    assert_eq!(upload.status, 200, "{}", upload.body);
+    assert!(
+        given.body["scope"]
+            .as_str()
+            .unwrap()
+            .contains("blob:image/png")
+    );
 
     // An admin's is for anything there, labels too, and any file.
     let said = group_auth(&h, &app, &alice, &json!({"group": did, "space": calendar})).await;
@@ -387,66 +416,77 @@ async fn shows_its_configurers_who_acts_as_the_group_and_lets_them_end_it() {
 }
 
 #[tokio::test]
-async fn publishes_only_as_the_role_may_write_in_the_space() {
+async fn publishes_only_while_the_members_role_grants_public_repo_writes() {
     let h = start(&[], false).await;
-    let (did, calendar, [alice, bob, _]) = group(&h).await;
-    let policy_of = |scope: String| {
+    let (did, calendar, [_, bob, _]) = group(&h).await;
+    let policy = json!({
+        "$type": format!("{NS}.policy"),
+        "grants": [{"role": "member", "read": true, "permissions": [format!("space:{CALENDAR}?collection=*")]}],
+    });
+    h.host.store.set_policy(&calendar, &policy).unwrap();
+    let role = |permissions: &[String]| {
         json!({
-            "$type": format!("{NS}.policy"),
-            "grants": [{"role": "member", "read": true, "permissions": [scope]}],
+            "$type": format!("{NS}.role"),
+            "displayName": "Publisher",
+            "permissions": permissions,
         })
     };
-    let set = async |policy: Json| {
-        h.host.store.set_policy(&calendar, &policy).unwrap();
+    let collection = format!("{NS}.role");
+    let rkey = "publisher".to_string();
+    let members = members_space(&did);
+    let make = Write::Create {
+        collection: collection.clone(),
+        rkey: rkey.clone(),
+        value: role(&[format!("repo:{EVENT}?action=create")]),
     };
-    // Bob may write events every way, and takes a token while he may.
-    set(policy_of(format!("space:{CALENDAR}?collection={EVENT}"))).await;
-    let app = App::new("console");
-    let said = group_auth(&h, &app, &bob, &json!({"group": did, "space": calendar})).await;
-    let token = said.body["accessJwt"].as_str().unwrap().to_string();
-    let put = |text: &str| json!({"repo": did, "collection": EVENT, "rkey": "ride", "record": {"$type": EVENT, "text": text, "createdAt": "2026-11-03T00:00:00Z"}});
-    let said = app
-        .call(&h, "com.atproto.repo.putRecord", &token, Some(&put("one")))
-        .await;
-    assert_eq!(said.status, 200, "{}", said.body);
-    // Now only add them: in the repo too.
-    set(policy_of(format!(
-        "space:{CALENDAR}?collection={EVENT}&action=create"
-    )))
-    .await;
-    let said = app
-        .call(&h, "com.atproto.repo.putRecord", &token, Some(&put("two")))
-        .await;
-    assert_eq!(said.status, 403, "{}", said.body);
-    assert!(
-        said.body["message"]
-            .as_str()
-            .unwrap()
-            .contains("may no longer write")
-    );
+    h.host.space_write(&did, &members, &[make]).await.unwrap();
+    membership(&h, &did, &bob.did, &["member", "publisher"]).await;
 
-    // A legacy management grant cannot keep an older record token usable.
-    set(policy_of(format!(
-        "space:{CALENDAR}?collection={EVENT}&manage=update"
-    )))
-    .await;
-    let said = app
+    let app = App::new("console");
+    let given = group_auth(&h, &app, &bob, &json!({"group": did, "space": calendar})).await;
+    assert_eq!(given.status, 200, "{}", given.body);
+    assert_eq!(
+        given.body["repoCollections"],
+        json!([{"collection": EVENT}])
+    );
+    let token = given.body["accessJwt"].as_str().unwrap();
+    let put =
+        |key: &str| json!({"repo": did, "collection": EVENT, "rkey": key, "record": record(EVENT)});
+    let wrote = app
         .call(
             &h,
-            "com.atproto.repo.putRecord",
-            &token,
-            Some(&put("three")),
+            "com.atproto.repo.createRecord",
+            token,
+            Some(&put("first")),
         )
         .await;
-    assert_eq!(said.status, 403, "{}", said.body);
+    assert_eq!(wrote.status, 200, "{}", wrote.body);
 
-    // The log says what each write was, as it was made.
-    let lxm = format!("{INTERNAL}.listGroupTokens");
-    let (_, listed) = get(&h, &lxm, &format!("group={did}"), &[auth(&h, &alice, &lxm)]).await;
-    assert_eq!(
-        listed["activity"][0]["action"],
-        format!("created {EVENT}/ride")
-    );
+    let changed = Write::Update {
+        collection,
+        rkey,
+        value: role(&[format!("repo:{EVENT}?action=update")]),
+    };
+    h.host
+        .space_write(&did, &members, &[changed])
+        .await
+        .unwrap();
+    let refused = app
+        .call(
+            &h,
+            "com.atproto.repo.createRecord",
+            token,
+            Some(&put("second")),
+        )
+        .await;
+    assert_eq!(refused.error(), (403, "Forbidden"));
+
+    let body =
+        json!({"repo": did, "space": calendar, "collection": EVENT, "record": record(EVENT)});
+    let in_space = app
+        .call(&h, "com.atproto.space.createRecord", token, Some(&body))
+        .await;
+    assert_eq!(in_space.status, 200, "{}", in_space.body);
 }
 
 #[tokio::test]

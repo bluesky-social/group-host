@@ -176,7 +176,7 @@ async fn an_admin_defines_roles_and_what_they_may_do() {
                 &h,
                 "role",
                 "moderator",
-                with("moderator", &["blob:image/*"], &[]),
+                with("moderator", &["transition:generic"], &[]),
             )
             .await,
             (400, "ScopeNotHeld"),

@@ -123,7 +123,9 @@ group that they already hold. The roles receiving them must be roles
 the caller can assign.
 You can submit a policy permission that names both management and record
 collections. The host checks both parts separately and saves them as two
-permissions. Record writes require the record permission.
+permissions. Policy grants apply to resources in their own space.
+Publishing to the public repo and uploading blobs use the member's
+role records in the members space.
 
 `removeWriter`, under the same check as `updateSpace`, takes one DID out
 of a space's writer set until its next allowed write. `clearRecords`

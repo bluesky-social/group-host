@@ -32,15 +32,15 @@ use crate::group::{members_space, meta_space};
 use crate::group_invites::is_inbox;
 use crate::group_spaces::PUBLISHED;
 use crate::lexicons::{check_record, validation};
-use crate::member_writes::members_writes;
+use crate::member_writes::{members_writes, upload_grants};
 use crate::oauth_resource::Acting;
 use crate::oauth_scope::may_write;
-use crate::rbac::{self, LABEL, NS, WRITES, label_writes, meta_writes, repo_collections_for};
+use crate::rbac::{self, LABEL, NS, WRITES, label_writes, meta_writes, repo_writes_for};
 use crate::repo::{Asked, Write, record_cid, resolve};
 use crate::schema::com::atproto::repo::defs::CommitMeta;
 use crate::schema::com::atproto::server::get_session;
 use crate::schema::com::atproto::{repo as in_repo, space as in_space};
-use crate::scopes::split_grant_permissions;
+use crate::scopes::{Permissions, split_grant_permissions};
 use crate::space_api::space_of;
 use crate::space_policy::MEMBER_RECORD;
 use crate::xrpc::internal;
@@ -307,17 +307,13 @@ impl Host {
     /// and its member's roles still let them.
     fn may_repo(&self, acting: &Acting, writes: &[Write]) -> Result<(), Error> {
         let (roles, grants) = self.standing(acting)?;
-        let repo = repo_collections_for(&grants, &roles);
-        // A role may publish what it may write as the group in a space, as
-        // it may write it there.
-        let publishable = self.publishable(&acting.grant.group, &roles)?;
+        let repo = repo_writes_for(&grants, &roles);
         for w in writes {
             let (collection, _) = w.path();
             if !acting.permissions.repo(collection, action(w)) {
                 return Err(missing(format!("repo:{collection}?action={}", action(w))));
             }
-            let granted = repo.contains("*") || repo.contains(collection);
-            if !granted && !may_write(&publishable, collection, action(w)) {
+            if !may_write(&repo, collection, action(w)) {
                 return Err(no_longer(collection));
             }
             self.declaration(&acting.grant.group, w)?;
@@ -493,14 +489,16 @@ pub async fn upload_blob(
     let group = &acting.grant.group;
     host.active(group)?;
     let (roles, grants) = host.standing(&acting)?;
-    if !host.writes_anything(group, &roles, &grants)? {
-        let no_more = "the member who signed this app in may no longer write anything as the group";
-        return Err(forbidden(no_more));
-    }
     let mime = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default();
+    let uploads = upload_grants(&grants, &roles);
+    if !Permissions::from_scopes(&uploads, group).blob(mime) {
+        return Err(forbidden(
+            "the member's roles do not let this app upload that file type",
+        ));
+    }
     if !acting.permissions.blob(mime) {
         return Err(missing(format!("blob:{mime}")));
     }

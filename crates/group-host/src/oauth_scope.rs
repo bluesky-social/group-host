@@ -14,9 +14,9 @@
 
 use crate::Host;
 use crate::group::{members_space, meta_space};
-use crate::member_writes::held as permissions_of;
+use crate::member_writes::{held as permissions_of, upload_grants};
 use crate::permission_sets::{Sets, included};
-use crate::rbac::{self, LABEL, NS, actions_for, label_writes, meta_writes, repo_collections_for};
+use crate::rbac::{self, LABEL, NS, actions_for, label_writes, meta_writes, repo_writes_for};
 use crate::schema::lexicons;
 use crate::scopes::{Permissions, blob_scopes, covers, separate_management};
 use crate::xrpc::internal;
@@ -225,24 +225,6 @@ impl Host {
         Ok(rooms)
     }
 
-    /// Whether a holder of `roles` under `grants` may write anything as
-    /// `group` now: in its repo, its own spaces, or another.
-    pub fn writes_anything(
-        &self,
-        group: &str,
-        roles: &[String],
-        grants: &[rbac::Grant],
-    ) -> Result<bool, Error> {
-        let repo = repo_collections_for(grants, roles);
-        let actions = actions_for(grants, roles, group);
-        if !repo.is_empty() || actions.contains("group.configure") {
-            return Ok(true);
-        }
-        let held = Permissions::from_scopes(&permissions_of(grants, roles), group);
-        let rooms = self.rooms(group, roles, grants, &held)?;
-        Ok(rooms.iter().any(|r| !r.writable.is_empty()))
-    }
-
     /// Whether `rpc`'s method `method`, one of this host's own, may be
     /// given to a holder of `held`: a method a group session calls
     /// ([`ASKS`], but the `internal` ones), for this host or any
@@ -289,7 +271,7 @@ impl Host {
     ///   the roles read, writing there what they may of what it asks;
     /// - `space:T?…&manage=…`, for roles whose management grants cover the
     ///   requested selector, or by the policy of the exact space requested;
-    /// - `blob:`, beside anything above that writes.
+    /// - `blob:`, beside a record write, for types the member's role grants take.
     ///
     /// Everything else is withheld.
     pub fn narrow(
@@ -300,8 +282,8 @@ impl Host {
         sets: &Sets,
     ) -> Result<Vec<String>, Error> {
         let grants = self.role_grants(group).map_err(internal)?;
-        let repo = repo_collections_for(&grants, roles);
-        let everything = repo.contains("*");
+        let repo = repo_writes_for(&grants, roles);
+        let everything = repo.contains_key("*");
         let held = actions_for(&grants, roles, group);
         let mine = permissions_of(&grants, roles);
         let permissions = Permissions::from_scopes(&mine, group);
@@ -322,7 +304,11 @@ impl Host {
             let keep = if s == "transition:generic" || s == "transition:chat.bsky" {
                 everything
             } else if let Scope::Repo(r) = &scope {
-                everything || r.collections.iter().all(|c| repo.contains(c))
+                r.collections.iter().all(|collection| {
+                    r.actions
+                        .iter()
+                        .all(|action| may_write(&repo, collection, action.as_str()))
+                })
             } else if let Scope::Rpc(r) = &scope {
                 let ours = format!("{NS}.");
                 r.lxms.iter().all(|m| match m.starts_with(&ours) {
@@ -384,9 +370,11 @@ impl Host {
             }
         };
         let any_write = each.iter().flatten().any(writes);
+        let uploads = upload_grants(&grants, roles);
         let mut out: Vec<String> = Vec::new();
         for (s, mut gives) in requested.iter().zip(each) {
-            if any_write && matches!(Scope::parse(s), Scope::Blob(_)) {
+            if any_write && matches!(Scope::parse(s), Scope::Blob(_)) && covers(&uploads, s, group)
+            {
                 gives.push(s.clone());
             }
             for g in gives {

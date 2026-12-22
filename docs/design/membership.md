@@ -86,7 +86,8 @@ the right to assign that role, unless the same batch makes it. A
 permission added must be one the writer's roles hold, as written or
 within one they hold (`ScopeNotHeld`). When a permission combines space
 management and record collections, the host checks and saves each part
-separately. A role added to `canAssign` must
+separately. A role can grant a `blob:` scope for the file types its
+members may upload. A role added to `canAssign` must
 be one the writer may assign, and `*` only if they may assign every role
 (`NotAssignable`). Taking something away just needs the right to change
 that role. So a member may make a role and grant it what they hold, but
