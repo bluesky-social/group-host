@@ -337,9 +337,9 @@ image and tags its commit `v<version>` ([below](#the-image)).
 
 The `release-pull` workflow runs the script on each push to `main`, with
 knope 0.23.2's release binary, so the Release pull follows `main` by
-itself. It acts with the workflow's own token. GitHub starts no checks for
-a pull that token pushes to, so the script starts `check`, `test` and
-`e2e` on it itself. `just release` runs it from here instead, as whoever
+itself. It acts with the workflow's own token, so GitHub holds the pull's
+checks until a maintainer approves them on its page, and again each time
+the workflow pushes to it. `just release` runs it from here instead, as whoever
 `gh` is signed in as, with knope installed (`cargo install knope`). `just
 release --dry-run` makes the release commit and prints the pull's body,
 pushing nothing.

@@ -106,8 +106,3 @@ if [ -z "$pull" ]; then
 else
   gh pr edit "$pull" --title "Release $version" --body-file "$body"
 fi
-# A workflow's token starts no checks by opening or pushing to a pull, but
-# may ask for them: those that read what a release changes.
-if [ -n "${GITHUB_ACTIONS:-}" ]; then
-  for check in check test e2e; do gh workflow run "$check.yaml" --ref "$BRANCH"; done
-fi

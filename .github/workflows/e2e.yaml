@@ -35,8 +35,6 @@ on:
       - harness/package.json
       - harness/package-lock.json
       - .github/workflows/e2e.yaml
-  # Asked for on the Release pull by release-pull.yaml.
-  workflow_dispatch:
 
 permissions:
   contents: read
