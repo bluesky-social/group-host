@@ -75,13 +75,7 @@ pub async fn authorize_space_sync(
     let authority = authority
         .filter(|a| a.did == space.authority)
         .ok_or_else(not_found)?;
-    let off = host.store.deactivation(&authority.did);
-    if off.map_err(internal)?.is_some() {
-        return Err(bad(
-            "RepoDeactivated",
-            "the space's authority is switched off",
-        ));
-    }
+    host.active(&authority.did)?;
     // Whoever asks: a syncer that missed the deletion learns of it here.
     let deleted = host.store.space_deleted(uri).map_err(internal)?;
     if deleted {

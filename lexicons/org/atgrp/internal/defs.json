@@ -183,6 +183,10 @@
           "type": "boolean",
           "description": "Set while a steward has the group switched off. Its spaces cannot be read until one of the stewards who could switch it off switches it back on."
         },
+        "takenDown": {
+          "type": "boolean",
+          "description": "Set while the host's operators have the group taken down (takeDownGroup). Its spaces cannot be read until one of them restores it, whether its stewards switched it off too or not."
+        },
         "rules": {
           "type": "array",
           "description": "In the order they are presented. Absent when the members space is closed to the viewer.",

@@ -427,7 +427,7 @@ pub async fn get_actor_invites(
     let only = p.group.as_ref().map(atproto::format::Did::as_str);
     let mut invites = Vec::new();
     for invite in waiting.iter().filter(|i| only.is_none_or(|g| g == i.group)) {
-        if host.deactivation(&invite.group)?.is_some() {
+        if host.off(&invite.group)?.is_some() {
             continue;
         }
         let handle = group_of(&host, &invite.group)?;

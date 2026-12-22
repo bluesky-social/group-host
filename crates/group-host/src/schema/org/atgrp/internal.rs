@@ -117,6 +117,8 @@ pub mod redeem_invite_code;
 pub mod remove_founder;
 /// `org.atgrp.internal.removeRecoveryKey`.
 pub mod remove_recovery_key;
+/// `org.atgrp.internal.restoreGroup`.
+pub mod restore_group;
 /// `org.atgrp.internal.revokeAppPassword`.
 pub mod revoke_app_password;
 /// `org.atgrp.internal.revokeConnectedApp`.
@@ -127,6 +129,8 @@ pub mod revoke_group_token;
 pub mod search_actors;
 /// `org.atgrp.internal.startAccountMove`.
 pub mod start_account_move;
+/// `org.atgrp.internal.takeDownGroup`.
+pub mod take_down_group;
 /// `org.atgrp.internal.updateGroupHandle`.
 pub mod update_group_handle;
 
@@ -361,6 +365,10 @@ pub const METHODS: &[(&str, ::atproto::lex::MethodKind)] = &[
         ::atproto::lex::MethodKind::Procedure,
     ),
     (
+        "org.atgrp.internal.restoreGroup",
+        ::atproto::lex::MethodKind::Procedure,
+    ),
+    (
         "org.atgrp.internal.revokeAppPassword",
         ::atproto::lex::MethodKind::Procedure,
     ),
@@ -378,6 +386,10 @@ pub const METHODS: &[(&str, ::atproto::lex::MethodKind)] = &[
     ),
     (
         "org.atgrp.internal.startAccountMove",
+        ::atproto::lex::MethodKind::Procedure,
+    ),
+    (
+        "org.atgrp.internal.takeDownGroup",
         ::atproto::lex::MethodKind::Procedure,
     ),
     (

@@ -22,6 +22,7 @@ any method may answer these:
 | `Forbidden`                                                    | the caller's roles lack the action (`missing <action>`)                                                                                                                                                                                                |
 | `GroupNotFound`                                                | the DID isn't a group here                                                                                                                                                                                                                             |
 | `RepoDeactivated`                                              | the group is switched off                                                                                                                                                                                                                              |
+| `RepoTakendown`                                                | the host's operators have taken the group down                                                                                                                                                                                                         |
 | `RateLimitExceeded`                                            | a 429: the caller has asked more than a [limit](../design/limits.md) allows in its window. `Retry-After` says in how many seconds to ask again, and `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset` and `RateLimit-Policy` say which limit |
 | `InternalServerError`                                          | the host's database, or a server it asked, failed; the message says no more than `Internal Server Error`, and the host's log says what                                                                                                                 |
 
@@ -500,6 +501,8 @@ refuses anyone else with `Forbidden`.
 | `POST org.atgrp.internal.addFounder` | makes a `did` a founder, who may then start groups here |
 | `POST org.atgrp.internal.removeFounder` | stops a `did` starting new groups. The groups they already started stay |
 | `GET org.atgrp.internal.listFounders` | lists the founders, newest first, each with its `did`, `handle`, when it was admitted, and the operator who added it or the app that vouched for it (`admittedBy`), or the code it redeemed (`inviteCode`). It pages as `listInviteCodes` does |
+| `POST org.atgrp.internal.takeDownGroup` | takes a `group` down: it's off until an operator restores it, and its stewards can't switch it on or off. They may still move or delete it. One already down stays as it is ([groups](../design/groups.md#taken-down-by-the-host)) |
+| `POST org.atgrp.internal.restoreGroup` | brings a `group` back from being taken down, still switched off if its stewards had switched it off. One not down stays as it is |
 
 The host logs every request as a `request` line, with its method, route,
 path (never its query), status and `duration_ms`. When it refuses or
@@ -536,7 +539,7 @@ Moving groups between hosts, and accounts here to become groups ([moving](../des
 | Method                                   | What it does                                                       |
 | ---------------------------------------- | ------------------------------------------------------------------ |
 | `POST org.atgrp.internal.migratePrepare`     | on the host a group leaves, starts the move, while the directory's last operation for the group lists this host's rotation key (`NotController`). It answers service auth the group signs for `destDid` to call `migrateReceive`, good for an hour, the group's handle, address and spaces, and an export token good for an hour. Preparing again replaces the token |
-| `GET org.atgrp.internal.migrateExport`       | on that host, serves what the destination pulls of the group: the list of its files, one file, and a space's state and repo (`InvalidToken`, `BlobNotFound`) |
+| `GET org.atgrp.internal.migrateExport`       | on that host, serves what the destination pulls of the group: the list of its files, one file, a space's state and repo, and its public repo, which `getRepo` refuses while the group is off (`InvalidToken`, `BlobNotFound`) |
 | `POST org.atgrp.internal.migrateReceive`     | on the destination, takes the group in, switched off, for a founder here (`NotAllowed`), who must hold `group.configure` in the records it brings (`Forbidden`). It pulls from the PDS the group's DID document names, reading a file to `BLOB_UPLOAD_LIMIT`, a repo or space to 256 MiB, and any other answer to 16 MiB. The group's handle here is its old address's first label under `HANDLE_DOMAIN`. A handle on its own domain comes along only while that domain still names the group. It answers what it took and `recommendedCreds`. It refuses a group already here (`AlreadyHere`), service auth that isn't the group's (`BadServiceJwt`), an address or handle that's taken, or an address in `RESERVED_ADDRESSES` (`HandleNotAvailable`), and a source that answers with a failure (`SourceUnreadable`) |
 | `POST org.atgrp.internal.migrateComplete`    | on the host it leaves, points its DID at the destination, then switches the group off there and answers `movedTo`. It refuses an ended DID, or one that no longer lists this host's key (`NotController`), and says the directory's words when it refuses the operation (`InvalidOperation`) |
 | `POST org.atgrp.internal.migrateActivate`    | on the destination, switches it on and answers how many `spaces` it has. Until the DID document names this host and the signing key made here, it fails `NotYet`, so ask again once the directory catches up. A DID document it can't read is `SourceUnreadable` |
@@ -579,9 +582,10 @@ repos as any PDS does:
 | `GET /.well-known/atproto-did`                                                                                                                                             | the DID of the group whose address the request's host names                                                                                                                |
 | `GET /xrpc/_health`                                                                                                                                                        | says the host is up, with its `version` and the `commit` its image was built from (`null` in a build of a checkout)                                                        |
 
-A switched-off group's public repo answers `RepoDeactivated`;
-`listRepos` shows it as `active: false`, and `getRepoStatus` as
-`active: false` with `status: deactivated`. An active group's
+A switched-off group's public repo answers `RepoDeactivated`, and one
+taken down `RepoTakendown`. `listRepos` shows it as `active: false`, and
+`getRepoStatus` as `active: false`, each with `status: deactivated` or
+`takendown`. An active group's
 `getRepoStatus` answers its `rev`. A deleted group is gone from the host,
 so `getRepoStatus` answers `RepoNotFound`, as for any DID not here.
 

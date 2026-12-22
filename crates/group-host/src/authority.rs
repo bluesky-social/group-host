@@ -319,8 +319,8 @@ impl Syncers {
     /// Tries `notice` again, fallen due at `now`.
     async fn retry(&self, notice: &SyncerNotice, now: i64) -> Result<()> {
         let space = SpaceRef::parse(&notice.space)?;
-        // Word waits while the space's authority is switched off.
-        if self.store.deactivation(&space.authority)?.is_some() {
+        // Word waits while the space's authority is off.
+        if self.store.off(&space.authority)?.is_some() {
             return self.reschedule(notice, now);
         }
         if !self.owed(notice, now)? {
@@ -469,8 +469,8 @@ impl Host {
         user: Option<&str>,
         access_kind: Access,
     ) -> Result<bool> {
-        // Nothing reads or writes in the spaces of an authority switched off.
-        if self.store.deactivation(&space.authority)?.is_some() {
+        // Nothing reads or writes in the spaces of an authority that is off.
+        if self.store.off(&space.authority)?.is_some() {
             return Ok(false);
         }
         let Some(user) = user else {
@@ -518,10 +518,7 @@ impl Host {
         access: Access,
         client: Option<&str>,
     ) -> Result<bool, Error> {
-        let off = self
-            .store
-            .deactivation(&space.authority)
-            .map_err(internal)?;
+        let off = self.off(&space.authority)?;
         let asked = match Rule::of(&space.policy) {
             Rule::Managed(app) => {
                 let other = user != Some(space.authority.as_str());

@@ -70,6 +70,7 @@ const SAID: Record<string, () => string> = {
   RecordNotFound: m.error_record_not_found,
   RepoDeactivated: m.error_repo_deactivated,
   RepoNotFound: m.error_repo_not_found,
+  RepoTakendown: m.error_repo_takendown,
   ReservedSpace: m.error_reserved_space,
   SameAccount: m.error_same_account,
   ScopeMissing: m.error_scope_missing,

@@ -951,11 +951,9 @@ pub async fn get_session(
     let group = &acting.grant.group;
     let account = host.store.account(group).map_err(internal)?;
     let handle = account.map(|a| a.handle).unwrap_or_default();
-    let active = host.deactivation(group)?.is_none();
+    let off = host.off(group)?;
     let mut out = get_session::Output::new(kept(&handle)?, kept(group)?);
-    out.active = Some(active);
-    if !active {
-        out.status = Some("deactivated".into());
-    }
+    out.active = Some(off.is_none());
+    out.status = off.map(|off| off.status().into());
     Ok(out)
 }

@@ -257,6 +257,10 @@ pub const METHODS: &[(&str, ::atproto::lex::MethodKind)] = &[
         ::atproto::lex::MethodKind::Procedure,
     ),
     (
+        "org.atgrp.internal.restoreGroup",
+        ::atproto::lex::MethodKind::Procedure,
+    ),
+    (
         "org.atgrp.internal.revokeAppPassword",
         ::atproto::lex::MethodKind::Procedure,
     ),
@@ -274,6 +278,10 @@ pub const METHODS: &[(&str, ::atproto::lex::MethodKind)] = &[
     ),
     (
         "org.atgrp.internal.startAccountMove",
+        ::atproto::lex::MethodKind::Procedure,
+    ),
+    (
+        "org.atgrp.internal.takeDownGroup",
         ::atproto::lex::MethodKind::Procedure,
     ),
     (

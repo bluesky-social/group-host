@@ -234,6 +234,29 @@ async fn moves_a_group_whole_to_another_host() {
 }
 
 #[tokio::test]
+async fn moves_a_group_its_host_has_taken_down() {
+    let (a, b, did, _, [alice, ..]) = two_hosts().await;
+    assert!(a.host.take_down(&did, "did:plc:operator").unwrap());
+    let dest = b.host.config.service_did.clone();
+    let body = json!({"group": did, "destDid": dest});
+    let (status, prepared) = call(&a, &alice, PREPARE, body).await;
+    assert_eq!(status, 200, "{prepared}");
+    // Its public repo comes too, by the export, as its host serves it to
+    // nobody.
+    let receive = json!({"did": did, "serviceJwt": prepared["serviceJwt"], "snapshot": prepared["snapshot"], "exportToken": prepared["exportToken"]});
+    let (status, received) = call(&b, &alice, RECEIVE, receive).await;
+    assert_eq!(status, 200, "{received}");
+    let post = b.host.store.record(&did, "app.bsky.feed.post", "ride");
+    assert!(post.unwrap().is_some());
+    let body = json!({"group": did, "recommendedCreds": received["recommendedCreds"]});
+    let said = call(&a, &alice, COMPLETE, body).await;
+    assert_eq!(said.0, 200, "{}", said.1);
+    let said = call(&b, &alice, ACTIVATE, json!({"did": did})).await;
+    assert_eq!(said.0, 200, "{}", said.1);
+    assert_eq!(b.host.store.off(&did).unwrap(), None);
+}
+
+#[tokio::test]
 async fn prepares_only_for_one_who_configures_and_exports_only_with_the_token() {
     let (a, b, did, calendar, [alice, bob, _]) = two_hosts().await;
     let dest = b.host.config.service_did.clone();

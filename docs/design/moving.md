@@ -34,7 +34,10 @@ at the destination, `migrateComplete` at the source, then
 The source prepares only while the directory's last operation lists its
 key (else `NotController`). It answers a service JWT signed by the
 group's key for the destination, and an export token for
-`migrateExport`, which serves the files and each space's state.
+`migrateExport`, which serves the files and each space's state. A group
+that's switched off or taken down there may still leave: nothing public
+serves its repo then, so the destination asks `migrateExport` for that
+too.
 
 The destination trusts nothing the caller says about where the group
 lives. It resolves the group's DID fresh, checks the JWT is the group's
