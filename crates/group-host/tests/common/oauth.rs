@@ -13,6 +13,7 @@ use serde_json::{Value as Json, json};
 use std::sync::Mutex;
 
 pub const REDIRECT: &str = "http://127.0.0.1/callback";
+pub const WEB_REDIRECT: &str = "https://console.example.com/callback";
 
 /// A loopback client asking for `scope`, redirecting to [`REDIRECT`].
 pub fn loopback_id(scope: &str) -> String {
@@ -32,6 +33,7 @@ pub struct App {
     pub key: Keypair,
     pub nonce: Mutex<Option<String>>,
     pub verifier: String,
+    pub redirect_uri: &'static str,
     /// Fields every request to the server carries: a confidential
     /// client's assertion, made fresh each time.
     pub assert: Option<Assert>,
@@ -57,6 +59,7 @@ impl App {
             key: Keypair::generate(Curve::P256),
             nonce: Mutex::new(None),
             verifier: jose::random(32),
+            redirect_uri: REDIRECT,
             assert: None,
         }
     }
@@ -179,7 +182,7 @@ impl App {
         let form = [
             ("grant_type", "authorization_code"),
             ("code", code.as_str()),
-            ("redirect_uri", REDIRECT),
+            ("redirect_uri", self.redirect_uri),
             ("code_verifier", self.verifier.as_str()),
         ];
         self.post(h, "/oauth/token", &form).await

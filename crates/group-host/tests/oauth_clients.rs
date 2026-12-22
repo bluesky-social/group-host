@@ -86,7 +86,7 @@ fn confidential(id: &str, keys: &[(&str, &Keypair)]) -> Json {
         "client_name": "The console",
         "client_uri": "https://console.test",
         "logo_uri": "https://console.test/logo.png",
-        "redirect_uris": [REDIRECT],
+        "redirect_uris": [WEB_REDIRECT],
         "scope": "atproto repo:app.bsky.feed.post",
         "grant_types": ["authorization_code", "refresh_token"],
         "response_types": ["code"],
@@ -121,6 +121,7 @@ fn assertion(
 
 fn asserting(id: &str, kid: &'static str, key: Arc<Keypair>) -> App {
     let mut app = App::new(id);
+    app.redirect_uri = WEB_REDIRECT;
     let id = id.to_string();
     app.assert = Some(Box::new(move |h: &Running| {
         vec![
@@ -160,6 +161,15 @@ async fn a_confidential_client_signs_each_step_and_refreshes() {
         .insert("console.json".into(), (200, doc.to_string()));
     let (did, alice) = group(&h).await;
     let app = asserting(&id, "k1", key.clone());
+    let challenge = jose::sha256(&app.verifier);
+    let unregistered = app.request(
+        &challenge,
+        &[("redirect_uri", "https://console.example.com/other")],
+    );
+    assert_eq!(
+        app.post(&h, "/oauth/par", &unregistered).await.error(),
+        (400, "invalid_request")
+    );
     let tokens = app.sign_in(&h, &alice, &did).await;
     let said = app
         .refresh(&h, tokens["refresh_token"].as_str().unwrap())
@@ -478,8 +488,16 @@ async fn checks_a_clients_metadata() {
             "signing_alg",
         ),
         (
+            "application-type",
+            Box::new(|m| m["application_type"] = json!("mobile")),
+            "application_type",
+        ),
+        (
             "native",
-            Box::new(|m| m["application_type"] = json!("native")),
+            Box::new(|m| {
+                m["application_type"] = json!("native");
+                m["redirect_uris"] = json!([REDIRECT]);
+            }),
             "native",
         ),
         (
@@ -503,13 +521,57 @@ async fn checks_a_clients_metadata() {
     let id = format!("{url}/public");
     let mut doc = confidential(&id, &[]);
     doc["token_endpoint_auth_method"] = json!("none");
-    for k in ["jwks", "token_endpoint_auth_signing_alg"] {
+    for k in [
+        "jwks",
+        "token_endpoint_auth_signing_alg",
+        "application_type",
+    ] {
         doc.as_object_mut().unwrap().remove(k);
     }
     docs.lock()
         .unwrap()
         .insert("public".into(), (200, doc.to_string()));
     assert_eq!(h.host.client(&id, now).await.unwrap().metadata, doc);
+}
+
+#[tokio::test]
+async fn validates_every_redirect_in_the_clients_metadata() {
+    let h = start_reachable(&[]).await;
+    let (docs, url) = documents().await;
+    let now = group_host::time::now_millis();
+    let cases = [
+        ("malformed", json!("not-a-url")),
+        ("non-string", json!(7)),
+        ("script", json!("javascript:")),
+        ("data", json!("data:,")),
+        ("vbscript", json!("vbscript:")),
+        ("file", json!("file:///callback")),
+        ("blob", json!("blob:https://console.test/id")),
+        ("fragment", json!("https://console.example.com/callback#")),
+        (
+            "credentials",
+            json!("https://user@console.example.com/callback"),
+        ),
+        ("plain-http", json!("http://console.example.com/callback")),
+        ("web-loopback", json!(REDIRECT)),
+        ("https-loopback", json!("https://127.0.0.1/callback")),
+        (
+            "default-web-port",
+            json!("https://console.example.com:443/callback"),
+        ),
+        ("web-custom", json!("test.console:/callback")),
+    ];
+    for (name, redirect) in cases {
+        let id = format!("{url}/{name}.json");
+        let mut doc = confidential(&id, &[]);
+        doc["redirect_uris"] = json!([WEB_REDIRECT, redirect]);
+        docs.lock()
+            .unwrap()
+            .insert(format!("{name}.json"), (200, doc.to_string()));
+        let refused = h.host.client(&id, now).await.unwrap_err();
+        assert_eq!(refused.error, "invalid_client_metadata", "{name}");
+        assert!(refused.description.contains("redirect_uri"), "{name}");
+    }
 }
 
 #[tokio::test]
@@ -713,7 +775,8 @@ async fn shows_an_app_as_its_metadata_names_it_and_serves_its_logo() {
     let logo = format!("{url}/files/logo.png");
     let id = put_client("rides", &logo);
     let (did, alice) = group(&h).await;
-    let app = App::new(&id);
+    let mut app = App::new(&id);
+    app.redirect_uri = WEB_REDIRECT;
     let named = json!({"clientId": id, "name": "Rides", "uri": format!("{url}/"), "logo": logo});
 
     // The approval page names it so.
