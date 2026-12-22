@@ -234,6 +234,12 @@ it (`docs/development.md`, The image). On a pull that changes the
 On a pull, `web`, `lexicons`, `e2e` and `docs` run only when it changes
 what they read; otherwise the pull does not list them.
 
+Beside the checks, Claude reviews each pull that is not a draft, a bot's
+or from a fork, at each push (`claude-review`), by what
+`.github/claude-review-prompt.md` says, and answers a comment that says
+`@claude` (`claude-mention`). It approves nothing. Settle what it finds
+before merging: fix it, or answer why not.
+
 ## Versioning
 
 A pull that changes what someone running a group, calling the host or

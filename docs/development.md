@@ -302,6 +302,16 @@ written (`.claude/hooks/format.mjs`).
 with the site's build is the `docs` check. `AGENTS.md` says what each
 workflow runs, and when.
 
+Claude also reviews each pull when it opens and at every push, through
+Bluesky's shared workflow
+([bluesky-social/.github](https://github.com/bluesky-social/.github)). It
+leaves a summary and comments on lines. It can't approve a pull or change
+its code. It skips drafts, bots' pulls and pulls from forks, so a
+maintainer reviews those without it. `.github/claude-review-prompt.md`
+says what a review looks for, and is read from the branch the pull merges
+into. If you can write to the repository, you can ask Claude something by
+saying `@claude` in a comment on a pull that isn't from a fork.
+
 ## Releasing
 
 The workspace has one version, in `Cargo.toml`, which `/xrpc/_health`
