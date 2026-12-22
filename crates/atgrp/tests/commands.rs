@@ -788,6 +788,14 @@ async fn moves_an_account_and_its_spaces_here_to_become_a_group() {
     )
     .await;
     assert!(said.contains("no move of"), "{said}");
+    // A key it is told to keep has to be one the account has.
+    let other = Keypair::generate(Curve::K256).public().did_key();
+    let said = fails(
+        &mover,
+        &["account", "import", &handle, "--keep-keys", &other],
+    )
+    .await;
+    assert!(said.contains("so it cannot be kept"), "{said}");
     // Asked for no address, it comes under its own label; started again at
     // another, it is brought under that one instead, and finished with the
     // code alone. The key its owner added stays unless told otherwise.
