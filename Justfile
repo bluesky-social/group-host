@@ -145,6 +145,17 @@ look-up *args:
     cd web && npm run lex
     node harness/look/look.mjs --up "$@"
 
+# A pull's pictures: a page as main's console draws it and as this
+# checkout's does, put on GitHub beside the branch, and the Markdown that
+# shows them, to paste in the pull's body (harness/pictures.mjs). It takes
+# what `look` takes: `just pictures /g/riders.groups.test --as alice`; and
+# `--new`, for what main has no page or button for.
+[positional-arguments]
+pictures *args:
+    {{cargo}} build -p group-host -p atgrp
+    cd web && npm run lex
+    node harness/pictures.mjs "$@"
+
 # The atgrp command.
 atgrp *args:
     {{cargo}} run -q -p atgrp -- {{args}}
