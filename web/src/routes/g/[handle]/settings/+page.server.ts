@@ -25,7 +25,6 @@ export const load: PageServerLoad = async (event) => {
     listed: listed(view),
     address: address ?? handle,
     pointing: checked?.ready ?? null,
-    domain: own ? handle : null,
     on: !!view.group.domain,
     host: event.url.hostname
   };

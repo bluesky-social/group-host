@@ -12,6 +12,7 @@ import {
   inboxWriters,
   joins,
   makeInbox,
+  pointing,
   signIn,
   signInDialog,
   signedInAs,
@@ -548,6 +549,53 @@ test("asking for a handle on a domain that doesn't point to the group yet", asyn
   ).toBeVisible();
   await expect(using.getByLabel('Domain')).toHaveValue('Hikers.test');
   await expect(name).toBeVisible();
+});
+
+test('taking a handle on its own domain, moving the group there, and going back', async () => {
+  const { did } = await fetch(
+    `${world.host}/xrpc/com.atproto.identity.resolveHandle?handle=hikers.groups.test`
+  ).then((r) => r.json());
+  const rows = page.locator('.handles > li');
+  const address = rows.filter({ hasText: 'Web address' });
+  await page.goto(url('/g/hikers.groups.test/settings'));
+  // At the address the host gave it, that is all there is to say.
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText('The address this host gave it.');
+  // Its domain naming it, the group takes it as its handle.
+  await pointing('hikers.test', { did });
+  await page.getByRole('button', { name: 'Use your own domain' }).click();
+  const using = page.getByRole('dialog', { name: 'Use your own domain' });
+  await using.getByLabel('Domain').fill('hikers.test');
+  await using.getByRole('button', { name: 'Use', exact: true }).click();
+  await page.waitForURL(url('/g/hikers.test/settings'));
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toContainText('hikers.test');
+  await expect(rows.first()).toContainText("The group's own domain.");
+  await expect(address).toContainText('The group is at hikers.groups.test for now.');
+  // It moves there only once the domain reaches this host.
+  await address.getByRole('button', { name: 'Move the group to hikers.test' }).click();
+  const moving = page.getByRole('dialog', { name: 'Move the group to your domain' });
+  await moving.getByRole('button', { name: 'Move', exact: true }).click();
+  await expect(moving).toContainText("hikers.test doesn't reach this host yet.");
+  await pointing('hikers.test', { did, reaches: true });
+  await moving.getByRole('button', { name: 'Move', exact: true }).click();
+  await expect(moving).toBeHidden();
+  const there = 'The group is at hikers.test. hikers.groups.test sends visitors there.';
+  await expect(address).toContainText(there);
+  await address.getByRole('button', { name: 'Move the group back to its address' }).click();
+  await expect(address).toContainText('The group is at hikers.groups.test for now.');
+  // The domain naming it no longer, its settings say so; and it goes back.
+  await pointing('hikers.test');
+  await page.reload();
+  await expect(rows.first()).toContainText('This domain no longer points to the group.');
+  await rows.first().getByRole('button', { name: "Go back to the group's address?" }).click();
+  await page
+    .getByRole('dialog', { name: "Go back to the group's address?" })
+    .getByRole('button', { name: 'Go back', exact: true })
+    .click();
+  await page.waitForURL(url('/g/hikers.groups.test/settings'));
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText('The address this host gave it.');
 });
 
 test('adding a rule, and taking it away', async () => {
