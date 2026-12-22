@@ -661,6 +661,15 @@ pub const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE space_writer ADD COLUMN held INTEGER NOT NULL DEFAULT 0;
 ",
+    // A group the host's operators have taken down, apart from one its own
+    // stewards switched off, which they may switch back on.
+    "
+    CREATE TABLE host_takedown (
+        did TEXT PRIMARY KEY REFERENCES account (did),
+        at INTEGER NOT NULL,
+        by TEXT NOT NULL
+    );
+",
 ];
 
 /// The host's own tables, migrated with atproto-sqlite's stores in one
@@ -825,6 +834,10 @@ const OWN_SPACE_HOLDING: &str = "SELECT did FROM space_record WHERE path = ?2 AN
 const DEACTIVATE: &str = "INSERT INTO deactivation (did, at, by, stewards) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (did) DO NOTHING";
 const DEACTIVATION: &str = "SELECT at, by, stewards FROM deactivation WHERE did = ?1";
 const ACTIVATE: &str = "DELETE FROM deactivation WHERE did = ?1";
+const TAKE_DOWN: &str =
+    "INSERT INTO host_takedown (did, at, by) VALUES (?1, ?2, ?3) ON CONFLICT (did) DO NOTHING";
+const RESTORE: &str = "DELETE FROM host_takedown WHERE did = ?1";
+const OFF: &str = "SELECT EXISTS (SELECT 1 FROM host_takedown WHERE did = ?1), EXISTS (SELECT 1 FROM deactivation WHERE did = ?1)";
 /// What goes with an account, in an order its references allow.
 const FORGET_ACCOUNT: &[&str] = &[
     "DELETE FROM atproto_mcp_connection WHERE json_extract(connection, '$.app.group') = ?1",
@@ -845,6 +858,7 @@ const FORGET_ACCOUNT: &[&str] = &[
     "DELETE FROM index_record WHERE space IN (SELECT uri FROM space WHERE authority = ?1)",
     "DELETE FROM index_repo WHERE space IN (SELECT uri FROM space WHERE authority = ?1)",
     "DELETE FROM deactivation WHERE did = ?1",
+    "DELETE FROM host_takedown WHERE did = ?1",
     "DELETE FROM site_domain WHERE did = ?1",
     "DELETE FROM address WHERE did = ?1",
     "DELETE FROM outbox WHERE repo = ?1",
@@ -1068,6 +1082,26 @@ pub struct Deactivation {
     pub at: i64,
     pub by: String,
     pub stewards: Vec<String>,
+}
+
+/// Why an account here is off: read by nobody, and written as by nobody.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Off {
+    /// The host's operators took it down, whether its stewards switched it
+    /// off too or not: only they bring it back.
+    TakenDown,
+    /// Its stewards switched it off, or it is moving.
+    Deactivated,
+}
+
+impl Off {
+    /// The status a PDS gives an account that is off so.
+    pub fn status(self) -> &'static str {
+        match self {
+            Off::TakenDown => "takendown",
+            Off::Deactivated => "deactivated",
+        }
+    }
 }
 
 /// A record in the host's index of a space: when it was indexed, in
@@ -2675,6 +2709,43 @@ impl Store {
             by,
             stewards: serde_json::from_str(&stewards).expect("stewards the host wrote"),
         }))
+    }
+
+    /// Whether `did` is off, and why: taken down before switched off.
+    pub fn off(&self, did: &str) -> Result<Option<Off>> {
+        let conn = self.conn();
+        let found = conn.query_row(OFF, [did], |r| Ok((r.get(0)?, r.get(1)?)));
+        Ok(match found? {
+            (true, _) => Some(Off::TakenDown),
+            (false, true) => Some(Off::Deactivated),
+            (false, false) => None,
+        })
+    }
+
+    /// Takes `did` down, by the operator `by` at `at`, with `events`:
+    /// `false` if it is down already.
+    pub fn take_down(&self, did: &str, at: i64, by: &str, events: &[Event]) -> Result<bool> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        if tx.execute(TAKE_DOWN, params![did, at, by])? == 0 {
+            return Ok(false);
+        }
+        sequence(&tx, did, events)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Brings `did` back from being taken down, with `events`: `false` if
+    /// it was not down.
+    pub fn restore(&self, did: &str, events: &[Event]) -> Result<bool> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        if tx.execute(RESTORE, [did])? == 0 {
+            return Ok(false);
+        }
+        sequence(&tx, did, events)?;
+        tx.commit()?;
+        Ok(true)
     }
 
     /// Forgets `did`: its account, its repos, its spaces and what the host

@@ -67,7 +67,7 @@ export const load: PageServerLoad = async (event) => {
       ).apps
     : null;
   const invited =
-    viewer && !viewer.member && !view.group.deactivated
+    viewer && !viewer.member && !view.group.deactivated && !view.group.takenDown
       ? (
           await xrpc<typeof getActorInvites.main>(event, 'org.atgrp.internal.getActorInvites', {
             group

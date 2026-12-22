@@ -484,6 +484,10 @@ pub const METHODS: &[(&str, ::atproto::lex::MethodKind)] = &[
         ::atproto::lex::MethodKind::Procedure,
     ),
     (
+        "org.atgrp.internal.restoreGroup",
+        ::atproto::lex::MethodKind::Procedure,
+    ),
+    (
         "org.atgrp.internal.revokeAppPassword",
         ::atproto::lex::MethodKind::Procedure,
     ),
@@ -501,6 +505,10 @@ pub const METHODS: &[(&str, ::atproto::lex::MethodKind)] = &[
     ),
     (
         "org.atgrp.internal.startAccountMove",
+        ::atproto::lex::MethodKind::Procedure,
+    ),
+    (
+        "org.atgrp.internal.takeDownGroup",
         ::atproto::lex::MethodKind::Procedure,
     ),
     (
@@ -704,11 +712,13 @@ pub fn lexicons() -> &'static ::atproto::lexicon::Lexicons {
                 org::atgrp::internal::redeem_invite_code::LEXICON,
                 org::atgrp::internal::remove_founder::LEXICON,
                 org::atgrp::internal::remove_recovery_key::LEXICON,
+                org::atgrp::internal::restore_group::LEXICON,
                 org::atgrp::internal::revoke_app_password::LEXICON,
                 org::atgrp::internal::revoke_connected_app::LEXICON,
                 org::atgrp::internal::revoke_group_token::LEXICON,
                 org::atgrp::internal::search_actors::LEXICON,
                 org::atgrp::internal::start_account_move::LEXICON,
+                org::atgrp::internal::take_down_group::LEXICON,
                 org::atgrp::internal::update_group_handle::LEXICON,
                 org::atgrp::invite::LEXICON,
                 org::atgrp::labeler::LEXICON,

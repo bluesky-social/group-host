@@ -12,6 +12,7 @@
   import Section from '#lib/molecules/Section.svelte';
   import Standing from '#lib/molecules/Standing.svelte';
   import SwitchedOff from '#lib/molecules/SwitchedOff.svelte';
+  import TakenDown from '#lib/molecules/TakenDown.svelte';
   import { image } from '#lib/images.ts';
   import GroupPage from '#lib/templates/GroupPage.svelte';
   import Welcome from '#lib/templates/Welcome.svelte';
@@ -77,7 +78,9 @@
         {/if}
       </GroupCard>
     {/snippet}
-    {#if g.deactivated}
+    {#if g.takenDown}
+      <TakenDown />
+    {:else if g.deactivated}
       <SwitchedOff steward={g.viewer?.steward ?? false} />
     {:else}
       {#if !member}

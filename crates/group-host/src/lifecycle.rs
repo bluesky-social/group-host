@@ -1,41 +1,75 @@
-//! An account switched off, back on, and deleted, as a PDS does to an
-//! account, and the relays told of each.
+//! An account switched off, back on, taken down, and deleted, as a PDS
+//! does to an account, and the relays told of each.
 //!
 //! While it is off, nothing reads its repos or its spaces and nothing
 //! writes as it; who may switch it back on is kept with it, as nothing
-//! can read its memberships to say. Deleted, it is gone from the host, and
-//! its DID ended in the directory.
+//! can read its memberships to say. Taken down by the host's operators it
+//! is off the same way, but only they bring it back, and as it was: one
+//! its stewards had switched off is still off. Deleted, it is gone from
+//! the host, and its DID ended in the directory.
 
 use crate::Host;
 use crate::repo::{account_status, identity};
-use crate::store::Deactivation;
+use crate::store::{Deactivation, Off};
 use crate::time::now_millis;
 use crate::xrpc::internal;
 use anyhow::{Context, Result};
 use atproto_server::Error;
 use axum::http::StatusCode;
 
-/// The refusal of a repo whose account is switched off.
-pub fn deactivated(did: &str) -> Error {
-    Error::new(
-        StatusCode::BAD_REQUEST,
-        "RepoDeactivated",
-        format!("{did} is deactivated"),
-    )
+/// The refusal of a repo whose account is off, by why.
+fn refusal(did: &str, off: Off) -> Error {
+    let (name, why) = match off {
+        Off::TakenDown => ("RepoTakendown", "has been taken down"),
+        Off::Deactivated => ("RepoDeactivated", "is deactivated"),
+    };
+    Error::new(StatusCode::BAD_REQUEST, name, format!("{did} {why}"))
 }
 
 impl Host {
-    /// How `did` was switched off, if it is.
+    /// How `did`'s stewards switched it off, if they did.
     pub fn deactivation(&self, did: &str) -> Result<Option<Deactivation>, Error> {
         self.store.deactivation(did).map_err(internal)
     }
 
-    /// Refuses `did` if it is switched off.
+    /// Whether `did` is off, and why.
+    pub fn off(&self, did: &str) -> Result<Option<Off>, Error> {
+        self.store.off(did).map_err(internal)
+    }
+
+    /// Refuses `did` if it is off.
     pub fn active(&self, did: &str) -> Result<(), Error> {
-        match self.deactivation(did)? {
-            Some(_) => Err(deactivated(did)),
+        match self.off(did)? {
+            Some(off) => Err(refusal(did, off)),
             None => Ok(()),
         }
+    }
+
+    /// Refuses `did` if the host's operators took it down, which its
+    /// stewards can't change.
+    pub fn not_taken_down(&self, did: &str) -> Result<(), Error> {
+        match self.off(did)? {
+            Some(Off::TakenDown) => Err(refusal(did, Off::TakenDown)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Takes `did` down, by the operator `by`: `false` if it was down.
+    pub fn take_down(&self, did: &str, by: &str) -> Result<bool> {
+        let events = [account_status(did, Some(Off::TakenDown.status()))];
+        let done = self.store.take_down(did, now_millis(), by, &events)?;
+        self.announce();
+        Ok(done)
+    }
+
+    /// Brings `did` back from being taken down, still off if its stewards
+    /// had switched it off: `false` if it was not down.
+    pub fn restore(&self, did: &str) -> Result<bool> {
+        let off = self.store.deactivation(did)?;
+        let status = off.map(|_| Off::Deactivated.status());
+        let done = self.store.restore(did, &[account_status(did, status)])?;
+        self.announce();
+        Ok(done)
     }
 
     /// Switches `did` off, by `by`, for `stewards` to switch back on:

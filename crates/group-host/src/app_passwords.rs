@@ -169,7 +169,7 @@ impl Host {
     async fn session_view(&self, group: &str, access: &str, refresh: &str) -> Result<Value, Error> {
         let handle = group_of(self, group)?;
         let doc = self.plc.document(group).await.ok();
-        let active = self.deactivation(group)?.is_none();
+        let off = self.off(group)?;
         let mut out = json!({
             "accessJwt": access,
             "refreshJwt": refresh,
@@ -177,13 +177,13 @@ impl Host {
             "handle": handle,
             // A group has no email: nothing for an app to confirm.
             "emailConfirmed": false,
-            "active": active,
+            "active": off.is_none(),
         });
         if let Some(doc) = doc {
             out["didDoc"] = doc;
         }
-        if !active {
-            out["status"] = json!("deactivated");
+        if let Some(off) = off {
+            out["status"] = json!(off.status());
         }
         Ok(out)
     }

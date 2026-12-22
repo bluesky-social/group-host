@@ -221,6 +221,26 @@ leaves a DID with a steward's recovery key for them
 on their own PDSes, and MCP clients may switch a group off but never
 delete it ([MCP](mcp.md)).
 
+## Taken down by the host
+
+An operator (`HOST_ADMINS`) can stop a group its own admins wouldn't,
+with `takeDownGroup` (`atgrp admin group takedown`). It's off then as one
+switched off is, but its refusals say `RepoTakendown`, and relays are
+told `status: takendown`. A steward can't switch it on or off, and only
+an operator brings it back, with `restoreGroup`.
+
+The host keeps the two apart, so nothing is lost either way. A group its
+stewards had switched off before it was taken down is still switched off
+once it's restored. Nothing it holds is deleted, and its members'
+posts are on their own PDSes, where the host can't reach them. An app
+reading its spaces gets no new credential, and the one it holds lapses
+within ten minutes.
+
+Its stewards may still move it to another host
+([moving](moving.md#moving-a-group-to-another-host)) or delete it, as an account
+a PDS takes down may leave. The host logs who took a group down or
+restored it.
+
 ## Changing its about record, rules and pictures
 
 `about`, `config` and the labeler live only at `self` and are never
