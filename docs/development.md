@@ -120,6 +120,10 @@ group addresses are. Install Chromium with
 name under `group-host.internal` is this machine. A failed flow leaves
 its trace and a picture under `target/e2e/results`.
 
+`harness/domains.mjs` stands in for the DNS of groups' own domains: a
+flow says which group a domain names, and whether it reaches the host,
+and the host asks there (`HANDLE_RESOLVERS`, `DOMAIN_CHECK_AT`).
+
 After going to a console page, each flow waits until the page has
 hydrated (the root layout sets `data-hydrated` on `<html>`). That's
 because hydration puts back a field filled before it.
