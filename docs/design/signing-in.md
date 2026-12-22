@@ -229,7 +229,10 @@ no deployed server takes a client, so the console runs as one for
 development, against a stand-in server: on `http` at a loopback address
 it serves metadata that server reads over `http`, at a local name on
 `https` (under `test`, say) metadata for local names, and on `http`
-under any other name none at all.
+under any other name none at all. The client id is
+`/oauth-client-metadata.json` on the console, the one path for which the
+reference server's consent page shows a hostname in place of a URL, if
+the console is at its scheme's own port.
 
 A sign-in under way is kept in the database by its `state`, so any
 process can answer the callback. The browser holds that `state` in a

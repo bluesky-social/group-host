@@ -35,12 +35,20 @@ const localized: Handle = ({ event, resolve }) => {
 /**
  * What is the group host's, asked of this site, is asked of the host,
  * cookies and all, and its answer, its redirects and the cookies it sets
- * among it, is the browser's: signing in and out (`/console/*`), and its
+ * among it, is the browser's: signing in and out (`/console/*`), the
+ * metadata it signs people in under (`/oauth-client-metadata.json`), its
  * methods and OAuth, which a page asks from the browser once it is there,
  * and the images it serves for a page to draw, as `vite dev` hands them
  * on.
  */
-const HOSTS = ['/console/', '/xrpc/', '/oauth/', '/.well-known/', '/img/'];
+const HOSTS = [
+  '/console/',
+  '/oauth-client-metadata.json',
+  '/xrpc/',
+  '/oauth/',
+  '/.well-known/',
+  '/img/'
+];
 
 export const handle: Handle = async ({ event, resolve }) => {
   if (!HOSTS.some((p) => event.url.pathname.startsWith(p))) return localized({ event, resolve });
