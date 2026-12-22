@@ -81,12 +81,13 @@ Details:
 
 Any did:plc account on any PDS can become a group here, keeping its
 DID. A did:web account can't (`NotPlc`), since its document lives on
-its own domain. This is ordinary
-[account migration](https://atproto.com/guides/account-migration). A
-`createAccount` service token shows the account's server consents, and
-that server signs the PLC operation once its owner confirms an emailed
-code. Only someone allowed to start groups may bring one, and never
-their own account.
+its own domain, and the console says so as you sign in to one. This is
+ordinary [account migration](https://atproto.com/guides/account-migration).
+The account's server gives this host a `createAccount` service token to
+show it consents, and the token has to be for the account you signed in
+to. That server also signs the PLC operation, once its owner confirms an
+emailed code. Only someone allowed to start groups may bring an account,
+and never their own.
 
 The host makes the account switched off with its own keys, then copies
 the files and the repo, checked against the account's current key. A

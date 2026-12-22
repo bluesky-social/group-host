@@ -85,7 +85,7 @@ fn upstream(why: impl Display) -> Error {
     )
 }
 
-fn not_plc() -> Error {
+pub(crate) fn not_plc() -> Error {
     refused(
         "NotPlc",
         "only a did:plc account can move here: a did:web one is repointed on its own domain",
@@ -431,7 +431,7 @@ impl Host {
 
 /// The account a token is the word of, for moving it here: its own
 /// token, signed with its key, for this host and `createAccount`.
-async fn proof(host: &Host, jwt: &str) -> Result<String, Error> {
+pub(crate) async fn proof(host: &Host, jwt: &str) -> Result<String, Error> {
     let bad = |why: &str| refused("InvalidToken", format!("not the account's token: {why}"));
     let (_, claims) = service_auth::parts(jwt).map_err(|e| bad(e.message()))?;
     let did = claims.account().to_string();
@@ -500,8 +500,8 @@ pub async fn import_account(
 ) -> Result<import_account::Output, Error> {
     let address = input.address.as_deref();
     let keep = kept(input.keep_keys);
-    let begun = host.begin_import(&me, &input.service_jwt, address, &keep);
-    let begun = begun.await?;
+    let did = proof(&host, &input.service_jwt).await?;
+    let begun = host.begin_import(&me, did, address, &keep).await?;
     let did = begun.copying.did.as_str();
     let started = host.copy_begun(&begun).await;
     // Nothing half copied stays.
@@ -553,20 +553,19 @@ impl Host {
         Ok(keys)
     }
 
-    /// Begins moving the account `jwt` is the word of here, for `me`, at
-    /// `address` if asked, keeping `keep` of its rotation keys: all that
-    /// can refuse it before it is copied, and its account here, switched
-    /// off, for [`Host::copy_begun`] to fill. The caller says once its copy
-    /// is whole (`import_copied`).
+    /// Begins moving `did`, an account whose word it is ([`proof`]), here,
+    /// for `me`, at `address` if asked, keeping `keep` of its rotation
+    /// keys: all that can refuse it before it is copied, and its account
+    /// here, switched off, for [`Host::copy_begun`] to fill. The caller
+    /// says once its copy is whole (`import_copied`).
     pub(crate) async fn begin_import(
         &self,
         me: &str,
-        jwt: &str,
+        did: String,
         address: Option<&str>,
         keep: &[String],
     ) -> Result<Begun, Error> {
         self.founding(me)?;
-        let did = proof(self, jwt).await?;
         if did == me {
             return Err(refused(
                 "SameAccount",

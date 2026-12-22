@@ -32,6 +32,8 @@ const BRIEFLY: std::time::Duration = std::time::Duration::from_millis(10);
 const PHOTO: &[u8] = &[9, 8, 7];
 const LOST: &[u8] = b"lost";
 const CODE: &str = "plc-code-1";
+/// An account there whose document is its own domain's.
+const WEB: &str = "did:web:harbor.test";
 
 /// Both the PDS the account and the person moving it live on and its
 /// authorization server: it approves at once, for whichever DID a sign-in
@@ -68,6 +70,9 @@ struct Old {
     refuse_refresh: Mutex<Option<&'static str>>,
     /// Whether it asks for a DPoP nonce without giving one.
     nonceless: Mutex<bool>,
+    /// The account, and its key, it gives the word of instead of the one
+    /// asked for.
+    speaks_for: Mutex<Option<(String, Keypair)>>,
     /// The move to forget as it refreshes a session: one cancelled
     /// meanwhile.
     ends_move: Mutex<Option<(group_host::store::Store, String)>>,
@@ -342,8 +347,10 @@ async fn xrpc(
         "com.atproto.server.getServiceAuth" => {
             assert_eq!(q["lxm"], "com.atproto.server.createAccount");
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-            let claims = Claims::new(&did, &q["aud"], Some(&q["lxm"]), now, 60);
-            Json(json!({"token": service_auth::sign(&old.key(), &claims)})).into_response()
+            let other = old.speaks_for.lock().unwrap().clone();
+            let (iss, key) = other.unwrap_or_else(|| (did, old.key()));
+            let claims = Claims::new(&iss, &q["aud"], Some(&q["lxm"]), now, 60);
+            Json(json!({"token": service_auth::sign(&key, &claims)})).into_response()
         }
         // Two pages: the forum and an empty space of its own, then the
         // calendar of someone else's it writes in, and one that is no
@@ -513,11 +520,18 @@ async fn through(h: &Running, path: &str, who: &str, cookie: Option<&str>) -> re
         .unwrap()
 }
 
+/// The document of the account there that is a did:web.
+async fn web_document(State(old): State<Arc<Old>>) -> Json<Json_> {
+    let pds = json!({"id": "#atproto_pds", "type": "AtprotoPersonalDataServer", "serviceEndpoint": old.base()});
+    Json(json!({"id": WEB, "service": [pds]}))
+}
+
 async fn world() -> World {
     let old = Arc::new(Old::default());
     *old.first_lasts.lock().unwrap() = 3600;
     *old.spaces.lock().unwrap() = true;
     let router = Router::new()
+        .route("/.well-known/did.json", get(web_document))
         .route("/.well-known/oauth-protected-resource", get(resource))
         .route("/.well-known/oauth-authorization-server", get(server))
         .route("/par", post(par))
@@ -528,7 +542,13 @@ async fn world() -> World {
         .with_state(old.clone());
     let url = serve(router).await;
     *old.base.lock().unwrap() = url.clone();
-    let h = start_reachable(&[("HANDLE_RESOLVERS", &url)]).await;
+    let hosts = format!("harbor.test={}", url.strip_prefix("http://").unwrap());
+    let vars = [
+        ("HANDLE_RESOLVERS", url.as_str()),
+        ("DID_WEB_SCHEME", "http"),
+        ("DID_WEB_HOSTS", &hosts),
+    ];
+    let h = start_reachable(&vars).await;
     let (did, key, rotation, last) = plc_account(&h, &url, "harbor.old.test").await;
     *old.did.lock().unwrap() = did.clone();
     *old.key.lock().unwrap() = Some(key);
@@ -918,6 +938,37 @@ async fn leaves_someone_elses_move_of_the_account_alone() {
     assert!(store.account(&w.did).unwrap().is_some());
     let pending = store.pending_import(&w.did).unwrap().unwrap();
     assert_eq!((pending.founder, pending.copied), (w.person, true));
+}
+
+#[tokio::test]
+async fn refuses_a_token_for_another_account_than_the_one_signed_in_to() {
+    let w = world().await;
+    w.sign_in_to_move().await;
+    // Its server answers with the word of another account it holds.
+    let (other, key, ..) = plc_account(&w.h, &w.old.base(), "quay.old.test").await;
+    *w.old.speaks_for.lock().unwrap() = Some((other.clone(), key));
+    let said = w.call("startAccountMove", Some(json!({}))).await;
+    assert_eq!(error(&said), (502, "UpstreamFailure"), "{}", said.1);
+    let store = &w.h.host.store;
+    assert!(store.account(&other).unwrap().is_none());
+    assert!(store.account(&w.did).unwrap().is_none());
+    // Nothing is held by it: with its own word, it moves.
+    *w.old.speaks_for.lock().unwrap() = None;
+    let (status, moving) = w.copied(json!({})).await;
+    assert_eq!((status, &moving["started"]), (200, &json!(true)));
+}
+
+#[tokio::test]
+async fn an_account_that_can_never_move_here_is_not_signed_in_to() {
+    let w = world().await;
+    let back = through(&w.h, "/console/move/login", WEB, Some(&w.cookie)).await;
+    assert_eq!(back.status(), 400);
+    let said = back.text().await.unwrap();
+    assert!(
+        said.contains("only a did:plc account can move here"),
+        "{said}"
+    );
+    assert_eq!(w.call("getAccountMove", None).await, (200, json!({})));
 }
 
 #[tokio::test]

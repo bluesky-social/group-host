@@ -80,7 +80,7 @@
         },
         {
           "name": "UpstreamFailure",
-          "description": "The account's server failed, or refused its token for this host."
+          "description": "The account's server failed, refused its token for this host, or gave one for another account."
         },
         {
           "name": "SignInAgain",

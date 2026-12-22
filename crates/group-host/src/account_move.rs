@@ -39,7 +39,7 @@ use crate::api::{ANSWER_AT_MOST, REPO_AT_MOST};
 use crate::config::Config;
 use crate::copies::Copying;
 use crate::group_api::Member;
-use crate::import::{Begun, kept};
+use crate::import::{Begun, kept, not_plc, proof};
 use crate::migration::creds;
 use crate::schema::org::atgrp::internal::{
     cancel_account_move, finish_account_move, get_account_move, start_account_move,
@@ -215,6 +215,10 @@ pub(crate) async fn arrived(
         return Err(Error::forbidden("sign in to the console again first"));
     }
     let did = arrived.session.did.as_str();
+    // One that can never move here is said so now, before it is kept.
+    if !did.starts_with("did:plc:") {
+        return Err(not_plc());
+    }
     let before = store.keep_move(&mover, did, now_millis());
     if let Some(before) = before.map_err(internal)? {
         give_back(oauth, &before).await;
@@ -506,8 +510,17 @@ pub async fn start_account_move(
     };
     let nsid = "com.atproto.server.getServiceAuth";
     let token = host.as_moving((&m.did, nsid, ANSWER_AT_MOST), ask).await?;
+    // Its server's word, which may be of any account it has the key of:
+    // only the one signed in to moves.
+    let did = proof(&host, &token).await?;
+    if did != m.did {
+        return Err(upstream(format!(
+            "{nsid}: a token for {did}, not {}",
+            m.did
+        )));
+    }
     let (address, keep) = (input.address.as_deref(), kept(input.keep_keys));
-    let begun = host.begin_import(&me, &token, address, &keep).await?;
+    let begun = host.begin_import(&me, did, address, &keep).await?;
     let answer = json!({
         "did": m.did,
         "handle": begun.plan.handle,
