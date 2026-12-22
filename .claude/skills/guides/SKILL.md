@@ -100,7 +100,7 @@ path, and facts about it, one a line, tagged:
 A section headed Odd lists what looks wrong in a picture: broken
 layout, a string against the ui skill's house rules, a step that dead
 ends. Those are fixed in the console (the ui skill) or filed as issues
-(`knotless issue create`), never written around in a guide.
+(`gh issue create`), never written around in a guide.
 
 ## 2. Context
 

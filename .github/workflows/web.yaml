@@ -1,0 +1,62 @@
+# The console's checks, as `just lint` runs them: that it, the harness,
+# the docs site and the examples are formatted as `just fmt` leaves them
+# (oxfmt), that each component uses only its own layer and those below
+# (harness/layers.mjs), that every dialog's title is its own fixed words
+# (harness/dialogs.mjs), that every word a page shows is a message
+# (harness/strings.mjs), and svelte-check, which fails on any warning;
+# then the build, and that each example app still types against the
+# lexicons.
+name: web
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main, "feature/*"]
+    paths:
+      - web/**
+      - lexicons/**
+      - harness/**
+      - docs-site/**
+      - examples/**
+      - .oxfmtrc.json
+      - .github/workflows/web.yaml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            examples/read-a-group/package-lock.json
+            examples/join-a-group/package-lock.json
+      - name: packages
+        run: cd web && npm ci --no-audit --no-fund
+      - name: format
+        run: web/node_modules/.bin/oxfmt --check web harness docs-site examples
+      - name: layers
+        run: node harness/layers.mjs
+      - name: dialogs
+        run: node harness/dialogs.mjs
+      - name: strings
+        run: node harness/strings.mjs
+      - name: svelte-check
+        run: cd web && npm run check
+      - name: build
+        run: cd web && npm run build
+      - name: read-a-group
+        run: cd examples/read-a-group && npm ci --no-audit --no-fund && npm run check
+      - name: join-a-group
+        run: cd examples/join-a-group && npm ci --no-audit --no-fund && npm run check

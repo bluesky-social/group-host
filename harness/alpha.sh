@@ -10,7 +10,7 @@ set -eu
 ATPROTO_COMMIT=1f510f8e36a973f6fd055da349b586918805ae66
 BUILD=2
 dir=/opt/atproto
-export PATH="/opt/node/bin:$dir/.bin:$PATH" COREPACK_ENABLE_DOWNLOAD_PROMPT=0 COREPACK_HOME="$dir/.corepack"
+export PATH="$dir/.bin:$PATH" COREPACK_ENABLE_DOWNLOAD_PROMPT=0 COREPACK_HOME="$dir/.corepack"
 
 if [ "$(cat "$dir/.built" 2>/dev/null)" != "$ATPROTO_COMMIT $BUILD" ]; then
   mkdir -p "$dir"

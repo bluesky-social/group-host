@@ -56,7 +56,7 @@ tagged:
 - `[DOC WRONG]` a page says something the code contradicts: give both
 
 A section headed Quirks lists what looks like a bug, with file and line.
-Those are filed as issues (`knotless issue create`), not written up as
+Those are filed as issues (`gh issue create`), not written up as
 design. Drop `[doc]` facts the code does not bear out.
 
 ## 2. Context

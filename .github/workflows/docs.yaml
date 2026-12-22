@@ -1,0 +1,67 @@
+# The docs, as `just docs` checks them: every relative link and anchor
+# lands (harness/docs.mjs), and the site docs-site/ makes of them builds.
+# On a push to main, the site is deployed to the repository's GitHub Pages,
+# https://bluesky-social.github.io/group-host/.
+name: docs
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main, "feature/*"]
+    paths:
+      - docs/**
+      - README.md
+      - AGENTS.md
+      - harness/docs.mjs
+      - harness/shots.mjs
+      - docs-site/**
+      - lexicons/**
+      - web/src/tokens.css
+      - .github/workflows/docs.yaml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: docs-site/package-lock.json
+      - name: packages
+        run: cd docs-site && npm ci --no-audit --no-fund
+      - name: links
+        run: node harness/docs.mjs
+      - name: site
+        run: cd docs-site && npm run build
+      - uses: actions/upload-pages-artifact@v5
+        if: github.event_name == 'push'
+        with:
+          path: docs-site/dist
+
+  deploy:
+    if: github.event_name == 'push'
+    needs: docs
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    # One at a time, none cut off.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - uses: actions/deploy-pages@v5
+        id: deploy

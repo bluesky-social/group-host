@@ -7,8 +7,8 @@ import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const content = join(here, 'src/content/docs');
-/** Where a file outside docs/ is read: the repository's pages on knotless.dev. */
-export const REPO = 'https://knotless.dev/chadtmiller.com/group-host';
+/** Where a file outside docs/ is read: the repository's pages on GitHub. */
+export const REPO = 'https://github.com/bluesky-social/group-host';
 
 export const walk = (node, visit) => {
   visit(node);

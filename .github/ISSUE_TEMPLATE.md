@@ -12,10 +12,8 @@
 ## How to see it
 
 <!-- Steps someone else can follow, from a fresh login if they can, and
-     the repository, pull or run's URI. This matters most and is the
-     hardest part to give: say which steps you are unsure of. A pull or
-     issue of this repository named by its bare at:// URI, not in
-     `code`, shows as a link with its title. -->
+     a link to the pull or run if it is one's. This matters most and is
+     the hardest part to give: say which steps you are unsure of. -->
 
 ## What you expected
 
