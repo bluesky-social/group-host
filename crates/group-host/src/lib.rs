@@ -3,7 +3,6 @@
 //! `org.atgrp.*` methods that run a group. `docs/design/README.md`
 //! says how it is built and what is still to come.
 
-pub mod account_labels;
 pub mod account_move;
 pub mod actor_search;
 pub mod actors;

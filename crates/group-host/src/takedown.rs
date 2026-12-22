@@ -115,7 +115,7 @@ pub const HOLD_EVERY: Duration = Duration::from_secs(60);
 /// so often.
 pub async fn holding(host: Arc<Host>, every: Duration) {
     loop {
-        let held = host.hold_every_space().await;
+        let held = host.hold_every_space();
         tracing::debug!(?held, "held out the writers taken down");
         tokio::time::sleep(every).await;
     }
@@ -137,7 +137,7 @@ impl Host {
     /// Holds out of the writers of `space`, one of `group`'s, each it has
     /// taken down there, and lets back in each it no longer has, telling
     /// the space's syncers.
-    async fn hold_writers(&self, group: &str, space: &str) -> Result<()> {
+    fn hold_writers(&self, group: &str, space: &str) -> Result<()> {
         let out = self.kept_out(group, space)?;
         for writer in self.store.writers(space, None, u32::MAX)? {
             let (did, held) = (&writer.did, out.contains(&writer.did));
@@ -152,7 +152,6 @@ impl Host {
                 false => repo_write(did, rev, data, &space_rev, prev),
             };
             self.forward(space, update, space_rev);
-            self.copy_labels_of(group, space, did).await?;
         }
         Ok(())
     }
@@ -160,23 +159,23 @@ impl Host {
     /// Brings the writers held out to `group`'s labels, as one was written
     /// or deleted in its space `labelled`: there, or in every space of the
     /// group for one in its members space.
-    pub(crate) async fn hold_labelled(&self, group: &str, labelled: &str) -> Result<()> {
+    pub(crate) fn hold_labelled(&self, group: &str, labelled: &str) -> Result<()> {
         let spaces = match labelled == members_space(group) {
             true => self.store.spaces_of(group)?,
             false => vec![labelled.to_string()],
         };
         for space in &spaces {
-            self.hold_writers(group, space).await?;
+            self.hold_writers(group, space)?;
         }
         Ok(())
     }
 
     /// Brings the writers held out of every space here to its group's
     /// labels, but a group's switched off, whose wait until it is on.
-    pub async fn hold_every_space(&self) -> Result<()> {
+    pub fn hold_every_space(&self) -> Result<()> {
         for (space, group) in self.store.every_space()? {
             if self.active(&group).is_ok() {
-                self.hold_writers(&group, &space).await?;
+                self.hold_writers(&group, &space)?;
             }
         }
         Ok(())

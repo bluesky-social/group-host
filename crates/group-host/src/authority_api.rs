@@ -231,7 +231,7 @@ pub(crate) async fn notify_repo_update(
     if !may.await? {
         return Err(forbidden("the repo may not write in this space"));
     }
-    let kept = host.record_writer(uri, repo, rev, data).await;
+    let kept = host.record_writer(uri, repo, rev, data);
     kept.map_err(internal)?;
     Ok(())
 }

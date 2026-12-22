@@ -120,25 +120,15 @@ A space's archive (`exportSpaceMeta`, and a group's move) leaves out the
 writers taken down, as `listWriters` does. After a move, one whose
 takedown is lifted is back in the space once they next post there.
 
-## An account's label where it writes
+## Other labels on an account
 
-An app reading one of the group's spaces sees only the labels in that
-space, and labels pointing across spaces are ignored ([Moderating
-spaces](https://atproto.com/guides/moderating-spaces)). So a label short
-of a takedown on an account, in the members space, wouldn't reach an app
-reading another space either.
-
-The host copies such a label where the account writes. A label of
-atproto's own values but `!takedown` (`!hide`, …) on an account, written
-in the members space, is kept as the group's in each other space of the
-group whose writers include the account, under the same key. When the
-label changes or is deleted, so are its copies. An account that starts
-writing in a space later gets the copies there then, and one taken down
-has none until it's back. The copies are the host's doing, not a
-moderator's, so the queue has only the label in the members space. A
-value the group defines stays in the members space, since only members
-read the labeler that says what it means. A label the group writes in
-another space itself is its own, and the host never changes it.
+Only a takedown leaves the members space this way. Any other label on an
+account written there, `!hide` included, stays there, so an app that
+can't read the members space doesn't see it. The host doesn't copy it
+into the spaces the account posts in, since that would publish a label
+about a person with no agreed meaning for apps to follow. A moderator can
+still write one in another space themselves, for the apps that read it
+there.
 
 ## The queue
 
