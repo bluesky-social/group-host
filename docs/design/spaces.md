@@ -101,13 +101,13 @@ Only the group's own meta and members spaces must stay under
 
 The group calls atproto's `createSpace`, `updateSpace`, `deleteSpace`,
 `getSpace` and `listSpaces`, through an app signed in as the group
-([signing in](signing-in.md)) or a token from `getGroupAuth`. The
-session's scope must hold the `manage=` operation, and the member's
-roles must allow it at that moment. Making a space needs
-`space.create`. Changing one needs `space.configure` or
-`manage=update` in its policy, and ending one `space.delete` or
-`manage=delete`. `getSpace` and `listSpaces` show a space to a session
-whose scope reads it, for a member who reads it or may change it.
+([signing in](signing-in.md)) or a token from `getGroupAuth`.
+The session's scope and the member's current role grants must cover
+the space's type, authority and key for the requested `manage=` operation.
+A role grant can authorize creation, updating or deletion. A space's
+policy can grant updating or deletion of that space. `getSpace` and
+`listSpaces` show a space to a session whose scope reads it, for a member
+who reads it or may change it.
 Another account's space is never the group's to change or read this
 way: once the scope reaches it, it's refused `NotAuthorized`, before
 the space is looked for. The API reference lists the methods.
@@ -116,8 +116,14 @@ Making a space is all or nothing, so if its policy can't be published,
 the host ends it again. `updateSpace` replaces the policy whole, then
 removes writers who may no longer write and stops apps whose member no
 longer reads. A caller can't grant more than they hold. They change
-grants only of roles they can assign, add only permissions they hold,
-and give `read`, `write` or `publicRead` only if they have it there.
+grants only of roles they can assign and add only permissions they hold.
+They give `read`, `write` or `publicRead` only if they have it there.
+At creation, the caller can only give permissions for acting as the
+group that they already hold. The roles receiving them must be roles
+the caller can assign.
+You can submit a policy permission that names both management and record
+collections. The host checks both parts separately and saves them as two
+permissions. Record writes require the record permission.
 
 `removeWriter`, under the same check as `updateSpace`, takes one DID out
 of a space's writer set until its next allowed write. `clearRecords`

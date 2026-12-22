@@ -18,10 +18,10 @@ use crate::api::invalid;
 use crate::group::{members_space, meta_space};
 use crate::group_api::{Member, group_of};
 use crate::group_invites::{inviting_scope, is_inbox};
-use crate::member_writes::own_scopes;
+use crate::member_writes::{own_scopes, role_permissions};
 use crate::oauth_scope::{may_write, with_labels};
 use crate::oauth_store::{Grant, Tokens};
-use crate::rbac::{LABEL, NS, Policy, label_writes, meta_writes};
+use crate::rbac::{LABEL, NS, label_writes, meta_writes};
 use crate::schema::org::atgrp::internal::defs::CollectionRef;
 use crate::schema::org::atgrp::internal::list_group_tokens::{
     ActivityView, ClientView, SessionView, SpaceView, WriteView,
@@ -110,8 +110,7 @@ impl Host {
 }
 
 /// The scopes the writes a role holds in `space` become: each collection
-/// with its actions, in the space and in the group's repo, and the files
-/// those records hold.
+/// with its actions, in the space and in the group's repo.
 pub(crate) fn scopes_for(
     space: &SpaceRef,
     writes: &BTreeMap<String, BTreeSet<String>>,
@@ -129,8 +128,6 @@ pub(crate) fn scopes_for(
         ));
         out.push(format!("repo:{collection}?{actions}"));
     }
-    let any = writes.contains_key("*");
-    out.push(if any { "blob:*/*" } else { "blob:image/*" }.into());
     out
 }
 
@@ -172,13 +169,32 @@ impl Host {
                 with_labels(&mut own, labels);
             }
         }
-        let manage = self.manage_ops(group, member, &roles, policy.as_ref())?;
+        let held = role_permissions(&grants, &roles, group);
+        let manage: Vec<&str> = match &policy {
+            Some(policy) => ["update", "delete"]
+                .into_iter()
+                .filter(|op| policy.manages_with(&roles, &held, op))
+                .collect(),
+            None => held
+                .manages(space, "create")
+                .then_some("create")
+                .into_iter()
+                .collect(),
+        };
         if writes.is_empty() && own.is_empty() && manage.is_empty() {
             let none = "no role of yours may act as the group in this space";
             return Err(forbidden(none));
         }
         let mut scope = scopes_for(space, &writes);
         scope.extend(own_scopes(space, &own));
+        if !writes.is_empty() || !own.is_empty() {
+            let mime = if writes.contains_key("*") {
+                "blob:*/*"
+            } else {
+                "blob:image/*"
+            };
+            scope.push(mime.into());
+        }
         if !manage.is_empty() {
             let ops: Vec<String> = manage.iter().map(|op| format!("&manage={op}")).collect();
             scope.push(format!(
@@ -190,29 +206,6 @@ impl Host {
             ));
         }
         Ok((writes, own, scope.join(" ")))
-    }
-
-    /// What `member`, holding `roles`, may do to the space under `policy`
-    /// itself, or, if there is none yet, make it: by their roles across
-    /// the group, or the policy's grants.
-    fn manage_ops(
-        &self,
-        group: &str,
-        member: &str,
-        roles: &[String],
-        policy: Option<&Policy>,
-    ) -> Result<Vec<&'static str>, Error> {
-        let Some(policy) = policy else {
-            let creates = self.may_do(group, member, "space.create")?;
-            return Ok(creates.then_some("create").into_iter().collect());
-        };
-        let mut ops = Vec::new();
-        for (op, action) in [("update", "space.configure"), ("delete", "space.delete")] {
-            if self.may_do(group, member, action)? || policy.manages(roles, op) {
-                ops.push(op);
-            }
-        }
-        Ok(ops)
     }
 }
 

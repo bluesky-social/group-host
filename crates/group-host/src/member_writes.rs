@@ -42,7 +42,7 @@ use crate::rbac::{
     EVERY_ROLE, Grant, NS, actions_for, actions_of, assigns, members_records_writes, roles_of,
 };
 use crate::repo::Write;
-use crate::scopes::covers;
+use crate::scopes::{Permissions, covers};
 use crate::time::now_millis;
 use crate::xrpc::internal;
 use atproto::space::SpaceRef;
@@ -92,7 +92,7 @@ pub fn members_writes(
     roles: &[String],
     group: &str,
 ) -> BTreeMap<String, BTreeSet<String>> {
-    let actions = actions_for(grants, roles);
+    let actions = actions_for(grants, roles, group);
     let mut out = members_records_writes(grants, roles, group);
     let by = [
         ("admit", "create"),
@@ -133,10 +133,12 @@ pub(crate) fn own_scopes(
 pub(crate) fn can_assign(
     grants: &[Grant],
     roles: &[String],
+    group: &str,
     action: Option<&str>,
 ) -> BTreeSet<String> {
     let theirs = grants.iter().filter(|g| roles.contains(&g.role));
-    let doing = theirs.filter(|g| action.is_none_or(|a| actions_of(&g.permissions).contains(a)));
+    let doing =
+        theirs.filter(|g| action.is_none_or(|a| actions_of(&g.permissions, group).contains(a)));
     doing.flat_map(|g| g.can_assign.iter().cloned()).collect()
 }
 
@@ -156,6 +158,11 @@ pub(crate) fn held(grants: &[Grant], roles: &[String]) -> Vec<String> {
     theirs
         .flat_map(|g| g.permissions.iter().flat_map(|s| expanded(s)))
         .collect()
+}
+
+/// The scopes a member holds through the group's role records.
+pub(crate) fn role_permissions(grants: &[Grant], roles: &[String], group: &str) -> Permissions {
+    Permissions::from_scopes(&held(grants, roles), group)
 }
 
 /// The members space as the writes of a batch leave it.
@@ -178,10 +185,10 @@ impl Book {
     }
 
     /// Whether anyone holds a role that configures the group.
-    fn run(&self) -> bool {
+    fn run(&self, group: &str) -> bool {
         let configuring = |r: &String| {
             let grant = self.roles.get(r);
-            grant.is_some_and(|g| actions_of(&g.permissions).contains("group.configure"))
+            grant.is_some_and(|g| actions_of(&g.permissions, group).contains("group.configure"))
         };
         let mut held = self.members.values().flatten();
         held.any(configuring)
@@ -233,7 +240,7 @@ impl Writer<'_> {
         changed: impl IntoIterator<Item = &'a String>,
         action: &str,
     ) -> Result<(), Error> {
-        let mine = can_assign(self.grants, self.roles, Some(action));
+        let mine = can_assign(self.grants, self.roles, self.group, Some(action));
         let blocked: Vec<&String> = changed.into_iter().filter(|r| !assigns(&mine, r)).collect();
         if !blocked.is_empty() {
             return Err(bad(
@@ -262,7 +269,7 @@ impl Writer<'_> {
         if (&before.permissions, &before.can_assign) == (&after.permissions, &after.can_assign) {
             return Ok(Vec::new());
         }
-        let union = can_assign(self.grants, self.roles, None);
+        let union = can_assign(self.grants, self.roles, self.group, None);
         if !new && !assigns(&union, key) {
             return Err(bad(
                 "NotAssignable",
@@ -387,7 +394,7 @@ impl Host {
         }
         // A role is let assign only roles defined.
         book.defined(&named)?;
-        if before.run() && !book.run() {
+        if before.run(group) && !book.run(group) {
             return Err(bad(
                 "LastConfigurer",
                 "That would leave the group with no admin. Make someone else an admin first.",

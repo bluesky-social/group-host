@@ -425,6 +425,21 @@ async fn publishes_only_as_the_role_may_write_in_the_space() {
             .contains("may no longer write")
     );
 
+    // A legacy management grant cannot keep an older record token usable.
+    set(policy_of(format!(
+        "space:{CALENDAR}?collection={EVENT}&manage=update"
+    )))
+    .await;
+    let said = app
+        .call(
+            &h,
+            "com.atproto.repo.putRecord",
+            &token,
+            Some(&put("three")),
+        )
+        .await;
+    assert_eq!(said.status, 403, "{}", said.body);
+
     // The log says what each write was, as it was made.
     let lxm = format!("{INTERNAL}.listGroupTokens");
     let (_, listed) = get(&h, &lxm, &format!("group={did}"), &[auth(&h, &alice, &lxm)]).await;
@@ -446,17 +461,16 @@ async fn gives_a_token_to_change_a_space_to_one_its_policy_lets() {
     assert_eq!(said.status, 200, "{}", said.body);
     assert!(!said.body["scope"].as_str().unwrap().contains("manage="));
     let policy = json!({"$type": format!("{NS}.policy"), "grants": [
-        {"role": "member", "read": true, "permissions": [format!("space:{CALENDAR}?manage=update")]},
+        {"role": "member", "read": true, "permissions": [format!("space:{CALENDAR}?collection={EVENT}&manage=update")]},
     ]});
     h.host.store.set_policy(&calendar, &policy).unwrap();
     let said = group_auth(&h, &app, &bob, &body).await;
     assert_eq!(said.status, 200, "{}", said.body);
-    assert!(
-        said.body["scope"]
-            .as_str()
-            .unwrap()
-            .contains("manage=update")
-    );
+    let scope = said.body["scope"].as_str().unwrap();
+    assert!(scope.contains("manage=update"));
+    assert!(!scope.contains("repo:"));
+    assert!(!scope.contains("blob:"));
+    assert_eq!(said.body["repoCollections"], json!([]));
     // A space not made yet: a token only for one who may make it.
     let later = json!({"group": did, "space": format!("at:space/{did}/{CALENDAR}/later")});
     let said = group_auth(&h, &app, &bob, &later).await;

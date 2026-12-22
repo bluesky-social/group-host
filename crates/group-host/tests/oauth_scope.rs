@@ -10,9 +10,11 @@ use common::spaces::*;
 use common::{Running, start};
 use group_host::group::{members_space, meta_space};
 use group_host::oauth_scope::{SpaceScope, concrete};
+use group_host::permission_sets::{Sets, included};
 use group_host::rbac::{Grant, Policy};
 use group_host::repo::Write;
 use serde_json::json;
+use std::sync::Arc;
 
 const CALENDAR: &str = "com.example.calendar";
 const EVENT: &str = "com.example.event";
@@ -372,22 +374,66 @@ async fn keeps_a_manage_scope_for_roles_that_may_do_it_to_spaces() {
         assert!(narrow(&["admin"], &scope), "{scope}");
         assert!(!narrow(&["member"], &scope), "{scope}");
     }
-    // A space's policy lets members change it, and so spaces of its
-    // type, that one by its key; none other, and never ending it.
+    // A space's policy lets members change that one space.
     let policy = json!({"$type": "org.atgrp.policy", "grants": [
         {"role": "member", "read": true, "permissions": [format!("space:{CALENDAR}?manage=update")]},
     ]});
     h.host.store.set_policy(&uri, &policy).unwrap();
     for (scope, kept) in [
-        (format!("space:{CALENDAR}?manage=update"), true),
+        (format!("space:{CALENDAR}?manage=update"), false),
         (format!("space:{CALENDAR}?skey=rides&manage=update"), true),
         (format!("space:{CALENDAR}?skey=laps&manage=update"), false),
+        (
+            format!("space:{CALENDAR}?authority=*&skey=rides&manage=update"),
+            false,
+        ),
+        (
+            format!("space:{CALENDAR}?skey=rides&collection={EVENT}&action=create&manage=update"),
+            true,
+        ),
         ("space:com.example.forum?manage=update".to_string(), false),
         (format!("space:{CALENDAR}?manage=delete"), false),
         (format!("space:{CALENDAR}?manage=create"), false),
     ] {
         assert_eq!(narrow(&["member"], &scope), kept, "{scope}");
     }
+    let exact = format!("space:{CALENDAR}?skey=rides&manage=update");
+    let kept = h.host.narrow(
+        &did,
+        &roles(&["member"]),
+        &asked(&[&exact, "blob:image/*"]),
+        &Default::default(),
+    );
+    assert_eq!(kept.unwrap(), [exact]);
+
+    let closer = Grant {
+        role: "closer".into(),
+        permissions: vec![format!("space:{CALENDAR}?skey=rides&manage=delete")],
+        can_assign: Vec::new(),
+    };
+    define(&h, &did, closer).await;
+    let union = format!("space:{CALENDAR}?skey=rides&manage=update&manage=delete");
+    assert!(narrow(&["member", "closer"], &union));
+
+    let include = "include:com.example.calendarAccess";
+    let set = json!({"defs":{"main":{"type":"permission-set","permissions":[
+        {"resource":"space","spaceType":CALENDAR,"authority":"self","skey":"rides","collection":[EVENT],"action":["read","create"],"manage":["update"]}
+    ]}}});
+    assert!(
+        included(include, &set)
+            .iter()
+            .any(|scope| scope.contains("manage=update") && scope.contains("collection="))
+    );
+    let sets = Sets::from([(include.into(), Arc::new(set))]);
+    let kept = h
+        .host
+        .narrow(&did, &roles(&["member"]), &asked(&[include]), &sets);
+    assert_eq!(
+        kept.unwrap(),
+        [format!(
+            "space:{CALENDAR}?skey=rides&action=read&action=create&manage=update"
+        )]
+    );
 }
 
 #[tokio::test]

@@ -19,10 +19,9 @@
 //! in the index, so `unlisted` means nothing in their policies. A space
 //! under any other policy is refused (`UnsupportedPolicy`).
 //!
-//! Making a space takes `manage=create` in the session's scope and a role
-//! granting `space.create`. Changing one takes `manage=update`, and a role
-//! granting `space.configure` or a grant in the space's policy managing
-//! updates; ending one, `manage=delete` likewise. A change grants no more
+//! The session's scope and the member's grants must cover the target space
+//! and management operation. Role records can grant creation. A space's
+//! policy can also grant updating or deletion. A change grants no more
 //! than its user holds: it changes only the grants of roles they may
 //! assign, adds only permissions they hold, and grants reading or writing the
 //! space (to a role, or reading to anyone) only to one who reads or
@@ -39,7 +38,7 @@ use crate::Host;
 use crate::api::{invalid, invalid_cursor};
 use crate::group::{did_rkey, members_space, meta_space};
 use crate::group_invites::is_inbox;
-use crate::member_writes::{can_assign, held};
+use crate::member_writes::{can_assign, held, role_permissions};
 use crate::oauth_resource::Acting;
 use crate::oauth_scope::SpaceScope;
 use crate::rbac::{Grant, NS, POLICY, Policy, PolicyGrant, assigns};
@@ -49,7 +48,7 @@ use crate::schema::com::atproto::space::{
     update_space,
 };
 use crate::schema::lexicons;
-use crate::scopes::covers;
+use crate::scopes::{covers_in, split_grant_permissions};
 use crate::space_api::{now, space_of};
 use crate::space_policy::{self, MEMBER_RECORD, publishes_members};
 use crate::time::{iso, now_millis};
@@ -140,7 +139,13 @@ fn checked_policy(host: &Host, group: &str, policy: &Value) -> Result<Value, Err
     if policy["$type"] != POLICY {
         return space_policy::normalized(policy);
     }
-    let checked = lexicons().validate(POLICY, policy);
+    let mut policy = policy.clone();
+    policy["grants"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+        .for_each(split_grant_permissions);
+    let checked = lexicons().validate(POLICY, &policy);
     checked.map_err(|e| invalid(e.to_string()))?;
     let roles = host.group_records(group, &members_space(group), &format!("{NS}.role"));
     let roles = roles.map_err(internal)?;
@@ -161,7 +166,7 @@ fn checked_policy(host: &Host, group: &str, policy: &Value) -> Result<Value, Err
             }
         }
     }
-    Ok(policy.clone())
+    Ok(policy)
 }
 
 impl Host {
@@ -312,10 +317,23 @@ impl Host {
         if !acting.permissions.manages(&space, "create") {
             return Err(missing(format!("space:{kind}?manage=create")));
         }
-        if !self.may_do(group, member, "space.create")? {
+        let (roles, grants) = self.standing(acting)?;
+        if !role_permissions(&grants, &roles, group).manages(&space, "create") {
             return Err(not_authorized("no role of yours may make spaces"));
         }
         let policy = checked_policy(self, group, policy)?;
+        let initial = Policy::of(&policy, &space);
+        let union = can_assign(&grants, &roles, group, None);
+        let mine = held(&grants, &roles);
+        for grant in initial.grants.iter().filter(|g| !g.permissions.is_empty()) {
+            if !assigns(&union, &grant.role) {
+                return Err(not_authorized(format!(
+                    "not yours to grant: {}",
+                    grant.role
+                )));
+            }
+            check_permissions(&mine, &space, &[], &grant.permissions)?;
+        }
         let uri = self.create_space(group, kind, &skey, &policy)?;
         // A space whose policy is not published could not be read for what
         // it is: it is made whole or not at all.
@@ -353,30 +371,19 @@ impl Host {
         policy.ok_or_else(not_found)
     }
 
-    /// Whether `member`, holding `roles` under `grants`, may `op` (`update`,
-    /// `delete`) the space under `policy`: by a role granting it across
-    /// the group (`action`), or a grant in its policy.
-    pub(crate) fn may_manage(
-        &self,
-        group: &str,
-        member: &str,
-        policy: &Policy,
-        (roles, action, op): (&[String], &str, &str),
-    ) -> Result<bool, Error> {
-        Ok(self.may_do(group, member, action)? || policy.manages(roles, op))
-    }
-
-    /// Whether `member`, holding `roles`, sees the space under `policy`:
-    /// they read it, or may change it.
+    /// Whether a holder of `roles` reads or may change this space.
     pub(crate) fn sees(
         &self,
         group: &str,
-        member: &str,
         roles: &[String],
         policy: &Policy,
     ) -> Result<bool, Error> {
-        let asked = (roles, "space.configure", "update");
-        Ok(policy.can_read(roles) || self.may_manage(group, member, policy, asked)?)
+        if policy.can_read(roles) {
+            return Ok(true);
+        }
+        let grants = self.role_grants(group).map_err(internal)?;
+        let held = role_permissions(&grants, roles, group);
+        Ok(policy.manages_with(roles, &held, "update"))
     }
 
     /// Puts the space at `uri` under `policy`
@@ -401,8 +408,7 @@ impl Host {
         let policy = checked_policy(self, group, policy)?;
         let now = self.kept_policy(uri)?;
         let (roles, grants) = self.standing(acting)?;
-        let asked = (&roles[..], "space.configure", "update");
-        if !self.may_manage(group, member, &now, asked)? {
+        if !now.manages_with(&roles, &role_permissions(&grants, &roles, group), "update") {
             return Err(not_authorized("no role of yours may change this space"));
         }
         // The group's own two spaces hold the group itself, under the
@@ -424,8 +430,9 @@ impl Host {
                 "member reads and writes in the members space, and nobody else reads it",
             ));
         }
-        escalates(group, &roles, &grants, &now, &next)?;
         let before = self.hosted_space(uri)?.policy;
+        let explicit = (before["$type"] == POLICY, policy["$type"] == POLICY);
+        escalates(group, &roles, &grants, &now, &next, explicit)?;
         self.store.set_policy(uri, &policy).map_err(internal)?;
         // Another type of policy leaves its members behind; one that
         // publishes them or no longer does, publishes them or takes them
@@ -488,9 +495,8 @@ impl Host {
         if !acting.permissions.manages(space, "delete") {
             return Err(missing(format!("space:{}?manage=delete", space.kind)));
         }
-        let roles = self.roles(group, member).map_err(internal)?;
-        let asked = (&roles[..], "space.delete", "delete");
-        if !self.may_manage(group, member, &now, asked)? {
+        let (roles, grants) = self.standing(acting)?;
+        if !now.manages_with(&roles, &role_permissions(&grants, &roles, group), "delete") {
             return Err(not_authorized("no role of yours may end this space"));
         }
         self.unindex_space(group, uri).await?;
@@ -521,9 +527,8 @@ impl Host {
         scoped_to_manage(acting, space, "update")?;
         governs(group, space)?;
         let now = self.kept_policy(uri)?;
-        let (roles, _) = self.standing(acting)?;
-        let asked = (&roles[..], "space.configure", "update");
-        if !self.may_manage(group, member, &now, asked)? {
+        let (roles, grants) = self.standing(acting)?;
+        if !now.manages_with(&roles, &role_permissions(&grants, &roles, group), "update") {
             return Err(not_authorized("no role of yours may change this space"));
         }
         let removed = self.remove_writer(uri, repo).map_err(internal)?;
@@ -577,8 +582,9 @@ fn escalates(
     grants: &[Grant],
     now: &Policy,
     next: &Policy,
+    (stored_permissions, stores_permissions): (bool, bool),
 ) -> Result<(), Error> {
-    let union = can_assign(grants, roles, None);
+    let union = can_assign(grants, roles, group, None);
     let mut mine = held(grants, roles);
     mine.extend(now.permissions(roles));
     let named: BTreeSet<&String> = now
@@ -591,7 +597,15 @@ fn escalates(
         return Err(not_authorized("you do not read this space, to let anyone"));
     }
     for role in named {
-        let (before, after) = (grant_of(now, role), grant_of(next, role));
+        let (mut before, mut after) = (grant_of(now, role), grant_of(next, role));
+        // A view of an atproto policy includes the roles' existing permissions.
+        // Only the host's own policy stores permissions of its own.
+        if !stored_permissions {
+            before.permissions.clear();
+        }
+        if !stores_permissions {
+            after.permissions.clear();
+        }
         if before == after {
             continue;
         }
@@ -608,16 +622,23 @@ fn escalates(
                 "you do not write in this space, to let others",
             ));
         }
-        let added = after
-            .permissions
-            .iter()
-            .filter(|s| !before.permissions.contains(s));
-        for scope in added {
-            if !covers(&mine, scope, group) {
-                return Err(not_authorized(format!(
-                    "your roles do not hold {scope}, to give it"
-                )));
-            }
+        check_permissions(&mine, &next.space, &before.permissions, &after.permissions)?;
+    }
+    Ok(())
+}
+
+/// Refuses a newly delegated permission beyond the writer's rights here.
+fn check_permissions(
+    held: &[String],
+    space: &SpaceRef,
+    before: &[String],
+    after: &[String],
+) -> Result<(), Error> {
+    for scope in after.iter().filter(|scope| !before.contains(scope)) {
+        if !covers_in(held, scope, space) {
+            return Err(not_authorized(format!(
+                "your roles do not hold {scope}, to give it"
+            )));
         }
     }
     Ok(())
@@ -690,7 +711,7 @@ pub async fn get_space(
     governs(group, space)?;
     let policy = host.kept_policy(uri)?;
     let roles = host.roles(group, member).map_err(internal)?;
-    if !host.sees(group, member, &roles, &policy)? {
+    if !host.sees(group, &roles, &policy)? {
         return Err(not_authorized("you do not read this space"));
     }
     let kept = host.hosted_space(uri)?;
@@ -787,7 +808,7 @@ pub async fn list_spaces(
         let policy = host.policy(&uri).map_err(internal)?;
         let policy = policy.filter(|_| space.authority == *group);
         let seen = match &policy {
-            Some(policy) => host.sees(group, member, &roles, policy)?,
+            Some(policy) => host.sees(group, &roles, policy)?,
             None => anywhere || (invites && is_inbox(&space)),
         };
         if !(asked && seen && acting.permissions.space(&space, None, "read_self")) {

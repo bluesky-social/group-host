@@ -162,6 +162,28 @@ async fn offers_the_groups_where_the_caller_holds_a_role_with_what_the_app_would
 }
 
 #[tokio::test]
+async fn shows_the_parts_of_a_combined_space_request_independently() {
+    let h = start(&[], false).await;
+    let (riders, _, [alice, bob, _]) = groups(&h).await;
+    let records = "space:com.example.calendar?skey=rides&collection=com.example.event";
+    let manages = "space:com.example.calendar?skey=rides&manage=update";
+    let app = App::loopback(&format!("atproto {records}&manage=update"));
+    let request_uri = app.push(&h, &[("login_hint", &riders)]).await;
+
+    let (status, offered) = offer(&h, &alice, &request_uri).await;
+    assert_eq!(status, 200, "{offered}");
+    let group = &offered["groups"][0];
+    assert_eq!(scopes(&group["granted"]), ["atproto", records, manages]);
+    assert_eq!(scopes(&group["withheld"]), Vec::<&str>::new());
+
+    let (status, offered) = offer(&h, &bob, &request_uri).await;
+    assert_eq!(status, 200, "{offered}");
+    let group = &offered["groups"][0];
+    assert_eq!(scopes(&group["granted"]), ["atproto"]);
+    assert_eq!(scopes(&group["withheld"]), [records, manages]);
+}
+
+#[tokio::test]
 async fn offers_the_set_a_moderator_holds_of_the_one_asked() {
     let h = start(&[], false).await;
     let (riders, _, [_, bob, _]) = groups(&h).await;

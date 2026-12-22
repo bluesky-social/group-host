@@ -296,7 +296,14 @@ async fn a_writer_changes_only_the_grants_of_roles_they_may_give() {
     let (did, [alice, bob, _]) = group(&h).await;
     // A steward configures the group, and may give member and steward.
     let configure = scope_of("group.configure").unwrap();
-    let steward = granting(&h, &did, "steward", &[&configure], &["member", "steward"]);
+    let rides = "space:com.example.calendar?skey=rides&manage=update";
+    let steward = granting(
+        &h,
+        &did,
+        "steward",
+        &[&configure, rides],
+        &["member", "steward"],
+    );
     keep(&h, &did, "role", "steward", steward).await;
     join(&h, &did, &bob.did, &["member", "steward"]).await;
     let bobs = Session::of(&h, &bob, &did, "atproto include:org.atgrp.authManageAdmin").await;
@@ -356,6 +363,15 @@ async fn a_writer_changes_only_the_grants_of_roles_they_may_give() {
     for (said, refusal) in cases {
         refused(&said, refusal);
     }
+    let wide = with("member", &["space:com.example.calendar?manage=update"], &[]);
+    refused(
+        &bobs.put(&h, "role", "member", wide).await,
+        (400, "ScopeNotHeld"),
+    );
+    let exact = with("member", &[rides], &[]);
+    assert_eq!(bobs.put(&h, "role", "member", exact).await.status, 200);
+    assert_eq!(grant_of(&h, &did, "member").unwrap().permissions, [rides]);
+
     // A role he makes is his to grant, but not to give.
     let helper = with("helper", &[&configure], &["member"]);
     let said = bobs.create(&h, "role", "helper", helper).await;
@@ -465,6 +481,57 @@ fn reads_a_scope_as_covered_by_those_held() {
     assert!(!covers(&generic, "space:*?collection=*", group));
     let any = ["blob:*/*".to_string()];
     assert!(covers(&any, "blob?accept=video/*&accept=text/plain", group));
+}
+
+#[test]
+fn management_delegation_keeps_its_space_selectors() {
+    let group = "did:plc:riders";
+    let held = ["space:com.example.calendar?skey=rides&manage=update".into()];
+    for (scope, covered) in [
+        (
+            "space:com.example.calendar?authority=did:plc:riders&skey=rides&manage=update",
+            true,
+        ),
+        ("space:com.example.calendar?skey=laps&manage=update", false),
+        ("space:com.example.calendar?manage=update", false),
+        (
+            "space:com.example.calendar?authority=*&skey=rides&manage=update",
+            false,
+        ),
+        (
+            "space:com.example.calendar?authority=did:plc:other&skey=rides&manage=update",
+            false,
+        ),
+        ("space:*?skey=rides&manage=update", false),
+    ] {
+        assert_eq!(covers(&held, scope, group), covered, "{scope}");
+    }
+
+    let old = "space:com.example.calendar?skey=rides&collection=com.example.event&action=read&manage=update";
+    assert!(!covers(&[old.into()], old, group));
+}
+
+#[tokio::test]
+async fn a_role_can_express_management_and_record_permissions_in_one_scope() {
+    let h = start(&[], false).await;
+    let (did, [alice, ..]) = group(&h).await;
+    let runs = Session::runs(&h, &alice, &did).await;
+    let records = "space:com.example.calendar?skey=rides&collection=com.example.event";
+    let manage = "space:com.example.calendar?skey=rides&manage=update";
+    let combined = format!("{records}&manage=update");
+    let said = runs
+        .put(
+            &h,
+            "role",
+            "helper",
+            granting(&h, &did, "helper", &[&combined], &[]),
+        )
+        .await;
+    assert_eq!(said.status, 200, "{}", said.body);
+    let kept = record(&h, &did, "role", "helper").unwrap();
+    assert_eq!(kept["permissions"], json!([records, manage]));
+    let cid = group_host::repo::record_cid(&c("role"), &kept).unwrap();
+    assert_eq!(said.body["cid"], cid.to_string());
 }
 
 #[tokio::test]

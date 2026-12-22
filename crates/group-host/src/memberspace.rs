@@ -13,6 +13,7 @@
 use crate::Host;
 use crate::api::invalid_cursor;
 use crate::group_spaces::{governs, scoped_to_manage, scoped_to_read};
+use crate::member_writes::role_permissions;
 use crate::oauth_resource::Acting;
 use crate::schema::com::atproto::memberspace::{defs, list_members, put_members, remove_members};
 use crate::space_api::space_of;
@@ -39,16 +40,15 @@ impl Host {
     /// a member whose roles may not, or, for a space under another
     /// policy, `PolicyMismatch`.
     fn changing_members(&self, acting: &Acting, uri: &SpaceRefString) -> Result<Value, Error> {
-        let (group, member) = (&acting.grant.group, &acting.grant.member);
+        let group = &acting.grant.group;
         self.active(group)?;
         let space = space_of(uri)?;
         let uri = uri.as_str();
         scoped_to_manage(acting, space, "update")?;
         governs(group, space)?;
         let now = self.kept_policy(uri)?;
-        let roles = self.roles(group, member).map_err(internal)?;
-        let asked = (&roles[..], "space.configure", "update");
-        if !self.may_manage(group, member, &now, asked)? {
+        let (roles, grants) = self.standing(acting)?;
+        if !now.manages_with(&roles, &role_permissions(&grants, &roles, group), "update") {
             return Err(not_authorized("no role of yours may change this space"));
         }
         memberspace(self.hosted_space(uri)?.policy)
@@ -155,7 +155,7 @@ pub async fn list_members(
     governs(group, space)?;
     let policy = host.kept_policy(uri)?;
     let roles = host.roles(group, member).map_err(internal)?;
-    if !host.sees(group, member, &roles, &policy)? {
+    if !host.sees(group, &roles, &policy)? {
         return Err(not_authorized("you do not read this space"));
     }
     memberspace(host.hosted_space(uri)?.policy)?;

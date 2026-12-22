@@ -65,18 +65,22 @@ async fn another_apps_set_gives_its_spaces_as_the_roles_reach() {
     let (did, _) = group(&h).await;
     let sets: Sets = [(INCLUDE.to_string(), Arc::new(chat_set()))].into();
     let asked = roles(&["atproto", INCLUDE]);
-    // An admin, who may make spaces and act as the group anywhere, has the
-    // set whole: its spaces too, made concrete for the group.
+    // An admin gets both parts of the preferences permission independently.
     let all = h
         .host
         .narrow(&did, &roles(&["admin", "member"]), &asked, &sets)
         .unwrap();
-    assert_eq!(all, ["atproto", INCLUDE]);
-    let scope = concrete(&all, &did, &sets);
-    let made = format!(
-        "space:{PREFERENCES}?skey=self&collection=com.example.chat.settings&manage=create&manage=update"
+    assert_eq!(
+        all,
+        [
+            "atproto".into(),
+            format!("space:{PREFERENCES}?skey=self&collection=com.example.chat.settings"),
+            format!("space:{PREFERENCES}?skey=self&manage=create&manage=update"),
+            format!("space:{THREAD}?authority=*&collection=com.example.chat.message"),
+            "repo:com.example.chat.profile".into(),
+        ]
     );
-    assert!(scope.contains(&made), "{scope}");
+    let scope = concrete(&all, &did, &sets);
     assert!(
         scope.contains(&format!("space:{THREAD}?authority=*")),
         "{scope}"

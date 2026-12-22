@@ -40,6 +40,7 @@ use crate::repo::{Asked, Write, record_cid, resolve};
 use crate::schema::com::atproto::repo::defs::CommitMeta;
 use crate::schema::com::atproto::server::get_session;
 use crate::schema::com::atproto::{repo as in_repo, space as in_space};
+use crate::scopes::split_grant_permissions;
 use crate::space_api::space_of;
 use crate::space_policy::MEMBER_RECORD;
 use crate::xrpc::internal;
@@ -588,12 +589,29 @@ impl Host {
         acting: &Acting,
         uri: &str,
         space: &SpaceRef,
-        writes: &[Write],
+        writes: &mut [Write],
         put: bool,
         fresh: bool,
     ) -> Result<bool, Error> {
         let group = &acting.grant.group;
         let members = uri == members_space(group);
+        if members {
+            let role = format!("{NS}.role");
+            for write in writes.iter_mut().filter(|w| w.path().0 == role) {
+                match write {
+                    Write::Create {
+                        collection, value, ..
+                    }
+                    | Write::Update {
+                        collection, value, ..
+                    } => {
+                        split_grant_permissions(value);
+                        *value = typed(collection, std::mem::take(value), None)?;
+                    }
+                    Write::Delete { .. } => {}
+                }
+            }
+        }
         let leaving = match members {
             true => self.leaving(acting, uri, space, writes).await?,
             false => Default::default(),
@@ -777,7 +795,7 @@ async fn space_writes(
     let asking = asking(acting, space)?;
     let writes = make(host)?;
     asking.own(repo)?;
-    let writes: Vec<Write> = writes
+    let mut writes: Vec<Write> = writes
         .into_iter()
         .map(|w| prepared(w, validate))
         .collect::<Result<_, _>>()?;
@@ -791,7 +809,7 @@ async fn space_writes(
         return Ok((asking, made));
     }
     if host.there(acting, uri, space, &writes, put)? {
-        host.write_as(acting, uri, space, &writes, put, false)
+        host.write_as(acting, uri, space, &mut writes, put, false)
             .await?;
     }
     Ok((asking, writes))
@@ -903,7 +921,7 @@ pub async fn space_clear_records(
         acting, uri, space, ..
     } = &asking;
     let group = &acting.grant.group;
-    let writes = host.clearing(group, uri, space)?;
+    let mut writes = host.clearing(group, uri, space)?;
     if writes.is_empty() {
         return Ok(in_space::clear_records::Output::default());
     }
@@ -913,7 +931,7 @@ pub async fn space_clear_records(
             host.write_invite(acting, space, write).await?;
         }
     } else {
-        host.write_as(acting, uri, space, &writes, false, true)
+        host.write_as(acting, uri, space, &mut writes, false, true)
             .await?;
     }
     Ok(in_space::clear_records::Output::default())

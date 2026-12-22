@@ -10,6 +10,7 @@
 use crate::rbac::NS;
 use atproto::scope::{Blob, Scope, Scopes, Space, SpaceAction, Transition, Write};
 use atproto::space::SpaceRef;
+use serde_json::Value;
 
 /// A token's scope, for the group it acts as.
 #[derive(Debug, Clone)]
@@ -18,6 +19,11 @@ pub struct Permissions(Scopes);
 impl Permissions {
     pub fn new(scope: &str, group: &str) -> Permissions {
         Permissions(Scopes::parse(scope).resolve_self(group))
+    }
+
+    /// Permissions kept one scope per record field.
+    pub(crate) fn from_scopes(scopes: &[String], group: &str) -> Permissions {
+        Permissions(Scopes(scopes.iter().map(|s| resolved(s, group)).collect()))
     }
 
     /// May it `action` (`create`, `update`, `delete`) a `collection`
@@ -35,7 +41,13 @@ impl Permissions {
     /// May it `action` (`read`, `read_self`, `create`, `update`,
     /// `delete`) in `space`, on a `collection` record for a write?
     pub fn space(&self, space: &SpaceRef, collection: Option<&str>, action: &str) -> bool {
-        SpaceAction::parse(action).is_some_and(|a| self.0.allows_space(space, a, collection))
+        SpaceAction::parse(action).is_some_and(|a| {
+            let reads = matches!(a, SpaceAction::Read | SpaceAction::ReadSelf);
+            self.0.0.iter().any(|scope| {
+                matches!(scope, Scope::Space(s)
+                    if (reads || s.manage.is_none()) && s.allows(space, a, collection))
+            })
+        })
     }
 
     /// May it `op` (`create`, `update`, `delete`) `space` itself?
@@ -79,6 +91,39 @@ fn resolved(scope: &str, group: &str) -> Scope {
 pub fn covers(held: &[String], scope: &str, group: &str) -> bool {
     let scope = resolved(scope, group);
     let held: Vec<Scope> = held.iter().map(|h| resolved(h, group)).collect();
+    scope_covered(&held, scope)
+}
+
+/// Whether the held scopes cover a permission in this space's policy.
+/// Both the permission and the scopes backing it count only here.
+pub(crate) fn covers_in(held: &[String], scope: &str, space: &SpaceRef) -> bool {
+    let here = |scope: &str| {
+        let Scope::Space(mut scope) = resolved(scope, &space.authority) else {
+            return None;
+        };
+        let names = |grant: &str, value: &str| grant == "*" || grant == value;
+        if !names(&scope.space_type, &space.kind)
+            || !names(&scope.authority, &space.authority)
+            || !names(&scope.skey, &space.skey)
+        {
+            return None;
+        }
+        scope.space_type.clone_from(&space.kind);
+        scope.authority.clone_from(&space.authority);
+        scope.skey.clone_from(&space.skey);
+        Some(Scope::Space(scope))
+    };
+    let Some(want) = here(scope) else {
+        return false;
+    };
+    let held: Vec<Scope> = held.iter().filter_map(|s| here(s)).collect();
+    scope_covered(&held, want)
+}
+
+fn scope_covered(held: &[Scope], scope: Scope) -> bool {
+    if matches!(&scope, Scope::Space(s) if s.manage.is_some() && s.collections.is_some()) {
+        return false;
+    }
     if held.contains(&scope) {
         return true;
     }
@@ -90,7 +135,7 @@ pub fn covers(held: &[String], scope: &str, group: &str) -> bool {
             let each = |c: &String| r.actions.iter().all(|a| p.allows_repo(c, *a));
             r.collections.iter().all(each)
         }
-        Scope::Space(want) => space_covered(&held, &p, want),
+        Scope::Space(want) => space_covered(held, &p, want),
         Scope::Rpc(want) => want.lxms.iter().all(|lxm| {
             held.iter().any(|h| {
                 let Scope::Rpc(h) = h else { return false };
@@ -118,20 +163,17 @@ fn takes(p: &Scopes, accept: &str) -> bool {
 /// Whether `held`, or `p` (what of it does not manage spaces), grant the
 /// space scope `want`.
 fn space_covered(held: &[Scope], p: &Scopes, want: &Space) -> bool {
+    let at = SpaceRef {
+        authority: want.authority.clone(),
+        kind: want.space_type.clone(),
+        skey: want.skey.clone(),
+    };
     match &want.manage {
         Some(manage) => manage.iter().all(|op| {
-            held.iter().any(|h| {
-                let Scope::Space(h) = h else { return false };
-                let kind = h.space_type == "*" || h.space_type == want.space_type;
-                kind && h.manage.iter().flatten().any(|m| m == op)
-            })
+            held.iter()
+                .any(|h| matches!(h, Scope::Space(h) if h.manages(&at, *op)))
         }),
         None => {
-            let at = SpaceRef {
-                authority: want.authority.clone(),
-                kind: want.space_type.clone(),
-                skey: want.skey.clone(),
-            };
             let every = ["*".to_string()];
             let collections = want.collections.as_deref().unwrap_or(&every);
             let each =
@@ -139,6 +181,42 @@ fn space_covered(held: &[Scope], p: &Scopes, want: &Space) -> bool {
             want.actions.iter().all(each)
         }
     }
+}
+
+/// Split a requested space permission that names both management and records.
+fn split_space_scope(scope: &str) -> Option<[String; 2]> {
+    let Scope::Space(mut manages) = Scope::parse(scope) else {
+        return None;
+    };
+    if manages.manage.is_none() || manages.collections.is_none() {
+        return None;
+    }
+    let mut records = manages.clone();
+    records.manage = None;
+    manages.collections = None;
+    Some([
+        Scope::Space(records).to_string(),
+        Scope::Space(manages).to_string(),
+    ])
+}
+
+/// The components of a requested scope, checked independently at approval.
+pub(crate) fn separate_management(scope: &str) -> Vec<String> {
+    split_space_scope(scope).map_or_else(|| vec![scope.to_string()], Vec::from)
+}
+
+/// Normalize a submitted role or policy grant before checking each permission.
+pub(crate) fn split_grant_permissions(grant: &mut Value) {
+    let Some(permissions) = grant.get_mut("permissions").and_then(Value::as_array_mut) else {
+        return;
+    };
+    *permissions = std::mem::take(permissions)
+        .into_iter()
+        .flat_map(|value| match value.as_str().and_then(split_space_scope) {
+            Some(parts) => parts.into_iter().map(Value::String).collect(),
+            None => vec![value],
+        })
+        .collect();
 }
 
 /// The scopes a token keeps for a blob scope: one for each type it
