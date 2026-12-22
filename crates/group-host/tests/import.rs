@@ -837,7 +837,10 @@ async fn takes_an_operation_the_directory_has_already() {
 async fn refuses_an_operation_that_does_not_give_the_account_to_this_host() {
     let w = world().await;
     let dana = &w.people[0];
-    let (_, out) = w.start(dana, json!({})).await;
+    let mine = json!([{"key": w.rotation.public().did_key()}]);
+    let (_, plan) = w.check(&format!("did={}", w.did)).await;
+    assert_eq!(plan["otherKeys"], mine);
+    let (_, out) = w.start(dana, json!({ "keepKeys": mine })).await;
     let creds = &out["recommendedCreds"];
     let elsewhere = Keypair::generate(Curve::K256).public().did_key();
     let changes: Vec<Change> = vec![
@@ -845,6 +848,8 @@ async fn refuses_an_operation_that_does_not_give_the_account_to_this_host() {
             op.services.get_mut("atproto_pds").unwrap().endpoint = "https://evil.test".into()
         }),
         Box::new(|op| op.rotation_keys = vec![elsewhere.clone()]),
+        // Without the key its owner keeps.
+        Box::new(|op| drop(op.rotation_keys.remove(0))),
         Box::new(|op| {
             op.verification_methods
                 .insert("atproto".into(), elsewhere.clone());

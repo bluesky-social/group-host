@@ -16,6 +16,10 @@
         {
           "name": "NotFound",
           "description": "No account is signed in for the caller to move."
+        },
+        {
+          "name": "Copying",
+          "description": "The account is being copied here: wait for that copy to end."
         }
       ]
     }

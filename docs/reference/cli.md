@@ -133,10 +133,10 @@ for, add `--cid`, the way a label on a record does.
 
 ### account
 
-| Command                                                               | What it does                                                                                                                                                                                                                                                            |
-| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `account import <account> [--address <label>] [--invite-code <code>]` | moves an account and its spaces from its server to here, to become a group that you run. Its server emails a code ([moving](../design/moving.md#bringing-an-account-here-as-a-group)). `--invite-code` redeems an invite code here first; it isn't the emailed `--code` |
-| `account import <account> --code <code>`                              | uses that code to have its server sign its identity over, and finishes. It keeps the `--address` the start was given                                                                                                                                                    |
+| Command | What it does |
+| --- | --- |
+| `account import <account> [--address <label>] [--keep-keys <key,…>] [--invite-code <code>]` | moves an account and its spaces from its server to here, to become a group that you run. Its server emails a code ([moving](../design/moving.md#bringing-an-account-here-as-a-group)). It keeps the rotation keys on the account that its server doesn't say are its own, and prints each. `--keep-keys` names the ones to keep instead, or none with `""`. `--invite-code` redeems an invite code here first; it isn't the emailed `--code` |
+| `account import <account> --code <code>` | uses that code to have its server sign its identity over, and finishes. It keeps the `--address` and `--keep-keys` the start was given |
 
 ### admin
 

@@ -58,6 +58,8 @@ the rest, once per kept world:
   tagged `escalated` with a note, and bob resolved with a note.
 - `moving`: alice signed in at `/move` to harbor, to move it here,
   the move not yet started: `just look /move --as alice --seed moving`.
+- `moving-keys`: the same, to an account of its own, quay, with a
+  rotation key its owner added, which the page asks whether to keep.
 - `invite-code`, with `--invites`: dan, the host's operator there,
   makes a one-use invite code and prints it, for alice to type into
   `/new` or `/move` (`--type '[name=code]=<it>' --press Enter`). A world

@@ -22,6 +22,15 @@
               "type": "string",
               "description": "The label of its address on this host; by default its handle's first label.",
               "maxLength": 253
+            },
+            "keepKeys": {
+              "type": "array",
+              "maxLength": 4,
+              "items": {
+                "type": "ref",
+                "ref": "org.atgrp.internal.defs#keyRef"
+              },
+              "description": "The rotation keys to keep on the account's DID, of those checkImport lists as `otherKeys`, ahead of this host's: `recommendedCreds` names them, and completeImport wants them in the operation. Any other is taken off as it moves."
             }
           }
         }
@@ -87,6 +96,14 @@
         },
         {
           "name": "AlreadyHere"
+        },
+        {
+          "name": "Copying",
+          "description": "The account is being copied here already: wait for that copy to end."
+        },
+        {
+          "name": "UnknownKey",
+          "description": "A key to keep is not on the account's DID."
         },
         {
           "name": "InvalidHandle"

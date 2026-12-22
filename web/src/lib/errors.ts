@@ -25,6 +25,7 @@ const SAID: Record<string, () => string> = {
   BadJwtLexiconMethod: m.error_bad_jwt,
   BlobNotFound: m.error_blob_not_found,
   BlobTooLarge: m.error_blob_too_large,
+  Copying: m.error_copying,
   DuplicateName: m.error_duplicate_name,
   ExpiredRequest: m.error_expired_request,
   ExpiredToken: m.error_expired_token,

@@ -14,6 +14,15 @@
               "type": "string",
               "maxLength": 63,
               "description": "The label of its address here, if not its handle's first label."
+            },
+            "keepKeys": {
+              "type": "array",
+              "maxLength": 4,
+              "items": {
+                "type": "ref",
+                "ref": "org.atgrp.internal.defs#keyRef"
+              },
+              "description": "The rotation keys to keep on its DID, of those getAccountMove lists as `otherKeys`, ahead of this host's. Any other is taken off as it moves."
             }
           }
         }
@@ -71,6 +80,14 @@
         {
           "name": "NotFound",
           "description": "No account is signed in for the caller to move."
+        },
+        {
+          "name": "Copying",
+          "description": "The account is being copied here already: wait for that copy to end."
+        },
+        {
+          "name": "UnknownKey",
+          "description": "A key to keep is not on the account's DID."
         },
         {
           "name": "UpstreamFailure",

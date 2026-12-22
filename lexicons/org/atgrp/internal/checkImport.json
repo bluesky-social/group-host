@@ -64,6 +64,14 @@
               "format": "uri",
               "description": "The server it lives on now, as its DID document names it."
             },
+            "otherKeys": {
+              "type": "array",
+              "items": {
+                "type": "ref",
+                "ref": "org.atgrp.internal.defs#keyRef"
+              },
+              "description": "The rotation keys on its DID but this host's, highest priority first: its server's own, and any its owner added. Its server says which are its own (com.atproto.identity.getRecommendedDidCredentials)."
+            },
             "recommendedCreds": {
               "type": "unknown",
               "description": "While the caller's own move of it is pending: rotationKeys, alsoKnownAs, verificationMethods and services, as importAccount answered, for the account's server to sign (com.atproto.identity.signPlcOperation)."

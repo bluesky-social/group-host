@@ -114,6 +114,8 @@ pub struct Host {
     /// The console's sign-in, of people as themselves and to accounts
     /// being moved here, over its OAuth client (`console_login::sign_in`).
     pub(crate) console: atproto_server::sign_in::SignIn,
+    /// The accounts being copied here now, by DID (`import::Copying`).
+    pub(crate) copying: std::sync::Mutex<std::collections::BTreeSet<String>>,
     /// The console's OAuth client's metadata, as it serves it.
     console_client: atproto_server::sign_in::Clients,
     /// The MCP server's OAuth server, MCP clients' tokens checked
@@ -175,6 +177,7 @@ impl Host {
             guarded: net.guarded,
             reading,
             console,
+            copying: Default::default(),
             console_client,
             mcp,
             mcp_tools: mcp::tools(),

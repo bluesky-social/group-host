@@ -12,9 +12,15 @@
 //! - `checkImport`: what a move would make of it, before anything moves.
 //! - `importAccount`: the token → the account here, switched off, with
 //!   keys of its own, its repo and files copied and checked against its
-//!   key; and what the PLC operation should name.
+//!   key; and what the PLC operation should name: the rotation keys its
+//!   owner keeps, ahead of this host's.
 //! - `completeImport`: the signed operation → sent to the directory, the
 //!   account switched on, and its group made, run by whoever moved it.
+//!
+//! A move is kept from its first write here ([`Pending`]), so one that is
+//! cut short, its caller gone or the host stopped, is whoever started
+//! it's to start over; and one copy of an account runs at a time
+//! ([`Copying`]), so starting over never undoes one still under way.
 //!
 //! Only a did:plc account: a did:web one is repointed on its own domain.
 //! The old server keeps its copy until its owner deletes it there; once
@@ -30,6 +36,7 @@ use crate::group_api::{Member, for_host};
 use crate::import_space::keeps;
 use crate::migration::{creds, repo_writes, take_in};
 use crate::repo::{Asked, Write};
+use crate::schema::org::atgrp::internal::defs::KeyRef;
 use crate::schema::org::atgrp::internal::{check_import, complete_import, import_account};
 use crate::store::Store;
 use crate::time::now_millis;
@@ -51,8 +58,9 @@ use axum::http::StatusCode;
 use futures::StreamExt;
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::fmt::Display;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// The method an account's token for moving here is for.
 const CREATE_ACCOUNT: &str = "com.atproto.server.createAccount";
@@ -90,30 +98,84 @@ pub struct Pending {
     pub founder: String,
     pub display_name: String,
     pub description: Option<String>,
+    /// The rotation keys its DID keeps, highest ranked first, ahead of
+    /// this host's.
+    pub keep_keys: Vec<String>,
+    /// Whether its copy is whole, and waits on its server's operation.
+    pub copied: bool,
+}
+
+impl Pending {
+    /// Whether it is `me`'s, copied whole, and so theirs to finish.
+    pub(crate) fn waits_for(&self, me: &str) -> bool {
+        self.copied && self.founder == me
+    }
+}
+
+/// An account being copied here, for as long as this is held: no other
+/// copy of it starts, and this one is not discarded.
+pub(crate) struct Copying<'a> {
+    all: &'a Mutex<BTreeSet<String>>,
+    pub(crate) did: String,
+}
+
+impl Drop for Copying<'_> {
+    fn drop(&mut self) {
+        self.all.lock().unwrap().remove(&self.did);
+    }
 }
 
 impl Store {
-    /// Keeps word that `founder` is moving `did` here.
-    pub fn start_import(&self, did: &str, pending: &Pending, now: i64) -> Result<()> {
-        let sql = "INSERT INTO account_import (did, founder, display_name, description, created_at)
-                   VALUES (?1, ?2, ?3, ?4, ?5)";
-        let p = pending;
-        let row = params![did, p.founder, p.display_name, p.description, now];
-        self.conn().execute(sql, row)?;
+    /// Keeps word that `founder` is moving `did` here, keeping `keep_keys`
+    /// on it, before its copy is made.
+    pub fn start_import(
+        &self,
+        did: &str,
+        founder: &str,
+        keep_keys: &[String],
+        now: i64,
+    ) -> Result<()> {
+        let sql =
+            "INSERT INTO account_import (did, founder, display_name, created_at, copied, keep_keys)
+                   VALUES (?1, ?2, '', ?3, 0, ?4)";
+        let keep = serde_json::to_string(keep_keys)?;
+        self.conn().execute(sql, params![did, founder, now, keep])?;
+        Ok(())
+    }
+
+    /// Keeps what the group `did`'s move here makes is to be called.
+    pub fn name_import(&self, did: &str, name: &str, description: Option<&str>) -> Result<()> {
+        let sql = "UPDATE account_import SET display_name = ?2, description = ?3 WHERE did = ?1";
+        self.conn().execute(sql, params![did, name, description])?;
+        Ok(())
+    }
+
+    /// `did`'s copy here is whole.
+    pub fn import_copied(&self, did: &str) -> Result<()> {
+        let sql = "UPDATE account_import SET copied = 1 WHERE did = ?1";
+        self.conn().execute(sql, [did])?;
         Ok(())
     }
 
     /// `did`'s move here, if one is started and not finished.
     pub fn pending_import(&self, did: &str) -> Result<Option<Pending>> {
-        let sql = "SELECT founder, display_name, description FROM account_import WHERE did = ?1";
-        let found = self.conn().query_row(sql, [did], |r| {
-            Ok(Pending {
+        let sql = "SELECT founder, display_name, description, copied, keep_keys FROM account_import WHERE did = ?1";
+        let conn = self.conn();
+        let found = conn.query_row(sql, [did], |r| {
+            let pending = Pending {
                 founder: r.get(0)?,
                 display_name: r.get(1)?,
                 description: r.get(2)?,
-            })
+                copied: r.get(3)?,
+                keep_keys: Vec::new(),
+            };
+            Ok((pending, r.get::<_, String>(4)?))
         });
-        Ok(found.optional()?)
+        let Some((mut pending, keep)) = found.optional()? else {
+            return Ok(None);
+        };
+        pending.keep_keys = serde_json::from_str(&keep)?;
+        Ok(Some(pending))
     }
 
     /// `did`'s move here, finished.
@@ -402,11 +464,16 @@ pub async fn check_import(
         out["address"] = json!(plan.address);
         out["label"] = json!(plan.label);
     }
+    // The rotation keys on it now, for its owner to keep or not.
+    let keys = host.other_keys(did).await?;
+    let keys = keys.iter().map(|key| json!({ "key": key }));
+    out["otherKeys"] = keys.collect();
     // What its operation should name, again, for whoever is moving it.
     let pending = host.store.pending_import(did).map_err(internal)?;
-    if pending.is_some_and(|p| p.founder == me) {
+    if let Some(pending) = pending.filter(|p| p.waits_for(&me)) {
         let account = host.store.account(did).map_err(internal)?;
-        out["recommendedCreds"] = creds(&host, &account.expect("a move's account"));
+        let account = account.expect("a move's account");
+        out["recommendedCreds"] = creds(&host, &account, &pending.keep_keys);
     }
     if let Some(from) = &plan.from {
         out["from"] = json!(from);
@@ -426,19 +493,70 @@ pub async fn import_account(
     Sent(input): Sent<import_account::Input>,
 ) -> Result<import_account::Output, Error> {
     let address = input.address.as_deref();
-    let started = host.import_as(&me, &input.service_jwt, address).await?;
+    let keep = kept(input.keep_keys);
+    let started = host.import_as(&me, &input.service_jwt, address, &keep);
+    let (started, copying) = started.await?;
+    let whole = host.store.import_copied(&copying.did);
+    whole.map_err(internal)?;
     Ok(typed(started)?)
 }
 
+/// The keys a caller asks to keep, as a move's methods take them.
+pub(crate) fn kept(asked: Option<Vec<KeyRef>>) -> Vec<String> {
+    let asked = asked.unwrap_or_default().into_iter();
+    asked.map(|k| k.key.to_string()).collect()
+}
+
 impl Host {
+    /// Holds `did` as being copied here, until what this answers is
+    /// dropped, however its copy ends: refused while another is.
+    pub(crate) fn copying(&self, did: &str) -> Result<Copying<'_>, Error> {
+        if !self.copying.lock().unwrap().insert(did.to_string()) {
+            return Err(refused(
+                "Copying",
+                "that account is being copied here already: wait for it to end",
+            ));
+        }
+        Ok(Copying {
+            all: &self.copying,
+            did: did.to_string(),
+        })
+    }
+
+    /// The rotation keys on `did` now but this host's, highest ranked
+    /// first; none of one that is ended.
+    pub(crate) async fn other_keys(&self, did: &str) -> Result<Vec<String>, Error> {
+        let ours = self.secrets.rotation.public().did_key();
+        let mut keys = match self.plc.last_op(did).await.map_err(internal)? {
+            Signed::Update { op, .. } => op.rotation_keys,
+            Signed::Tombstone { .. } => Vec::new(),
+        };
+        keys.retain(|k| *k != ours);
+        Ok(keys)
+    }
+
+    /// `asked`, the keys to keep on `did`, ranked as they are there now.
+    async fn keys_kept(&self, did: &str, asked: &[String]) -> Result<Vec<String>, Error> {
+        let mut keys = self.other_keys(did).await?;
+        if let Some(unknown) = asked.iter().find(|k| !keys.contains(k)) {
+            let why = format!("{unknown} is not on the account's DID, so it cannot be kept");
+            return Err(refused("UnknownKey", why));
+        }
+        keys.retain(|k| asked.contains(k));
+        Ok(keys)
+    }
+
     /// Starts moving the account `jwt` is the word of here, for `me`, at
-    /// `address` if asked: what importAccount answers.
+    /// `address` if asked, keeping `keep` of its rotation keys: what
+    /// importAccount answers, and the account held as being copied, until
+    /// the caller says its copy is whole (`import_copied`).
     pub(crate) async fn import_as(
         &self,
         me: &str,
         jwt: &str,
         address: Option<&str>,
-    ) -> Result<Value, Error> {
+        keep: &[String],
+    ) -> Result<(Value, Copying<'_>), Error> {
         self.founding(me)?;
         let did = proof(self, jwt).await?;
         if did == me {
@@ -447,6 +565,7 @@ impl Host {
                 "sign in with your own account, not the one becoming the group",
             ));
         }
+        let copying = self.copying(&did)?;
         let started = self.store.pending_import(&did);
         let here = self.store.account(&did).map_err(internal)?;
         match started.map_err(internal)? {
@@ -466,7 +585,10 @@ impl Host {
         if let Some(e) = plan.refused {
             return Err(e);
         }
+        let keep = self.keys_kept(&did, keep).await?;
         let account = take_in(self, &did, &plan.handle, &plan.address).await?;
+        let started = self.store.start_import(&did, me, &keep, now_millis());
+        started.map_err(internal)?;
         let off = self.store.deactivate(&did, now_millis(), me, &[], &[]);
         off.map_err(internal)?;
         let (records, blobs, profile) = match self.copy(&did, &plan).await {
@@ -482,31 +604,35 @@ impl Host {
         // As long as a group's name may be, as its description is cut.
         let display_name: String = display_name.chars().take(NAME_MAX).collect();
         let description = profile["description"].as_str();
-        let description = description.map(|d| d.chars().take(DESCRIPTION_MAX).collect());
-        let pending = Pending {
-            founder: me.to_string(),
-            display_name,
-            description,
-        };
-        let kept = self.store.start_import(&did, &pending, now_millis());
-        kept.map_err(internal)?;
+        let description: Option<String> =
+            description.map(|d| d.chars().take(DESCRIPTION_MAX).collect());
+        let named = self
+            .store
+            .name_import(&did, &display_name, description.as_deref());
+        named.map_err(internal)?;
         tracing::info!(did, records, blobs, "an account copied here, switched off");
-        Ok(json!({
+        let copied = json!({
             "did": did,
             "handle": plan.handle,
             "address": plan.address,
-            "displayName": pending.display_name,
+            "displayName": display_name,
             "records": records,
             "blobs": blobs,
-            "recommendedCreds": creds(self, &account),
-        }))
+            "recommendedCreds": creds(self, &account, &keep),
+        });
+        Ok((copied, copying))
     }
 }
 
 /// Whether `signed` gives `account` to this host, as importAccount said
-/// it should: this host its server and a key to its DID, the keys made
-/// for it here, and its handle.
-fn gives_here(host: &Host, account: &crate::store::Account, signed: &Signed) -> bool {
+/// it should: this host its server and a key to its DID, the rotation
+/// keys it keeps (`keep`), the keys made for it here, and its handle.
+fn gives_here(
+    host: &Host,
+    account: &crate::store::Account,
+    keep: &[String],
+    signed: &Signed,
+) -> bool {
     let Signed::Update { op, .. } = signed else {
         return false;
     };
@@ -519,6 +645,7 @@ fn gives_here(host: &Host, account: &crate::store::Account, signed: &Signed) -> 
         && op
             .rotation_keys
             .contains(&host.secrets.rotation.public().did_key())
+        && keep.iter().all(|k| op.rotation_keys.contains(k))
         && op
             .also_known_as
             .contains(&format!("at://{}", account.handle))
@@ -548,13 +675,14 @@ impl Host {
         operation: &Value,
     ) -> Result<Value, Error> {
         let pending = self.store.pending_import(did).map_err(internal)?;
-        let Some(pending) = pending.filter(|p| p.founder == me) else {
+        let Some(pending) = pending.filter(|p| p.waits_for(me)) else {
             return Err(refused("NotFound", "no move of that account here of yours"));
         };
         let account = self.store.account(did).map_err(internal)?;
         let account = account.expect("a move's account");
         let signed = Signed::from_json(operation).ok();
-        let Some(signed) = signed.filter(|s| gives_here(self, &account, s)) else {
+        let gives = |s: &Signed| gives_here(self, &account, &pending.keep_keys, s);
+        let Some(signed) = signed.filter(gives) else {
             return Err(refused(
                 "InvalidOperation",
                 "the signed operation does not give the account to this host",

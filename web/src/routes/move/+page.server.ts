@@ -36,7 +36,7 @@ export const load: PageServerLoad = async (event) => {
   return {
     actor,
     admission,
-    moving: { did, handle: moving.handle, pds: moving.pds },
+    moving: { did, handle: moving.handle, pds: moving.pds, keys: moving.otherKeys ?? [] },
     plan,
     asked: address,
     domain: await domainOf(event)
@@ -58,10 +58,11 @@ export const actions: Actions = {
   },
   start: async (event) => {
     const form = await event.request.formData();
+    const keys = form.getAll('keepKey').map(String);
     return act(
       event,
       'org.atgrp.internal.startAccountMove',
-      { address: text(form, 'address') || undefined },
+      { address: text(form, 'address') || undefined, keepKeys: keys.map((key) => ({ key })) },
       { BlobTooLarge: m.route_move_blob_too_large }
     );
   },

@@ -19,10 +19,12 @@
 //! or a repo copied takes longer than other calls.
 //!
 //! - `getAccountMove`: the account signed in for the caller to move, if
-//!   any, and whether its move is started.
+//!   any, whether its move is started, and until it is, the rotation keys
+//!   on it that its server does not say are its own, to keep or not.
 //! - `startAccountMove`: its token for this host, then the account and
 //!   its spaces copied (`importAccount`, `importAccountSpace`), and its
-//!   server asked to email the code that lets its identity move.
+//!   server asked to email the code that lets its identity move. Any of
+//!   it failing, nothing copied is kept.
 //! - `finishAccountMove`: with the code, its server signs the operation,
 //!   and the move finishes (`completeImport`).
 //! - `cancelAccountMove`: the session given back and forgotten, and an
@@ -32,6 +34,7 @@ use crate::Host;
 use crate::api::{ANSWER_AT_MOST, REPO_AT_MOST};
 use crate::config::Config;
 use crate::group_api::Member;
+use crate::import::kept;
 use crate::migration::creds;
 use crate::schema::org::atgrp::internal::{
     cancel_account_move, finish_account_move, get_account_move, start_account_move,
@@ -280,6 +283,27 @@ impl Host {
         self.as_moving((did, nsid, ANSWER_AT_MOST), call).await
     }
 
+    /// The rotation keys on the moving account `did` that its server does
+    /// not say are its own, highest ranked first, each with whether to
+    /// suggest keeping it: not when its server says nothing of its own, as
+    /// any of them may then be the server's.
+    async fn keys_to_keep(&self, did: &str) -> Result<Vec<Value>, Error> {
+        let keys = self.other_keys(did).await?;
+        let nsid = "com.atproto.identity.getRecommendedDidCredentials";
+        let ask =
+            |pds: Xrpc, auth: Auth| async move { pds.query::<Value>(nsid, &[], Some(&auth)).await };
+        let said = self.as_moving((did, nsid, ANSWER_AT_MOST), ask).await;
+        let said = said.map(|creds| creds["rotationKeys"].as_array().cloned());
+        let own = said.unwrap_or_else(|e| {
+            tracing::warn!(did, error = ?e, "its server did not say which rotation keys are its own");
+            None
+        });
+        let keep = own.is_some();
+        let own = own.unwrap_or_default();
+        let others = keys.iter().filter(|k| !own.contains(&json!(k)));
+        Ok(others.map(|k| json!({"key": k, "keep": keep})).collect())
+    }
+
     /// The account's spaces, each brought here as its server serves them:
     /// a space it governs first, then its files there, then its repo,
     /// which holds them. How many spaces, records and files.
@@ -388,8 +412,11 @@ pub async fn get_account_move(
     let doc = host.identity.document_now(&m.did).await.ok();
     let handle = doc.as_deref().and_then(did::handle);
     let pending = host.store.pending_import(&m.did).map_err(internal)?;
-    let started = pending.is_some_and(|p| p.founder == me);
+    let started = pending.is_some_and(|p| p.waits_for(&me));
     let mut out = json!({"did": m.did, "pds": m.pds, "started": started});
+    if !started {
+        out["otherKeys"] = host.keys_to_keep(&m.did).await?.into();
+    }
     if let Some(handle) = handle {
         out["handle"] = json!(handle);
     }
@@ -397,7 +424,8 @@ pub async fn get_account_move(
 }
 
 /// Copies the account the caller signed in to move, its spaces with it,
-/// and has its server email the code that lets its identity move.
+/// and has its server email the code that lets its identity move. Any of
+/// it failing, the copy is discarded: a move is started or it is not.
 pub async fn start_account_move(
     State(host): State<Arc<Host>>,
     Extension(Member(me)): Extension<Member>,
@@ -412,11 +440,17 @@ pub async fn start_account_move(
     };
     let nsid = "com.atproto.server.getServiceAuth";
     let token = host.as_moving((&m.did, nsid, ANSWER_AT_MOST), ask).await?;
-    let address = input.address.as_deref();
-    let mut copied = host.import_as(&me, &token, address).await?;
-    let (spaces, records, files) = host.bring_spaces(&m).await?;
-    let ask = "com.atproto.identity.requestPlcOperationSignature";
-    host.moving_procedure(&m.did, ask, &Value::Null).await?;
+    let (address, keep) = (input.address.as_deref(), kept(input.keep_keys));
+    let (mut copied, _copying) = host.import_as(&me, &token, address, &keep).await?;
+    let brought = async {
+        let brought = host.bring_spaces(&m).await?;
+        let ask = "com.atproto.identity.requestPlcOperationSignature";
+        host.moving_procedure(&m.did, ask, &Value::Null).await?;
+        host.store.import_copied(&m.did).map_err(internal)?;
+        Ok(brought)
+    };
+    let brought: Result<_, Error> = brought.await;
+    let (spaces, records, files) = brought.inspect_err(|_| host.forget(&m.did))?;
     copied["spaces"] = json!({"spaces": spaces, "records": records, "blobs": files});
     Ok(typed(copied)?)
 }
@@ -431,15 +465,16 @@ pub async fn finish_account_move(
     let m = moving(&host, &me)?;
     let code = input.code.trim();
     let pending = host.store.pending_import(&m.did).map_err(internal)?;
-    if !pending.is_some_and(|p| p.founder == me) {
+    let Some(pending) = pending.filter(|p| p.waits_for(&me)) else {
         return Err(Error::new(
             StatusCode::BAD_REQUEST,
             "NotStarted",
             "start the move first",
         ));
-    }
+    };
     let account = host.store.account(&m.did).map_err(internal)?;
-    let mut asked = creds(&host, &account.expect("a move's account"));
+    let account = account.expect("a move's account");
+    let mut asked = creds(&host, &account, &pending.keep_keys);
     asked["token"] = json!(code);
     let sign = "com.atproto.identity.signPlcOperation";
     let signed = host.moving_procedure(&m.did, sign, &asked).await?;
@@ -452,7 +487,8 @@ pub async fn finish_account_move(
 }
 
 /// Forgets the account the caller signed in to move, its session given
-/// back, and discards a copy of it not yet finished.
+/// back, and discards a copy of it not yet finished: not while it is
+/// being made.
 pub async fn cancel_account_move(
     State(host): State<Arc<Host>>,
     Extension(Member(me)): Extension<Member>,
@@ -460,6 +496,7 @@ pub async fn cancel_account_move(
     let m = moving(&host, &me)?;
     let pending = host.store.pending_import(&m.did).map_err(internal)?;
     if pending.is_some_and(|p| p.founder == me) {
+        let _copying = host.copying(&m.did)?;
         host.forget(&m.did);
     }
     host.store.forget_move(&me).map_err(internal)?;
