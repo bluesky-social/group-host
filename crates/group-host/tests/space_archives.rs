@@ -232,6 +232,15 @@ async fn a_space_goes_out_and_comes_back_as_archives() {
     let mut both = [bob.did.as_str(), did.as_str()];
     both.sort();
     assert_eq!(writers, both);
+    // One the group has taken down is no writer to who reads it.
+    let rev = h.host.clock.next();
+    let held = |held| h.host.store.hold_writer(&forum, &bob.did, held, &rev);
+    held(true).unwrap();
+    let (_, _, without) = call(&h, &app, token, &export, None).await;
+    let meta = read_space_meta(&without).unwrap();
+    let writers: Vec<&str> = meta.writers.iter().map(|w| w.did.as_str()).collect();
+    assert_eq!(writers, [did.as_str()]);
+    held(false).unwrap();
 
     // Gone, then back as it went: its members, and its writers.
     let gone = json!({ "space": forum });

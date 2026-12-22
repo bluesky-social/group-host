@@ -262,7 +262,8 @@ pub(crate) fn star_answer(archive: Vec<u8>) -> Reply<Raw> {
 /// The space at `uri`, `hosted` here, as a space meta archive
 /// (`atproto-space-meta`): its policy; each account's grant beside it, as
 /// a memberspace's member; and its writers, each at the space's revision
-/// it was last heard of at, the authority among them if `whole`.
+/// it was last heard of at, the authority among them if `whole`, and none
+/// the group has taken down, which are no writers to who reads it.
 pub(crate) fn space_meta(
     host: &Host,
     uri: &str,
@@ -292,7 +293,8 @@ pub(crate) fn space_meta(
     }
     let writers = host.store.writers(uri, None, u32::MAX);
     let mut written = BTreeMap::new();
-    for w in writers.map_err(internal)? {
+    let writers = writers.map_err(internal)?;
+    for w in writers.into_iter().filter(|w| !w.held) {
         let writer = map(vec![
             ("repoRev", D::String(w.repo_rev)),
             ("data", D::Bytes(w.data)),

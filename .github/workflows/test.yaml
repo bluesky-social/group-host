@@ -60,7 +60,9 @@ jobs:
       - name: spaces alpha
         run: sh harness/alpha.sh
       - name: harness
-        run: cd harness && npm ci --omit=dev --no-audit --no-fund
+        run: |
+          (cd harness && npm ci --omit=dev --no-audit --no-fund)
+          (cd harness/space-reader && npm ci --no-audit --no-fund)
       - name: sqlite
         run: |
           # SQLite's native module for the stock PDS, which the install above
