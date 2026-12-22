@@ -45,6 +45,8 @@
     <AccountMove
       moving={data.moving}
       plan={data.plan}
+      copying={data.copying}
+      stopped={data.stopped}
       domain={data.domain}
       asked={data.asked}
       failed={form?.failed}
