@@ -117,7 +117,7 @@ Then the proxy reaches the host at `127.0.0.1:2600` and the console at `127.0.0.
 
 ## Routing through the proxy
 
-The console passes the host's paths on to it: `/console/`, `/xrpc/`, `/oauth/`, `/.well-known/` and `/img/`. It uses `fetch`, which can't carry a websocket. Relays read a PDS's repos through `com.atproto.sync.subscribeRepos`, which is a websocket, so it must reach the host directly. So the proxy splits by path. It sends `/xrpc/*`, `/oauth/*`, `/.well-known/*` and `/img/*` to `group-host:2600`, and everything else to `group-host-console:2601`. The console's pages and `/console/*` work through the console.
+The console passes the host's paths on to it: `/console/`, `/oauth-client-metadata.json`, `/xrpc/`, `/oauth/`, `/.well-known/` and `/img/`. It uses `fetch`, which can't carry a websocket. Relays read a PDS's repos through `com.atproto.sync.subscribeRepos`, which is a websocket, so it must reach the host directly. So the proxy splits by path. It sends `/xrpc/*`, `/oauth/*`, `/.well-known/*` and `/img/*` to `group-host:2600`, and everything else to `group-host-console:2601`. The console's pages, `/console/*` and `/oauth-client-metadata.json` work through the console.
 
 Both containers sit behind the one domain. The host takes the console's address to be its own (`CONSOLE_URL` defaults to `PUBLIC_URL`), and this layout makes that true. PDSes and relays fetch the host's DID document at `/.well-known/did.json` and its OAuth metadata from that origin. The host's own DID is `did:web:<domain>` unless `SERVICE_DID` says otherwise.
 

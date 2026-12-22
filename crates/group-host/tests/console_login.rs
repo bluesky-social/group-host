@@ -313,7 +313,7 @@ async fn signs_a_person_in_at_their_own_pds_and_out() {
     assert_eq!(pushed["code_challenge_method"], "S256");
     assert_eq!(
         pushed["client_id"],
-        format!("{}/console/client-metadata.json", h.url)
+        format!("{}/oauth-client-metadata.json", h.url)
     );
     let (header, claims) = jose::parts(&pushed["client_assertion"]).unwrap();
     assert_eq!(header["kid"], "console");
@@ -324,7 +324,7 @@ async fn signs_a_person_in_at_their_own_pds_and_out() {
     // A console on http is no client a deployed authorization server
     // takes: run for development, at a loopback address it serves the
     // metadata a stand-in server reads over http, its key listed.
-    let (status, meta) = h.get_path("/console/client-metadata.json").await;
+    let (status, meta) = h.get_path("/oauth-client-metadata.json").await;
     assert_eq!(status, 200);
     assert_eq!(meta["client_id"], pushed["client_id"]);
     assert_eq!(meta["jwks"]["keys"][0]["kid"], "console");
@@ -530,7 +530,11 @@ async fn refuses_a_sign_in_it_cannot_trust() {
 
 #[tokio::test]
 async fn reaches_only_public_servers_for_a_host_on_the_internet() {
-    let h = start(&[("CONSOLE_URL", "https://console.example.com")], false).await;
+    let vars = [
+        ("CONSOLE_URL", "https://console.example.com"),
+        ("SERVICE_NAME", "Riverside Groups"),
+    ];
+    let h = start(&vars, false).await;
     let (did, _) = person(&h, true).await;
     let (res, _) = sign_in(&h, &did, "/").await;
     assert_eq!(res.status(), 400);
@@ -538,11 +542,13 @@ async fn reaches_only_public_servers_for_a_host_on_the_internet() {
     assert!(why.contains("not on https"), "{why}");
     // Its client metadata, a confidential web client's.
     let console = "https://console.example.com";
-    let (_, meta) = h.get_path("/console/client-metadata.json").await;
+    let (_, meta) = h.get_path("/oauth-client-metadata.json").await;
     assert_eq!(
         meta["client_id"],
-        format!("{console}/console/client-metadata.json")
+        format!("{console}/oauth-client-metadata.json")
     );
+    // By its operator's name for it.
+    assert_eq!(meta["client_name"], "Riverside Groups");
     assert_eq!(
         meta["redirect_uris"],
         json!([

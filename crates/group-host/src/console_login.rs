@@ -80,6 +80,10 @@ const LASTS: Duration = Duration::from_secs(30 * 86_400);
 const KID: &str = "console";
 /// Where a console sign-in comes back to.
 const CALLBACK: &str = "/console/callback";
+/// Where the console's client metadata is, which makes its client id: at
+/// this path exactly, the reference authorization server's consent screen
+/// names the client by its hostname alone, not the whole URL.
+const CLIENT_METADATA: &str = "/oauth-client-metadata.json";
 
 /// The console's session cookie: its claims (the account, when it was
 /// signed and until when, in milliseconds), base64url, then their HMAC by
@@ -157,10 +161,10 @@ pub(crate) fn sign_in(
     let mut clients = clients.key(console_key(secrets)).jwks_inline();
     let scope = format!("atproto {}", account_move::move_scope(config));
     let spec = ClientSpec {
-        metadata: "/console/client-metadata.json",
+        metadata: CLIENT_METADATA,
         redirects: &[CALLBACK, MOVE_CALLBACK],
         scope: &scope,
-        name: Some("Group host"),
+        name: Some(config.brand.name.as_deref().unwrap_or("Group host")),
         home: Some("/"),
         confidential: true,
         ..ClientSpec::default()
