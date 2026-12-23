@@ -6,7 +6,7 @@
 #
 #   docker build --build-arg GROUP_HOST_COMMIT=$(git rev-parse HEAD) -t group-host:current .
 
-# The toolchain CI tests with (.knotless/workflows/test.yml).
+# The toolchain CI tests with (.github/workflows/test.yaml).
 FROM rust:1.100-bookworm AS host
 WORKDIR /src
 COPY . .
@@ -37,8 +37,6 @@ RUN npm run build
 
 # adapter-node bundles what the console imports, so it needs no
 # node_modules beside it; the host's healthcheck asks with node's fetch.
-# A release's image is this stage made with no engine (.knotless/image.sh):
-# a change here changes it there.
 FROM node:24.22.1-bookworm-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates tini \

@@ -817,6 +817,11 @@ async fn keeps_the_writers_repo_hosts_tell_it_of() {
     assert_eq!(status, 401);
     let (status, said) = list_writers(&x, "&limit=0", &[]).await;
     assert_eq!((status, said["error"].as_str()), (401, Some("MissingJwt")));
+    // Switched off, the group lists none, to a credential from before too.
+    host.deactivate_account(&x.group, &x.group, &[]).unwrap();
+    let said = list_writers(&x, "", &headers).await;
+    assert_eq!(error(&said), (400, "RepoDeactivated"));
+    host.activate_account(&x.group).unwrap();
 
     // Alice taken out of the set: listed as removed, after the rest.
     host.remove_writer(&x.space, &x.alice.did).unwrap();

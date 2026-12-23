@@ -1,0 +1,108 @@
+# The console used as people use it, as `just e2e` runs it: in Chromium,
+# signed in to through the reference PDS's own approval page, an app
+# signed in as a group through it and writing as the group, an app
+# declined, and signing out (harness/e2e/flows.spec.mjs), over a world
+# seeded for the run (harness/e2e/setup.mjs); then the guides' pictures
+# drawn again over the console as it is, failing if what one shows has
+# changed (harness/shots.mjs --check). The tests show the host's
+# methods do what they say; this, that the console and the host and a PDS
+# do it together. The page each failed flow ended on is kept as an
+# artifact.
+#
+# The world runs the reference PDS on the space alpha harness/alpha.sh
+# builds, as the tests do, so that writes in a space are made here.
+name: e2e
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main, "feature/*"]
+    paths:
+      - web/**
+      - lexicons/**
+      - crates/**
+      - Cargo.toml
+      - Cargo.lock
+      - harness/e2e/**
+      - docs/guides/**
+      - harness/look/**
+      - harness/shots.mjs
+      - harness/world.mjs
+      - harness/pds.mjs
+      - harness/alpha.sh
+      - harness/tls-proxy.mjs
+      - harness/package.json
+      - harness/package-lock.json
+      - .github/workflows/e2e.yaml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  RUSTUP_TOOLCHAIN: "1.100.0"
+  GROUP_HOST_DEV_ENV: /opt/atproto/packages/dev-env
+
+jobs:
+  e2e:
+    # Playwright has no Chromium build for ubuntu-latest (26.04) yet.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            harness/package-lock.json
+      - name: rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: e2e-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: e2e-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-
+      - name: packages
+        run: |
+          (cd web && npm ci --no-audit --no-fund)
+          (cd harness && npm ci --no-audit --no-fund)
+      - name: alpha's directory
+        run: sudo install -d -o "$USER" /opt/atproto
+      - uses: actions/cache@v4
+        with:
+          path: /opt/atproto
+          key: alpha-ubuntu-24.04-${{ hashFiles('harness/alpha.sh', '.node-version') }}
+      - name: spaces alpha
+        run: sh harness/alpha.sh
+      - name: chromium
+        run: cd harness && npx playwright install --with-deps chromium
+      - name: build
+        run: |
+          # The host and the console side by side, as neither needs the other.
+          cargo build -p group-host -p atgrp & cargo=$!
+          (cd web && npm run build) || { kill $cargo; exit 1; }
+          wait $cargo
+      - name: flows
+        run: cd harness && npx playwright test -c e2e/playwright.config.mjs
+      - name: failed flows
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-failures
+          path: target/e2e/*/*/test-failed-*.png
+          if-no-files-found: ignore
+      - name: guides
+        timeout-minutes: 20
+        run: |
+          # Each guide's look lines over a fresh world, the console from its
+          # source; only their text is compared, as pixels differ every run.
+          (cd web && npm run lex)
+          node harness/shots.mjs --check

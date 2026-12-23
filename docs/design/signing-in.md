@@ -192,14 +192,18 @@ An app speaks for the group elsewhere by sending the host an
 `atproto-proxy` header naming a service. The host sends the call on with
 service auth the group signs, good for a minute and for that method
 alone ([atproto](https://atproto.com/specs/xrpc)). `getServiceAuth`
-hands an app such a token directly.
+hands an app such a token directly. An OAuth app can omit the method
+when its grant includes `rpc:*` for that exact external `did#service`.
+A token without a method expires within a minute.
 
 The host can't see what another service's method does. So only a member
 who may do anything as the group may let an app speak for it there. An
 `rpc:` scope for another service is kept at approval only if the roles
-hold `repo:*`, and the member must still hold it at each call. Methods
-that manage the account itself are never sent on. The
-[API reference](../reference/api.md) lists the refusals.
+hold `repo:*`, and the member must still hold it at each call. The host
+reserves account administration, space and group methods for their own
+protocol flows, including space notifications and migrations. The host
+also refuses its own service DID and the signing group's DID as
+audiences. The [API reference](../reference/api.md) lists the refusals.
 
 Bluesky's apps keep an account's preferences (saved feeds, muted words,
 what to show) at its PDS, not at the AppView, so the host keeps the
@@ -233,7 +237,10 @@ no deployed server takes a client, so the console runs as one for
 development, against a stand-in server: on `http` at a loopback address
 it serves metadata that server reads over `http`, at a local name on
 `https` (under `test`, say) metadata for local names, and on `http`
-under any other name none at all.
+under any other name none at all. The client id is
+`/oauth-client-metadata.json` on the console, the one path for which the
+reference server's consent page shows a hostname in place of a URL, if
+the console is at its scheme's own port.
 
 A sign-in under way is kept in the database by its `state`, so any
 process can answer the callback. The browser holds that `state` in a

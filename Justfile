@@ -11,11 +11,12 @@ oxfmt := "web/node_modules/.bin/oxfmt"
 js := "web harness docs-site examples"
 
 # Install the web pages' packages, the harness's (the reference PDS the
-# tests reach the network through), coverage tools, and cargo-deny for
-# `just lint`.
+# tests reach the network through, and atproto's reader of spaces),
+# coverage tools, and cargo-deny for `just lint`.
 setup:
     cd web && npm install --no-audit --no-fund
     cd harness && npm ci --no-audit --no-fund
+    cd harness/space-reader && npm ci --no-audit --no-fund
     rustup component add llvm-tools-preview --toolchain stable
     command -v cargo-llvm-cov >/dev/null || cargo install cargo-llvm-cov
     command -v cargo-deny >/dev/null || cargo install --locked cargo-deny
@@ -57,17 +58,10 @@ diagrams:
 docs-site:
     cd docs-site && npm ci --no-audit --no-fund && npm run dev
 
-# The docs site, built and deployed as the repository's, at
-# https://chadtmiller-com.knotless.page/group-host/, as its owner, signed
-# in with `knotless login`. The docs check deploys it on each push to main.
-docs-deploy:
-    cd docs-site && npm ci --no-audit --no-fund && npm run build
-    knotless repo site knotless://chadtmiller.com/group-host docs-site/dist --not-found 404.html
-
-# Tags the release that last landed, then cuts the next from main's
-# change files as the `Release <version>` pull (deploy/release.sh), as
-# the owner, signed in with `knotless login`, as the release-pull
-# workflow does on each push to main; --dry-run pushes nothing.
+# Cuts the next release from main's change files as the `Release
+# <version>` pull (deploy/release.sh), as whoever `gh` is signed in as,
+# as the release-pull workflow does on each push to main; --dry-run
+# pushes nothing.
 release *args:
     deploy/release.sh {{args}}
 

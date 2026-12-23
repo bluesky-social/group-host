@@ -53,6 +53,17 @@ export const joins = async (name, handle) => {
   expect(said.status, JSON.stringify(said)).toBe('admitted');
 };
 
+/// Has `domain` name the group `did` from now on (none, without it), and
+/// its traffic reach the host if it `reaches`, as its owner's DNS records
+/// would (../domains.mjs).
+export const pointing = async (domain, { did, reaches = false } = {}) => {
+  const res = await fetch(world.domains, {
+    method: 'POST',
+    body: JSON.stringify({ domain, did, reaches })
+  });
+  expect(res.ok).toBe(true);
+};
+
 /// Stands in for the host's handle search (org.atgrp.internal.searchActors)
 /// in the browser `context`, as the typeahead service it asks would on the
 /// whole network, with names and pictures the reference directory has

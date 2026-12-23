@@ -256,6 +256,7 @@ impl Host {
     ///   or one of this host's own the proposal has a group session call
     ///   ([`ASKS`], but the `internal` ones), for this host or any, for
     ///   roles holding the action it asks, checked again at each call;
+    /// - `rpc:*`, for one external service, for roles with `repo:*`;
     /// - `space:T?…`, where some space of the group's of type `T` lets the
     ///   roles write each collection asked for, as asked, as the group; or
     ///   read it, if reading is all it asks; and, where the group has no
@@ -311,9 +312,15 @@ impl Host {
                 })
             } else if let Scope::Rpc(r) = &scope {
                 let ours = format!("{NS}.");
-                r.lxms.iter().all(|m| match m.starts_with(&ours) {
-                    true => self.own_method(r, m, &held),
-                    false => everything && m != "*",
+                r.lxms.iter().all(|m| match m.as_str() {
+                    "*" => {
+                        everything
+                            && r.aud
+                                .split_once('#')
+                                .is_some_and(|(did, _)| !self.local_audience(did, group))
+                    }
+                    m if m.starts_with(&ours) => self.own_method(r, m, &held),
+                    _ => everything,
                 })
             } else if let Some(want) = parsed.as_ref().filter(|w| !w.manage.is_empty()) {
                 may_manage(s, want)

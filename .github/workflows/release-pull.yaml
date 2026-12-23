@@ -1,0 +1,52 @@
+# Keeps the `Release <version>` pull in step with main, as `just release`
+# does from a maintainer's machine: on each push to main, deploy/release.sh
+# cuts the next release from main's change files, force-pushed to
+# release/next with its pull opened or brought up to date, and leaves a
+# pull that already releases them alone. Merging that pull is the release,
+# which release.yaml publishes.
+#
+# It acts with the workflow's own token, so GitHub holds the pull's checks
+# until someone who can write here approves them on its page, each time
+# this pushes to it.
+name: release-pull
+
+on:
+  push:
+    branches: [main]
+
+# One at a time. A run always releases main as it is when it runs, so one
+# that waited and was passed over by a newer is not missed.
+concurrency:
+  group: release-pull
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+env:
+  KNOPE_VERSION: "0.23.2"
+  KNOPE_SHA256: c64f6281e012fc8e046ebd6f30be76c583e88b9ad55b00c7b1809b030db92eee
+
+jobs:
+  release-pull:
+    runs-on: ubuntu-latest
+    steps:
+      # The whole history, for the merge the script tries.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: knope
+        run: |
+          curl -fsSLo /tmp/knope.tgz "https://github.com/knope-dev/knope/releases/download/knope%2Fv$KNOPE_VERSION/knope-x86_64-unknown-linux-musl.tgz"
+          echo "$KNOPE_SHA256  /tmp/knope.tgz" | sha256sum -c -
+          mkdir -p "$HOME/.local/bin"
+          tar -xzf /tmp/knope.tgz --strip-components 1 -C "$HOME/.local/bin" knope-x86_64-unknown-linux-musl/knope
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: release
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          deploy/release.sh
+        env:
+          GH_TOKEN: ${{ github.token }}

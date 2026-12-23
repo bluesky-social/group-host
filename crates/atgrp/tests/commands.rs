@@ -713,13 +713,10 @@ async fn moves_an_account_and_its_spaces_here_to_become_a_group() {
         format!("{name}@test.com"),
         "harbor-password",
     );
-    let made = pds(
-        "com.atproto.server.createAccount",
-        "",
-        Some(json!({"handle": handle, "email": email, "password": password})),
-        None,
-    )
-    .await;
+    let recovery = Keypair::generate(Curve::K256).public().did_key();
+    let account =
+        json!({"handle": handle, "email": email, "password": password, "recoveryKey": recovery});
+    let made = pds("com.atproto.server.createAccount", "", Some(account), None).await;
     let (did, jwt) = (
         made["did"].as_str().unwrap(),
         made["accessJwt"].as_str().unwrap(),
@@ -791,14 +788,25 @@ async fn moves_an_account_and_its_spaces_here_to_become_a_group() {
     )
     .await;
     assert!(said.contains("no move of"), "{said}");
+    // A key it is told to keep has to be one the account has.
+    let other = Keypair::generate(Curve::K256).public().did_key();
+    let said = fails(
+        &mover,
+        &["account", "import", &handle, "--keep-keys", &other],
+    )
+    .await;
+    assert!(said.contains("so it cannot be kept"), "{said}");
     // Asked for no address, it comes under its own label; started again at
     // another, it is brought under that one instead, and finished with the
-    // code alone.
-    let said = ok(&mover, &["account", "import", &handle]).await;
+    // code alone. The key its owner added stays unless told otherwise.
+    let said = ok(&mover, &["account", "import", &handle, "--keep-keys", ""]).await;
     assert!(said.contains(&format!("as   {name}.groups.test")), "{said}");
+    assert!(!said.contains("keeping"), "{said}");
     let club = format!("{name}-club");
     let said = ok(&mover, &["account", "import", &handle, "--address", &club]).await;
     assert!(said.contains(&format!("as   {club}.groups.test")), "{said}");
+    let keeping = format!("keeping   {recovery}\ncopied");
+    assert!(said.contains(&keeping), "{said}");
     assert!(
         said.contains("brought   3 spaces: 2 records, 1 files"),
         "{said}"
@@ -819,6 +827,9 @@ async fn moves_an_account_and_its_spaces_here_to_become_a_group() {
         said,
         format!("moved: {club}.groups.test is a group here, run by you\n")
     );
+    let last = h.host.plc.last_op(did).await.unwrap().to_json();
+    let ours = h.host.secrets.rotation.public().did_key();
+    assert_eq!(last["rotationKeys"], json!([recovery, ours]));
     let store = &h.host.store;
     assert!(h.host.deactivation(did).unwrap().is_none());
     assert!(store.space(&forum).unwrap().unwrap().public_read);
@@ -1048,6 +1059,28 @@ async fn prints_the_tools_the_host_counted() {
     let printed = ok(&env(&h, 0), &["admin", "stats", "--days", "1"]).await;
     let last = printed.lines().last().unwrap();
     assert_eq!(last, "tool\tmember_list\t1 calls, 1 failed");
+}
+
+#[tokio::test]
+async fn takes_a_group_down_and_brings_it_back_as_the_hosts_operator() {
+    let h = host_with(&[("HOST_ADMINS", net().accounts[0].did.clone())]).await;
+    let (alice, bob) = (env(&h, 0), env(&h, 1));
+    let group = "riders.groups.test";
+    ok(
+        &bob,
+        &["group", "create", group, "--display-name", "Riders"],
+    )
+    .await;
+    let did = h.host.store.account(group).unwrap().unwrap().did;
+    let refused = fails(&bob, &["admin", "group", "takedown", group]).await;
+    assert!(refused.contains("Forbidden"), "{refused}");
+    let printed = ok(&alice, &["admin", "group", "takedown", group]).await;
+    assert_eq!(printed, format!("taken down\t{did}\n"));
+    let refused = fails(&bob, &["group", "deactivate", group, "--undo"]).await;
+    assert!(refused.contains("RepoTakendown"), "{refused}");
+    let printed = ok(&alice, &["admin", "group", "takedown", group, "--undo"]).await;
+    assert_eq!(printed, format!("restored\t{did}\n"));
+    assert_eq!(h.host.store.off(&did).unwrap(), None);
 }
 
 /// A host where only its founders start groups, run by `admin`th account.

@@ -293,6 +293,11 @@ fn ours(methods: Methods<Arc<Host>>) -> Methods<Arc<Host>> {
         )
         .auth_first_for::<Member, _>(internal::remove_recovery_key::Main)
         .procedure(
+            internal::restore_group::Main,
+            group_lifecycle::restore_group,
+        )
+        .auth_first_for::<Operator, _>(internal::restore_group::Main)
+        .procedure(
             internal::revoke_app_password::Main,
             app_passwords::revoke_app_password,
         )
@@ -313,6 +318,11 @@ fn ours(methods: Methods<Arc<Host>>) -> Methods<Arc<Host>> {
             account_move::start_account_move,
         )
         .auth_first_for::<Member, _>(internal::start_account_move::Main)
+        .procedure(
+            internal::take_down_group::Main,
+            group_lifecycle::take_down_group,
+        )
+        .auth_first_for::<Operator, _>(internal::take_down_group::Main)
         .procedure(
             internal::update_group_handle::Main,
             group_handle::update_group_handle,

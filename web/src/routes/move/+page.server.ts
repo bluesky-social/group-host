@@ -5,7 +5,6 @@ import type { Actions, PageServerLoad } from './$types';
 import { fail, redirect } from '@sveltejs/kit';
 import { act, domainOf, xrpc } from '#lib/data.ts';
 import { refused } from '#lib/errors.ts';
-import { m } from '#lib/paraglide/messages.js';
 import { admitting } from '#lib/admission.ts';
 
 type Did = `did:${string}:${string}`;
@@ -13,6 +12,7 @@ type Did = `did:${string}:${string}`;
 /**
  * Who is moving an account here, having spent the admission an app sent
  * them with if they needed it, the account they signed in to move if any,
+ * how far its copy is while one is under way, or why the last one failed,
  * and, until its move starts, what moving it would make of it.
  */
 export const load: PageServerLoad = async (event) => {
@@ -27,16 +27,20 @@ export const load: PageServerLoad = async (event) => {
   if (!moving.did) return { actor, admission, moving: null, plan: null };
   const did = moving.did as Did;
   const address = event.url.searchParams.get('address')?.trim() || undefined;
-  const plan = moving.started
-    ? null
-    : await xrpc<typeof checkImport.main>(event, 'org.atgrp.internal.checkImport', {
-        did,
-        address
-      });
+  const { copying, failed: stopped } = moving;
+  const plan =
+    moving.started || copying
+      ? null
+      : await xrpc<typeof checkImport.main>(event, 'org.atgrp.internal.checkImport', {
+          did,
+          address
+        });
   return {
     actor,
     admission,
-    moving: { did, handle: moving.handle, pds: moving.pds },
+    moving: { did, handle: moving.handle, pds: moving.pds, keys: moving.otherKeys ?? [] },
+    copying,
+    stopped,
     plan,
     asked: address,
     domain: await domainOf(event)
@@ -58,12 +62,11 @@ export const actions: Actions = {
   },
   start: async (event) => {
     const form = await event.request.formData();
-    return act(
-      event,
-      'org.atgrp.internal.startAccountMove',
-      { address: text(form, 'address') || undefined },
-      { BlobTooLarge: m.route_move_blob_too_large }
-    );
+    const keys = form.getAll('keepKey').map(String);
+    return act(event, 'org.atgrp.internal.startAccountMove', {
+      address: text(form, 'address') || undefined,
+      keepKeys: keys.map((key) => ({ key }))
+    });
   },
   finish: async (event) => {
     const form = await event.request.formData();

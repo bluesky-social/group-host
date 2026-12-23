@@ -3,7 +3,6 @@
 //! `org.atgrp.*` methods that run a group. `docs/design/README.md`
 //! says how it is built and what is still to come.
 
-pub mod account_labels;
 pub mod account_move;
 pub mod actor_search;
 pub mod actors;
@@ -18,6 +17,7 @@ pub mod blobs;
 pub mod brand;
 pub mod config;
 pub mod console_login;
+pub(crate) mod copies;
 pub mod firehose;
 pub mod founders;
 pub mod group;
@@ -99,6 +99,10 @@ pub struct Host {
     pub clock: atproto::tid::TidClock,
     /// Held while a commit is made, one lock for each group's commits.
     writing: repo::Writing,
+    /// Held while a writer set is changed, with what decides the change:
+    /// a write and a takedown of its writer, or its lifting, never undo
+    /// each other.
+    writers: std::sync::Mutex<()>,
     /// Told of each new event, which wakes the firehose's streams.
     pub events: tokio::sync::broadcast::Sender<()>,
     /// For the services it is set with: the PLC directory, the crawlers.
@@ -114,6 +118,8 @@ pub struct Host {
     /// The console's sign-in, of people as themselves and to accounts
     /// being moved here, over its OAuth client (`console_login::sign_in`).
     pub(crate) console: atproto_server::sign_in::SignIn,
+    /// The accounts being copied here now, and how far each copy is.
+    pub(crate) copies: Arc<copies::Copies>,
     /// The console's OAuth client's metadata, as it serves it.
     console_client: atproto_server::sign_in::Clients,
     /// The MCP server's OAuth server, MCP clients' tokens checked
@@ -170,11 +176,13 @@ impl Host {
             identity,
             clock,
             writing: Default::default(),
+            writers: Default::default(),
             events: tokio::sync::broadcast::channel(16).0,
             http: net.http,
             guarded: net.guarded,
             reading,
             console,
+            copies: Default::default(),
             console_client,
             mcp,
             mcp_tools: mcp::tools(),
@@ -437,6 +445,9 @@ pub async fn serve(config: Config) -> anyhow::Result<()> {
             let _ = tokio::time::timeout(minute, woken).await;
         }
     });
+    // Accounts taken down held out of the writers their spaces' syncers
+    // see, and let back in as a takedown lapses.
+    tokio::spawn(takedown::holding(host.clone(), takedown::HOLD_EVERY));
     // Word of writes owed to authorities elsewhere, and word of lapses and
     // deletions owed to syncers, tried as it falls due.
     let delivering = host.clone();

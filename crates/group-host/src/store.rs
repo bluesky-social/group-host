@@ -649,6 +649,27 @@ pub const MIGRATIONS: &[&str] = &[
     DROP TABLE mcp_request;
     DROP TABLE mcp_grant;
 ",
+    // An account's move here is kept from its first write, before its copy
+    // is whole, which `copied` says; every one kept before was. And the
+    // rotation keys its DID keeps, as JSON.
+    "
+    ALTER TABLE account_import ADD COLUMN copied INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE account_import ADD COLUMN keep_keys TEXT NOT NULL DEFAULT '[]';
+",
+    // A writer the group has taken down is held out of the writer set as
+    // its syncers see it, but kept, its writes still known (`takedown.rs`).
+    "
+    ALTER TABLE space_writer ADD COLUMN held INTEGER NOT NULL DEFAULT 0;
+",
+    // A group the host's operators have taken down, apart from one its own
+    // stewards switched off, which they may switch back on.
+    "
+    CREATE TABLE host_takedown (
+        did TEXT PRIMARY KEY REFERENCES account (did),
+        at INTEGER NOT NULL,
+        by TEXT NOT NULL
+    );
+",
 ];
 
 /// The host's own tables, migrated with atproto-sqlite's stores in one
@@ -717,14 +738,20 @@ const UNGRANT: &str = "DELETE FROM space_grant WHERE space = ?1 AND did = ?2";
 const UNGRANT_ALL: &str = "DELETE FROM space_grant WHERE space = ?1";
 const MEMBERS: &str =
     "SELECT did, read, write FROM space_grant WHERE space = ?1 AND did > ?2 ORDER BY did LIMIT ?3";
-const WRITING: &str =
-    "SELECT 1 FROM space_writer WHERE space = ?1 AND did = ?2 AND removed_at IS NULL";
+const STANDING: &str =
+    "SELECT held FROM space_writer WHERE space = ?1 AND did = ?2 AND removed_at IS NULL";
 const WRITER_REV: &str = "SELECT repo_rev FROM space_writer WHERE space = ?1 AND did = ?2";
-const LAST_SPACE_REV: &str = "SELECT MAX(space_rev) FROM space_writer WHERE space = ?1";
-const PUT_WRITER: &str = "INSERT INTO space_writer (space, did, repo_rev, data, space_rev, removed_at) VALUES (?1, ?2, ?3, ?4, ?5, NULL) ON CONFLICT (space, did) DO UPDATE SET repo_rev = ?3, data = ?4, space_rev = ?5, removed_at = NULL";
-const REMOVE_WRITER: &str = "UPDATE space_writer SET space_rev = ?3, removed_at = ?4 WHERE space = ?1 AND did = ?2 AND removed_at IS NULL";
-const WRITERS: &str = "SELECT did, repo_rev, data, space_rev FROM space_writer WHERE space = ?1 AND removed_at IS NULL AND space_rev > ?2 ORDER BY space_rev LIMIT ?3";
-const WRITER_LOG: &str = "SELECT did, repo_rev, data, space_rev, removed_at IS NOT NULL FROM space_writer WHERE space = ?1 AND space_rev > ?2 ORDER BY space_rev LIMIT ?3";
+const LAST_SPACE_REV: &str =
+    "SELECT MAX(space_rev) FROM space_writer WHERE space = ?1 AND space_rev > ''";
+const PUT_WRITER: &str = "INSERT INTO space_writer (space, did, repo_rev, data, space_rev, removed_at) VALUES (?1, ?2, ?3, ?4, ?5, NULL) ON CONFLICT (space, did) DO UPDATE SET repo_rev = ?3, data = ?4, space_rev = ?5, removed_at = NULL, held = 0";
+/// One held out from its first write was never told of: its `space_rev` is
+/// empty, before every revision, so no list of changes has it.
+const PUT_HELD_WRITER: &str = "INSERT INTO space_writer (space, did, repo_rev, data, space_rev, held) VALUES (?1, ?2, ?3, ?4, '', 1) ON CONFLICT (space, did) DO UPDATE SET repo_rev = ?3, data = ?4, removed_at = NULL, held = 1 WHERE repo_rev < ?3";
+const HOLD_WRITER: &str = "UPDATE space_writer SET held = ?3, space_rev = ?4 WHERE space = ?1 AND did = ?2 AND removed_at IS NULL";
+const REMOVE_WRITER: &str = "UPDATE space_writer SET space_rev = CASE held WHEN 1 THEN space_rev ELSE ?3 END, removed_at = ?4 WHERE space = ?1 AND did = ?2 AND removed_at IS NULL";
+const WRITERS: &str = "SELECT did, repo_rev, data, space_rev, held FROM space_writer WHERE space = ?1 AND removed_at IS NULL AND (?2 IS NULL OR space_rev > ?2) ORDER BY space_rev LIMIT ?3";
+const WRITER_LOG: &str = "SELECT did, repo_rev, data, space_rev, held, removed_at IS NOT NULL OR held FROM space_writer WHERE space = ?1 AND space_rev > ?2 ORDER BY space_rev LIMIT ?3";
+const EVERY_SPACE: &str = "SELECT uri, authority FROM space ORDER BY uri";
 const PUT_REGISTRATION: &str = "INSERT INTO space_registration (space, endpoint, token, expires_at, expiry_told) VALUES (?1, ?2, ?3, ?4, 0) ON CONFLICT (space, endpoint, token) DO UPDATE SET expires_at = ?4, expiry_told = 0";
 const REGISTRATION: &str =
     "SELECT expires_at FROM space_registration WHERE space = ?1 AND endpoint = ?2 AND token = ?3";
@@ -807,6 +834,10 @@ const OWN_SPACE_HOLDING: &str = "SELECT did FROM space_record WHERE path = ?2 AN
 const DEACTIVATE: &str = "INSERT INTO deactivation (did, at, by, stewards) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (did) DO NOTHING";
 const DEACTIVATION: &str = "SELECT at, by, stewards FROM deactivation WHERE did = ?1";
 const ACTIVATE: &str = "DELETE FROM deactivation WHERE did = ?1";
+const TAKE_DOWN: &str =
+    "INSERT INTO host_takedown (did, at, by) VALUES (?1, ?2, ?3) ON CONFLICT (did) DO NOTHING";
+const RESTORE: &str = "DELETE FROM host_takedown WHERE did = ?1";
+const OFF: &str = "SELECT EXISTS (SELECT 1 FROM host_takedown WHERE did = ?1), EXISTS (SELECT 1 FROM deactivation WHERE did = ?1)";
 /// What goes with an account, in an order its references allow.
 const FORGET_ACCOUNT: &[&str] = &[
     "DELETE FROM atproto_mcp_connection WHERE json_extract(connection, '$.app.group') = ?1",
@@ -827,6 +858,7 @@ const FORGET_ACCOUNT: &[&str] = &[
     "DELETE FROM index_record WHERE space IN (SELECT uri FROM space WHERE authority = ?1)",
     "DELETE FROM index_repo WHERE space IN (SELECT uri FROM space WHERE authority = ?1)",
     "DELETE FROM deactivation WHERE did = ?1",
+    "DELETE FROM host_takedown WHERE did = ?1",
     "DELETE FROM site_domain WHERE did = ?1",
     "DELETE FROM address WHERE did = ?1",
     "DELETE FROM outbox WHERE repo = ?1",
@@ -983,13 +1015,16 @@ pub struct Space {
 }
 
 /// A repo's last write in a space, as its authority knows it: its
-/// revision and digest, and the space's revision when it was told.
+/// revision and digest, the space's revision when it was told, and
+/// whether the group has taken its account down there, so that the
+/// space's syncers are told it is no writer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Writer {
     pub did: String,
     pub repo_rev: String,
     pub data: Vec<u8>,
     pub space_rev: String,
+    pub held: bool,
 }
 
 /// A change to a space's writer set, as its authority keeps it: the
@@ -1047,6 +1082,26 @@ pub struct Deactivation {
     pub at: i64,
     pub by: String,
     pub stewards: Vec<String>,
+}
+
+/// Why an account here is off: read by nobody, and written as by nobody.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Off {
+    /// The host's operators took it down, whether its stewards switched it
+    /// off too or not: only they bring it back.
+    TakenDown,
+    /// Its stewards switched it off, or it is moving.
+    Deactivated,
+}
+
+impl Off {
+    /// The status a PDS gives an account that is off so.
+    pub fn status(self) -> &'static str {
+        match self {
+            Off::TakenDown => "takendown",
+            Off::Deactivated => "deactivated",
+        }
+    }
 }
 
 /// A record in the host's index of a space: when it was indexed, in
@@ -1137,6 +1192,7 @@ fn writer(row: &rusqlite::Row) -> rusqlite::Result<Writer> {
         repo_rev: row.get(1)?,
         data: row.get(2)?,
         space_rev: row.get(3)?,
+        held: row.get(4)?,
     })
 }
 
@@ -2202,11 +2258,27 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Whether `did` is in `space`'s writer set.
+    /// Whether `did` is in `space`'s writer set, held out of it as its
+    /// syncers see it or not.
     pub fn writing(&self, space: &str, did: &str) -> Result<bool> {
+        Ok(self.standing(space, did)?.is_some())
+    }
+
+    /// How `did` stands in `space`'s writer set: held out of it as its
+    /// syncers see it, or not; none if it is not in it.
+    pub fn standing(&self, space: &str, did: &str) -> Result<Option<bool>> {
         let conn = self.conn();
-        let found = conn.query_row(WRITING, [space, did], |_| Ok(()));
-        Ok(found.optional()?.is_some())
+        let found = conn.query_row(STANDING, [space, did], |r| r.get(0));
+        Ok(found.optional()?)
+    }
+
+    /// Every space here, each with its authority.
+    pub fn every_space(&self) -> Result<Vec<(String, String)>> {
+        let conn = self.conn();
+        let mut q = conn.prepare(EVERY_SPACE)?;
+        let rows = q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)));
+        let rows = rows?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Keeps `did`'s repo in `space` as at `repo_rev` with digest `data`, at
@@ -2235,9 +2307,44 @@ impl Store {
         Ok(Some(before))
     }
 
+    /// Keeps a write of `did`'s in `space`, held out of its writer set as
+    /// [`Store::record_writer`] keeps one in it, but that the space's
+    /// revision stays: its syncers are told nothing.
+    pub fn record_held_writer(
+        &self,
+        space: &str,
+        did: &str,
+        repo_rev: &str,
+        data: &[u8],
+    ) -> Result<()> {
+        let conn = self.conn();
+        conn.execute(PUT_HELD_WRITER, params![space, did, repo_rev, data])?;
+        Ok(())
+    }
+
+    /// Holds `did`, a writer in `space`, out of the writer set as its
+    /// syncers see it, or lets it back in if not `held`, at the space's
+    /// revision `space_rev`: the space's revision before.
+    pub fn hold_writer(
+        &self,
+        space: &str,
+        did: &str,
+        held: bool,
+        space_rev: &str,
+    ) -> Result<Option<String>> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let before = tx.query_row(LAST_SPACE_REV, [space], |r| r.get(0))?;
+        let kept = tx.execute(HOLD_WRITER, params![space, did, held, space_rev]);
+        kept?;
+        tx.commit()?;
+        Ok(before)
+    }
+
     /// Takes `did` out of `space`'s writer set at the space's revision
     /// `space_rev`, at `now`: the space's revision before, or none if it
-    /// was not in the set.
+    /// was not in the set. One held out stays at the revision its syncers
+    /// were told of.
     pub fn remove_writer(
         &self,
         space: &str,
@@ -2253,13 +2360,14 @@ impl Store {
         Ok((removed > 0).then_some(before))
     }
 
-    /// The repos written in `space` and still in its writer set, in the
-    /// order the space last heard of each, after `cursor` (a space
-    /// revision), at most `limit`.
+    /// The repos written in `space` and still in its writer set, those
+    /// held out of it as its syncers see it too, in the order the space
+    /// last heard of each, after `cursor` (a space revision), at most
+    /// `limit`.
     pub fn writers(&self, space: &str, cursor: Option<&str>, limit: u32) -> Result<Vec<Writer>> {
         let conn = self.conn();
         let mut q = conn.prepare(WRITERS)?;
-        let rows = q.query_map(params![space, cursor.unwrap_or(""), limit], writer);
+        let rows = q.query_map(params![space, cursor, limit], writer);
         let rows = rows?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -2278,7 +2386,7 @@ impl Store {
         let rows = q.query_map(params![space, cursor.unwrap_or(""), limit], |r| {
             Ok(WriterChange {
                 writer: writer(r)?,
-                removed: r.get(4)?,
+                removed: r.get(5)?,
             })
         });
         let rows = rows?;
@@ -2601,6 +2709,43 @@ impl Store {
             by,
             stewards: serde_json::from_str(&stewards).expect("stewards the host wrote"),
         }))
+    }
+
+    /// Whether `did` is off, and why: taken down before switched off.
+    pub fn off(&self, did: &str) -> Result<Option<Off>> {
+        let conn = self.conn();
+        let found = conn.query_row(OFF, [did], |r| Ok((r.get(0)?, r.get(1)?)));
+        Ok(match found? {
+            (true, _) => Some(Off::TakenDown),
+            (false, true) => Some(Off::Deactivated),
+            (false, false) => None,
+        })
+    }
+
+    /// Takes `did` down, by the operator `by` at `at`, with `events`:
+    /// `false` if it is down already.
+    pub fn take_down(&self, did: &str, at: i64, by: &str, events: &[Event]) -> Result<bool> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        if tx.execute(TAKE_DOWN, params![did, at, by])? == 0 {
+            return Ok(false);
+        }
+        sequence(&tx, did, events)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Brings `did` back from being taken down, with `events`: `false` if
+    /// it was not down.
+    pub fn restore(&self, did: &str, events: &[Event]) -> Result<bool> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        if tx.execute(RESTORE, [did])? == 0 {
+            return Ok(false);
+        }
+        sequence(&tx, did, events)?;
+        tx.commit()?;
+        Ok(true)
     }
 
     /// Forgets `did`: its account, its repos, its spaces and what the host

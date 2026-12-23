@@ -94,8 +94,8 @@ The schemas are in `lexicons/`, the image and compose file in
 `Dockerfile` and `deploy/`, and the test harness in `harness/`. Two small
 apps in `examples/` use the host as any app would: one signs in as a group
 and reads it, the other joins a group for a person. The
-`atproto` and `atproto-client` crates live in
-[their own repository](https://knotless.dev/chadtmiller.com/atproto).
+`atproto` and `atproto-client` crates come from their own Cargo
+registry (`.cargo/config.toml`).
 [The pieces](docs/design/README.md#the-pieces) has the full table.
 
 ## Quickstart

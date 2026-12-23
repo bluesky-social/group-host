@@ -7,11 +7,11 @@
 pub const NSID: &str = "org.atgrp.internal.cancelAccountMove";
 
 /// The lexicon, as JSON.
-pub const LEXICON: &str = r#"{"defs":{"main":{"description":"Stop moving the account the caller signed in to move: its tokens are given back to its server and forgotten here, and a copy of it not yet finished is discarded.","errors":[{"description":"No account is signed in for the caller to move.","name":"NotFound"}],"output":{"encoding":"application/json","schema":{"properties":{},"type":"object"}},"type":"procedure"}},"id":"org.atgrp.internal.cancelAccountMove","lexicon":1}"#;
+pub const LEXICON: &str = r#"{"defs":{"main":{"description":"Stop moving the account the caller signed in to move: its tokens are given back to its server and forgotten here, a copy of it under way (startAccountMove) is stopped, and one not yet finished is discarded.","errors":[{"description":"No account is signed in for the caller to move.","name":"NotFound"},{"description":"importAccount is copying the account here, for the caller: wait for that copy to end.","name":"Copying"}],"output":{"encoding":"application/json","schema":{"properties":{},"type":"object"}},"type":"procedure"}},"id":"org.atgrp.internal.cancelAccountMove","lexicon":1}"#;
 
 /// Stop moving the account the caller signed in to move: its tokens are given
-/// back to its server and forgotten here, and a copy of it not yet finished is
-/// discarded.
+/// back to its server and forgotten here, a copy of it under way
+/// (startAccountMove) is stopped, and one not yet finished is discarded.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Main;
 
@@ -57,14 +57,18 @@ impl ::atproto::lex::Data for Output {}
 pub enum Error {
     /// No account is signed in for the caller to move.
     NotFound,
+    /// importAccount is copying the account here, for the caller: wait for that
+    /// copy to end.
+    Copying,
 }
 
 impl ::atproto::lex::Declared for Error {
-    const ALL: &'static [Error] = &[Error::NotFound];
+    const ALL: &'static [Error] = &[Error::NotFound, Error::Copying];
 
     fn name(self) -> &'static str {
         match self {
             Error::NotFound => "NotFound",
+            Error::Copying => "Copying",
         }
     }
 }

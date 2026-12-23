@@ -71,7 +71,6 @@ async fn two_hosts_with(
     a.host.write(&did, &[post]).unwrap();
     a.host
         .record_writer(&calendar, &carol.did, "3lzrevzzzzzzz", &[7u8; 32])
-        .await
         .unwrap();
     a.host.grant(&calendar, &bob.did, true, true).unwrap();
     (a, b, did, calendar, [alice, bob, carol])
@@ -232,6 +231,29 @@ async fn moves_a_group_whole_to_another_host() {
     let (_, view) = get(&b, &lxm, &format!("group={did}"), &[auth(&b, &alice, &lxm)]).await;
     assert_eq!(view["group"]["displayName"], "Riders");
     assert_eq!(view["group"]["handle"], "riders.groups.b.test");
+}
+
+#[tokio::test]
+async fn moves_a_group_its_host_has_taken_down() {
+    let (a, b, did, _, [alice, ..]) = two_hosts().await;
+    assert!(a.host.take_down(&did, "did:plc:operator").unwrap());
+    let dest = b.host.config.service_did.clone();
+    let body = json!({"group": did, "destDid": dest});
+    let (status, prepared) = call(&a, &alice, PREPARE, body).await;
+    assert_eq!(status, 200, "{prepared}");
+    // Its public repo comes too, by the export, as its host serves it to
+    // nobody.
+    let receive = json!({"did": did, "serviceJwt": prepared["serviceJwt"], "snapshot": prepared["snapshot"], "exportToken": prepared["exportToken"]});
+    let (status, received) = call(&b, &alice, RECEIVE, receive).await;
+    assert_eq!(status, 200, "{received}");
+    let post = b.host.store.record(&did, "app.bsky.feed.post", "ride");
+    assert!(post.unwrap().is_some());
+    let body = json!({"group": did, "recommendedCreds": received["recommendedCreds"]});
+    let said = call(&a, &alice, COMPLETE, body).await;
+    assert_eq!(said.0, 200, "{}", said.1);
+    let said = call(&b, &alice, ACTIVATE, json!({"did": did})).await;
+    assert_eq!(said.0, 200, "{}", said.1);
+    assert_eq!(b.host.store.off(&did).unwrap(), None);
 }
 
 #[tokio::test]

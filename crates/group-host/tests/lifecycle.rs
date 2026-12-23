@@ -354,6 +354,95 @@ async fn a_group_switched_off_is_deleted_by_its_stewards_of_then() {
     assert_eq!(status, 200, "{deleted}");
 }
 
+/// Whether relays are told `did` is on, and why not, by `getRepoStatus`.
+async fn status(h: &Running, did: &str) -> (bool, Option<String>) {
+    let nsid = "com.atproto.sync.getRepoStatus";
+    let (_, said) = get(h, nsid, &format!("did={did}"), &[]).await;
+    let status = said["status"].as_str().map(String::from);
+    (said["active"].as_bool().unwrap(), status)
+}
+
+#[tokio::test]
+async fn a_group_taken_down_is_the_operators_to_bring_back() {
+    // The operator, at the directory the host reads.
+    let directory = start(&[], false).await;
+    let [op, ..] = people(&directory).await;
+    let plc = plc_url(&directory);
+    let vars = [("PLC_URL", plc.as_str()), ("HOST_ADMINS", op.did.as_str())];
+    let h = start(&vars, false).await;
+    let (did, [alice, ..]) = group(&h).await;
+    let (down, taken) = ("takendown".to_string(), "RepoTakendown");
+
+    // Only an operator takes a group down, and only a group.
+    let said = call(&h, &alice, "takeDownGroup", &did).await;
+    assert_eq!(error(&said), (403, "Forbidden"));
+    let said = call(&h, &op, "takeDownGroup", &op.did).await;
+    assert_eq!(error(&said).1, "GroupNotFound");
+    for _ in 0..2 {
+        let said = call(&h, &op, "takeDownGroup", &did).await;
+        assert_eq!(said, (200, json!({})));
+    }
+
+    // Off as one switched off is, and saying why.
+    assert_eq!(status(&h, &did).await, (false, Some(down.clone())));
+    let (_, repos) = get(&h, "com.atproto.sync.listRepos", "", &[]).await;
+    assert_eq!(repos["repos"][0]["status"], "takendown");
+    let said = get(&h, "com.atproto.sync.getRepo", &format!("did={did}"), &[]).await;
+    assert_eq!(error(&said), (400, taken));
+    let written = h.host.space_write(&did, &meta_space(&did), &[]).await;
+    assert_eq!(written.unwrap_err().error, taken);
+    let members = members_space(&did);
+    let hosted = h.host.store.space(&members).unwrap().unwrap();
+    let may = h
+        .host
+        .may(&members, &hosted, Some(&alice.did), Access::Read);
+    assert!(!may.unwrap());
+    let lxm = nsid("getGroup");
+    let shown = async || {
+        let q = format!("group={did}");
+        let (_, view) = get(&h, &lxm, &q, &[auth(&h, &alice, &lxm)]).await;
+        view["group"].clone()
+    };
+    let view = shown().await;
+    assert_eq!(view["takenDown"], true, "{view}");
+    assert_eq!(view["deactivated"], Json::Null);
+
+    // Its stewards switch it neither on nor off.
+    for method in ["activateGroup", "deactivateGroup"] {
+        let said = call(&h, &alice, method, &did).await;
+        assert_eq!(error(&said), (400, taken), "{method}");
+    }
+
+    // Brought back, it is as it was: on, or off still where its stewards
+    // had switched it off.
+    let said = call(&h, &alice, "restoreGroup", &did).await;
+    assert_eq!(error(&said), (403, "Forbidden"));
+    for _ in 0..2 {
+        let said = call(&h, &op, "restoreGroup", &did).await;
+        assert_eq!(said, (200, json!({})));
+    }
+    assert_eq!(status(&h, &did).await, (true, None));
+    call(&h, &alice, "deactivateGroup", &did).await;
+    call(&h, &op, "takeDownGroup", &did).await;
+    assert_eq!(status(&h, &did).await, (false, Some(down)));
+    let view = shown().await;
+    assert_eq!(
+        (&view["takenDown"], &view["deactivated"]),
+        (&json!(true), &json!(true))
+    );
+    call(&h, &op, "restoreGroup", &did).await;
+    let off = Some("deactivated".to_string());
+    assert_eq!(status(&h, &did).await, (false, off));
+    let said = call(&h, &alice, "activateGroup", &did).await;
+    assert_eq!(said, (200, json!({})));
+
+    // Its stewards may still delete one taken down.
+    call(&h, &op, "takeDownGroup", &did).await;
+    let said = call(&h, &alice, "deleteGroup", &did).await;
+    assert_eq!(said.0, 200, "{}", said.1);
+    assert_eq!(h.host.store.off(&did).unwrap(), None);
+}
+
 #[tokio::test]
 async fn a_did_the_directory_will_not_end_keeps_its_account() {
     let h = start(&[], false).await;

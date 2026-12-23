@@ -11,6 +11,6 @@ export default async ({ world, who, page }) => {
   await password.fill(who.harbor.password);
   await p.getByRole('button', { name: 'Sign in' }).click();
   await p.getByRole('button', { name: /^(accept|authorize|allow)$/i }).click();
-  await p.getByRole('button', { name: 'Copy it here' }).waitFor({ timeout: 30_000 });
+  await p.getByRole('button', { name: 'Copy the account' }).waitFor({ timeout: 30_000 });
   await p.context().close();
 };

@@ -13,9 +13,20 @@
 //! taken down stays in its writer's repo; the host only stops serving it,
 //! but to a moderator reviewing it (`mod.querySubjectHistory`,
 //! `getModSubjectBlob`) whom the space lets read it, as it was.
+//!
+//! An app reads a space from its writers' own servers, not from this
+//! index, and can't read the members space unless it is let in. So an
+//! account taken down is held out of the writer set too, as a space's
+//! syncers see it (`listWriters`, `notifySpaceUpdate`): a repo out of the
+//! set is no part of the space, to any app, whatever it makes of labels.
+//! The host goes on keeping its writes and indexing them, for moderators,
+//! so that all of it is back once the takedown is lifted. The members
+//! space is left as it is: who reads it reads the label there, and a
+//! member's confirmation says they are one. So is the group's own repo,
+//! which holds the labels.
 
 use crate::Host;
-use crate::authority::Access;
+use crate::authority::{Access, repo_removed, repo_write};
 use crate::group::members_space;
 use crate::group_invites::millis_of;
 use crate::index_api::SYNC_AT_MOST;
@@ -27,6 +38,8 @@ use anyhow::Result;
 use atproto::blob;
 use atproto::{Cid, drisl, syntax};
 use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Duration;
 
 /// A record subject as a moderator reviews it: the space it is in, the
 /// version the index holds, and whether the group took that down.
@@ -90,6 +103,88 @@ impl TakenDown {
             at == uri && version.as_deref().is_none_or(|v| v == cid)
         };
         self.accounts.contains(repo) || self.records.iter().any(named)
+    }
+}
+
+/// How often the writers held out are brought to the labels in force: a
+/// takedown that lapses, or one from before the host held any out or that
+/// came with a group moved here, is followed within it.
+pub const HOLD_EVERY: Duration = Duration::from_secs(60);
+
+/// Holds out the writers taken down in every space here, now and `every`
+/// so often.
+pub async fn holding(host: Arc<Host>, every: Duration) {
+    loop {
+        let held = host.hold_every_space();
+        tracing::debug!(?held, "held out the writers taken down");
+        tokio::time::sleep(every).await;
+    }
+}
+
+impl Host {
+    /// The accounts whose repos are held out of the writers of `space`,
+    /// one of `group`'s: those it has taken down there but itself, and
+    /// none in its members space.
+    pub(crate) fn kept_out(&self, group: &str, space: &str) -> Result<HashSet<String>> {
+        if space == members_space(group) {
+            return Ok(HashSet::new());
+        }
+        let mut accounts = self.taken_down(group, space)?.accounts;
+        accounts.remove(group);
+        Ok(accounts)
+    }
+
+    /// Holds out of the writers of `space`, one of `group`'s, each it has
+    /// taken down there, and lets back in each it no longer has, telling
+    /// the space's syncers.
+    fn hold_writers(&self, group: &str, space: &str) -> Result<()> {
+        let _one_at_a_time = self.changing_writers();
+        let out = self.kept_out(group, space)?;
+        for writer in self.store.writers(space, None, u32::MAX)? {
+            let (did, held) = (&writer.did, out.contains(&writer.did));
+            if held == writer.held {
+                continue;
+            }
+            let space_rev = self.clock.next();
+            let prev = self.store.hold_writer(space, did, held, &space_rev)?;
+            let (rev, data, prev) = (&writer.repo_rev, &writer.data, prev.as_deref());
+            let update = match held {
+                true => repo_removed(did, &space_rev, prev),
+                false => repo_write(did, rev, data, &space_rev, prev),
+            };
+            self.forward(space, update, space_rev);
+        }
+        Ok(())
+    }
+
+    /// Brings the writers held out to `group`'s labels, as one was written
+    /// or deleted in its space `labelled`: there, or in every space of the
+    /// group for one in its members space.
+    pub(crate) fn hold_labelled(&self, group: &str, labelled: &str) -> Result<()> {
+        let spaces = match labelled == members_space(group) {
+            true => self.store.spaces_of(group)?,
+            false => vec![labelled.to_string()],
+        };
+        for space in &spaces {
+            self.hold_writers(group, space)?;
+        }
+        Ok(())
+    }
+
+    /// Brings the writers held out of every space here to its group's
+    /// labels, but a group's switched off, whose wait until it is on. One
+    /// space failing leaves the rest no worse: it is tried again at the
+    /// next round.
+    pub fn hold_every_space(&self) -> Result<()> {
+        for (space, group) in self.store.every_space()? {
+            if self.active(&group).is_err() {
+                continue;
+            }
+            if let Err(e) = self.hold_writers(&group, &space) {
+                tracing::warn!(space, error = %format!("{e:#}"), "holding out the writers taken down failed");
+            }
+        }
+        Ok(())
     }
 }
 

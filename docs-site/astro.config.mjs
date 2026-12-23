@@ -4,7 +4,7 @@ import { defineConfig } from 'astro/config';
 import { REPO, remarkLinks, remarkShots } from './plugins.mjs';
 import { remarkReference } from './reference.mjs';
 
-/** Where the site is served: a public repository's is under its name, on its owner's knotless.page host. */
+/** Where the site is served: under the repository's name, on GitHub Pages. */
 const base = '/group-host/';
 
 // The sidebar follows docs/README.md: guides, design, then reference, then deploying and development.

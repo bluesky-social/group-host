@@ -1,0 +1,25 @@
+# Claude reviews each pull as it opens and at each push, unless it is a
+# draft, a bot's, or from a fork: a summary, and comments on the lines each
+# finding is about. It says what it found, and approves nothing.
+#
+# The workflow, and what it lets the model do, is the organisation's
+# (bluesky-social/.github). What a review here looks for is
+# .github/claude-review-prompt.md, read from the pull's base, so a pull that
+# changes it is reviewed under the one it replaces.
+name: claude-review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+jobs:
+  review:
+    uses: bluesky-social/.github/.github/workflows/claude-review.yml@v1
+    permissions:
+      contents: read
+      pull-requests: write
+      actions: read
+    secrets:
+      AGENT_GATEWAY_CLAUDE_GH_REVIEW_KEY: ${{ secrets.AGENT_GATEWAY_CLAUDE_GH_REVIEW_KEY }}

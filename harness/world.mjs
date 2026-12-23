@@ -6,6 +6,7 @@
 // behind the https front here (`tlsFront`); `just dev` runs one for a
 // person to look at (dev.mjs), behind portless.
 
+import { serveDomains } from './domains.mjs';
 import { serveIssuer } from './issuer.mjs';
 import { serveApps } from './oauth-app.mjs';
 import { spawn } from 'node:child_process';
@@ -90,7 +91,8 @@ export const serviceAuth = async (pds, account, aud, lxm) => {
 /// default. dan is its operator (HOST_ADMINS), so a founder; alice is not
 /// one, though Riders is hers all the same. An app it takes the word of
 /// (FOUNDER_ISSUERS, ./issuer.mjs) signs admissions: `issuer`, to sign
-/// them with. Its parts, and `stop`.
+/// them with. What domains of groups' own do is said at `domains`
+/// (./domains.mjs). Its parts, and `stop`.
 export async function start({
   accounts,
   front,
@@ -125,6 +127,8 @@ export async function start({
     children.push({ kill: apps.close });
     const issuer = await serveIssuer();
     children.push({ kill: issuer.close });
+    const domains = await serveDomains(did);
+    children.push({ kill: domains.close });
 
     const server = spawn(join(root, 'target/debug/group-host'), [], {
       stdio: ['ignore', 'pipe', 'inherit'],
@@ -137,7 +141,9 @@ export async function start({
         PLC_URL: net.plc,
         DID_WEB_SCHEME: 'http',
         HANDLE_DOMAIN: handleDomain,
-        HANDLE_RESOLVERS: net.pds,
+        // A domain said to name a group, before any the PDS knows.
+        HANDLE_RESOLVERS: `${domains.at},${net.pds}`,
+        DOMAIN_CHECK_AT: domains.at,
         // No lexicon of another app's resolves: nothing answers there.
         DNS_SERVERS: '127.0.0.1:1',
         // Every browser, page and command here is one address, asking far
@@ -208,6 +214,7 @@ export async function start({
       riders: riders.did,
       apps: apps.origin,
       issuer: { did: issuer.did, key: issuer.key },
+      domains: domains.at,
       stop
     };
   } catch (e) {

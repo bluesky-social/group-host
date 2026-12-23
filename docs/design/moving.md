@@ -34,7 +34,10 @@ at the destination, `migrateComplete` at the source, then
 The source prepares only while the directory's last operation lists its
 key (else `NotController`). It answers a service JWT signed by the
 group's key for the destination, and an export token for
-`migrateExport`, which serves the files and each space's state.
+`migrateExport`, which serves the files and each space's state. A group
+that's switched off or taken down there may still leave: nothing public
+serves its repo then, so the destination asks `migrateExport` for that
+too.
 
 The destination trusts nothing the caller says about where the group
 lives. It resolves the group's DID fresh, checks the JWT is the group's
@@ -81,12 +84,13 @@ Details:
 
 Any did:plc account on any PDS can become a group here, keeping its
 DID. A did:web account can't (`NotPlc`), since its document lives on
-its own domain. This is ordinary
-[account migration](https://atproto.com/guides/account-migration). A
-`createAccount` service token shows the account's server consents, and
-that server signs the PLC operation once its owner confirms an emailed
-code. Only someone allowed to start groups may bring one, and never
-their own account.
+its own domain, and the console says so as you sign in to one. This is
+ordinary [account migration](https://atproto.com/guides/account-migration).
+The account's server gives this host a `createAccount` service token to
+show it consents, and the token has to be for the account you signed in
+to. That server also signs the PLC operation, once its owner confirms an
+emailed code. Only someone allowed to start groups may bring an account,
+and never their own.
 
 The host makes the account switched off with its own keys, then copies
 the files and the repo, checked against the account's current key. A
@@ -99,6 +103,32 @@ failed to send or one larger than `BLOB_UPLOAD_LIMIT`, stops the move
 before anything is kept here or its server is asked for the code, so no
 account moves without a file it still has.
 
+The account's rotation keys go from its document as it moves, but for the
+ones you keep. The console and the command ask its server which keys are
+its own (`getRecommendedDidCredentials`) and offer to keep the others,
+since those are keys its owner added. If the server doesn't say, any key
+on the document could be the server's, and a server that kept one could
+take the group back. So the console lists every key with none picked, and
+the command stops until you name the ones to keep. The keys you keep rank
+ahead of this host's, as a group's recovery keys do
+([recovery](recovery.md)). `completeImport` refuses an operation that
+leaves one out.
+
+The host notes who is moving an account before it copies anything. If the
+copy stops partway, the move counts as unfinished, and the same person can
+start again or cancel. A new start discards what the last one copied. One
+copy of an account runs at a time, and starting another during it fails
+with `Copying`.
+
+A large account takes longer to copy than a browser or a proxy waits for
+an answer. So a move started from the console answers once the copy has
+begun, and the host goes on with it by itself. `getAccountMove` says how
+many files and spaces are done, or why the last copy failed. Cancelling
+stops the copy. The host keeps this in memory, so if it restarts, the copy
+stops and the page says so. A move started with `importAccount`, as the
+command does, copies while the caller waits, and it can't be cancelled
+from the console until that copy ends.
+
 The account keeps its handle only on a domain of its own that still
 resolves to it, and always gets an address under `HANDLE_DOMAIN`. The
 [API reference](../reference/api.md#moving) lists the handle rules.
@@ -110,8 +140,8 @@ policy is `UnsupportedPolicy`. `checkImport` shows the plan before
 anything moves.
 
 `completeImport` takes the operation the account's server signed, which
-must point the account here with this host's keys (else
-`InvalidOperation`). One the directory already has isn't sent again, so
+must point the account here with this host's keys and the ones you kept
+(else `InvalidOperation`). One the directory already has isn't sent again, so
 a retry works. The host then switches the account on, tells its spaces
 (silent while it was off, since they'd check the old key), and makes it
 a group with the mover as founder. The old server keeps its copy until
@@ -125,7 +155,8 @@ changes and reading its own spaces
 ([permissions](https://atproto.com/specs/permission)). The host holds
 that session, refreshes it, and revokes it when you finish or cancel,
 or after 24 hours. `atgrp account import` does the same with the
-account's password, and takes the emailed code on a second run.
+account's password, and takes the emailed code on a second run. The page
+shows how far the copy is, and you can leave it and come back.
 
 ## When the host changes its address
 

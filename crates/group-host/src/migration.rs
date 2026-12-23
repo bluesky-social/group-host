@@ -28,7 +28,7 @@
 //! `com.atproto.memberspace.member` policy state; and its writers.
 
 use crate::Host;
-use crate::api::{ANSWER_AT_MOST, REPO_AT_MOST, invalid};
+use crate::api::{ANSWER_AT_MOST, CAR, REPO_AT_MOST, invalid};
 use crate::group::did_rkey;
 use crate::group_api::Member;
 use crate::repo::{Asked, Write};
@@ -180,8 +180,10 @@ pub async fn migrate_prepare(
 }
 
 /// At the source, for the destination: a part of the group nothing public
-/// serves whole, with the export token. Its output is any type: the list
-/// of blobs is JSON, a blob its own type, a space's parts STAR archives.
+/// serves whole, with the export token, or its public repo, which nothing
+/// serves while the group is off. Its output is any type: the list of
+/// blobs is JSON, a blob its own type, the public repo a CAR, a space's
+/// parts STAR archives.
 pub async fn migrate_export(
     State(host): State<Arc<Host>>,
     Params(p): Params<migrate_export::Params>,
@@ -200,6 +202,10 @@ pub async fn migrate_export(
         ));
     }
     match p.part.as_str() {
+        "public" => {
+            let car = host.export(group).map_err(internal)?;
+            Ok(Reply::bytes(CAR, car))
+        }
         "blobs" => {
             let held = host.store.held_blobs(group).map_err(internal)?;
             let blobs: Vec<Value> = held
@@ -262,7 +268,8 @@ pub(crate) fn star_answer(archive: Vec<u8>) -> Reply<Raw> {
 /// The space at `uri`, `hosted` here, as a space meta archive
 /// (`atproto-space-meta`): its policy; each account's grant beside it, as
 /// a memberspace's member; and its writers, each at the space's revision
-/// it was last heard of at, the authority among them if `whole`.
+/// it was last heard of at, the authority among them if `whole`, and none
+/// the group has taken down, which are no writers to who reads it.
 pub(crate) fn space_meta(
     host: &Host,
     uri: &str,
@@ -292,7 +299,8 @@ pub(crate) fn space_meta(
     }
     let writers = host.store.writers(uri, None, u32::MAX);
     let mut written = BTreeMap::new();
-    for w in writers.map_err(internal)? {
+    let writers = writers.map_err(internal)?;
+    for w in writers.into_iter().filter(|w| !w.held) {
         let writer = map(vec![
             ("repoRev", D::String(w.repo_rev)),
             ("data", D::Bytes(w.data)),
@@ -329,11 +337,28 @@ pub(crate) async fn repo_writes(
     did: &str,
     key: &PublicKey,
 ) -> Result<Vec<Write>, sync::Error> {
-    let export = sync::get_repo(at, did, key, Blocks::new()).await?;
+    records_of(sync::get_repo(at, did, key, Blocks::new()).await?).await
+}
+
+/// The records of `export`, once whole.
+async fn records_of(export: sync::Export<Blocks>) -> Result<Vec<Write>, sync::Error> {
     let (_, records) = export.records().await?;
     let writes = records.iter().map(|(path, value)| create(path, value));
     let not_drisl = sync::Error::Invalid("a record that is not DRISL".into());
     writes.collect::<Option<_>>().ok_or(not_drisl)
+}
+
+/// The records of `did`'s repo from `car`, its host's export of it, as
+/// [`repo_writes`] reads one.
+async fn exported(car: Bytes, did: &str, key: &PublicKey) -> Result<Vec<Write>, sync::Error> {
+    records_of(sync::Export::read(car, did, key, Blocks::new()).await?).await
+}
+
+/// Whether a host refused a repo because its account is off there: taken
+/// down by the host's operators, or switched off.
+fn withheld(e: &sync::Error) -> bool {
+    let refused = e.xrpc().map(|x| x.error.as_str());
+    matches!(refused, Some("RepoTakendown" | "RepoDeactivated"))
 }
 
 /// The records of `group`'s repo in `space`, from its STAR archive, once
@@ -436,10 +461,13 @@ pub(crate) async fn take_in(
 }
 
 /// What an account's PLC operation should name for it to live here, as
-/// com.atproto.identity.getRecommendedDidCredentials answers it.
-pub(crate) fn creds(host: &Host, account: &Account) -> Value {
+/// com.atproto.identity.getRecommendedDidCredentials answers it: the keys
+/// it keeps (`keep`) ranked ahead of this host's.
+pub(crate) fn creds(host: &Host, account: &Account, keep: &[String]) -> Value {
+    let ours = host.secrets.rotation.public().did_key();
+    let keys: Vec<&String> = keep.iter().chain([&ours]).collect();
     json!({
-        "rotationKeys": [host.secrets.rotation.public().did_key()],
+        "rotationKeys": keys,
         "alsoKnownAs": [format!("at://{}", account.handle)],
         "verificationMethods": {
             "atproto": account.signing.public().did_key(),
@@ -513,9 +541,18 @@ pub async fn migrate_receive(
         here.clone()
     };
 
-    // Its public repo, checked against the group's key.
+    // Its public repo, checked against the group's key: from its host's
+    // export while the group is off there, as nothing public has it then.
     let at = Xrpc::new(host.reading.clone(), &pds).at_most(REPO_AT_MOST);
-    let writes = match repo_writes(&at, group, &key).await {
+    let mut read = repo_writes(&at, group, &key).await;
+    if read.as_ref().is_err_and(withheld) {
+        let extra = [("part", "public")];
+        let car = host
+            .pull((&pds, group, token), &extra, REPO_AT_MOST)
+            .await?;
+        read = exported(car, group, &key).await;
+    }
+    let writes = match read {
         Ok(writes) => writes,
         Err(sync::Error::Invalid(why)) => {
             let why = format!("a repo that is not the group's, signed and whole: {why}");
@@ -536,7 +573,7 @@ pub async fn migrate_receive(
         }
     };
     tracing::info!(group, from = pds, "a group taken in, switched off");
-    let creds = creds(&host, &account);
+    let creds = creds(&host, &account, &[]);
     let mut out = migrate_receive::Output::new(creds);
     let count = |n: usize| Some(n as i64);
     (out.records, out.blobs, out.spaces) = (count(counts.0), count(counts.1), count(counts.2));

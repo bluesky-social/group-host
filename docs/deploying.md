@@ -12,24 +12,21 @@ One image, `group-host:current`, carries three programs. The host, `group-host`,
 
 ## Pulling the image
 
-Each released version is published as an image, tagged with its version, in two registries that hold the same image, digest and all: `knotless.dev/chadtmiller.com/group-host` and `ghcr.io/bluesky-social/group-host`. Pull one from either and name it as the steps below do:
+Each released version is published as an image, tagged with its version, at `ghcr.io/bluesky-social/group-host`. Pull one and name it as the steps below do:
 
 ```sh
 docker pull ghcr.io/bluesky-social/group-host:<version>
 docker tag ghcr.io/bluesky-social/group-host:<version> group-host:current
 ```
 
-For example, to run 0.3.0, from either registry:
+For example, to run 0.3.0:
 
 ```sh
 docker pull ghcr.io/bluesky-social/group-host:0.3.0
 docker tag ghcr.io/bluesky-social/group-host:0.3.0 group-host:current
-
-docker pull knotless.dev/chadtmiller.com/group-host:0.3.0
-docker tag knotless.dev/chadtmiller.com/group-host:0.3.0 group-host:current
 ```
 
-The versions, and what changed in each, are in `CHANGELOG.md`. Pin the one you run, and move to a newer one on purpose, since the host holds keys that can't be replaced. `latest` names the highest version in both, if you'd rather take each as it comes.
+The versions, and what changed in each, are in `CHANGELOG.md`. Pin the one you run, and move to a newer one on purpose, since the host holds keys that can't be replaced. `latest` names the newest version, if you'd rather take each as it comes.
 
 ## Building the image
 
@@ -117,7 +114,7 @@ Then the proxy reaches the host at `127.0.0.1:2600` and the console at `127.0.0.
 
 ## Routing through the proxy
 
-The console passes the host's paths on to it: `/console/`, `/xrpc/`, `/oauth/`, `/.well-known/` and `/img/`. It uses `fetch`, which can't carry a websocket. Relays read a PDS's repos through `com.atproto.sync.subscribeRepos`, which is a websocket, so it must reach the host directly. So the proxy splits by path. It sends `/xrpc/*`, `/oauth/*`, `/.well-known/*` and `/img/*` to `group-host:2600`, and everything else to `group-host-console:2601`. The console's pages and `/console/*` work through the console.
+The console passes the host's paths on to it: `/console/`, `/oauth-client-metadata.json`, `/xrpc/`, `/oauth/`, `/.well-known/` and `/img/`. It uses `fetch`, which can't carry a websocket. Relays read a PDS's repos through `com.atproto.sync.subscribeRepos`, which is a websocket, so it must reach the host directly. So the proxy splits by path. It sends `/xrpc/*`, `/oauth/*`, `/.well-known/*` and `/img/*` to `group-host:2600`, and everything else to `group-host-console:2601`. The console's pages, `/console/*` and `/oauth-client-metadata.json` work through the console.
 
 Both containers sit behind the one domain. The host takes the console's address to be its own (`CONSOLE_URL` defaults to `PUBLIC_URL`), and this layout makes that true. PDSes and relays fetch the host's DID document at `/.well-known/did.json` and its OAuth metadata from that origin. The host's own DID is `did:web:<domain>` unless `SERVICE_DID` says otherwise.
 
@@ -238,6 +235,16 @@ atgrp admin founder add alice.example.com
 You can also let an app you trust decide who starts groups here. Name its DID in `GROUP_HOST_FOUNDER_ISSUERS` (`did:web:grain.social`, say). The app then signs a short-lived admission for a person and sends them to your console's Start a group page with it, and they become a founder. Its DID document has to name the key it signs with ([groups](design/groups.md#an-app-vouching-for-someone)).
 
 For an open host, where anyone signed in may start a group, set `GROUP_HOST_INVITE_REQUIRED=false`. The [command reference](reference/cli.md) has the rest of `atgrp admin`.
+
+## Taking a group down
+
+To stop a group on your host whose own admins won't, run as an operator:
+
+```sh
+atgrp admin group takedown riders.groups.example.com
+```
+
+Nobody can read it or write as it until you run the same with `--undo`, and nothing it holds is deleted. Its admins can't switch it back on, but they can move it to another host or delete it ([groups](design/groups.md#taken-down-by-the-host)). What its members posted in its spaces is on their own servers.
 
 ## Checking it is up
 

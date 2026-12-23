@@ -180,16 +180,47 @@ async fn takes_the_one_redirect_a_client_registered_and_its_own_scope() {
     let form = app.request(&challenge, &[("scope", "\0")]);
     let said = app.post(&h, "/oauth/par", &form).await;
     assert_eq!(said.status, 201, "{}", said.body);
-    // At a loopback address, on any port.
-    let at = "http://127.0.0.1:5173/callback";
-    let said = app
-        .post(
-            &h,
-            "/oauth/par",
-            &app.request(&challenge, &[("redirect_uri", at)]),
-        )
-        .await;
-    assert_eq!(said.status, 201, "{}", said.body);
+}
+
+#[tokio::test]
+async fn matches_each_loopback_redirect_at_its_registered_address() {
+    let h = start(&[], false).await;
+    for (host, other) in [("127.0.0.1", "[::1]"), ("[::1]", "127.0.0.1")] {
+        for (port, alternate_status) in [("", 201), (":5173", 400)] {
+            let registered = format!("http://{host}{port}/callback?next=home");
+            let id = atproto::oauth::loopback_client_id(SCOPE, &[&registered]).unwrap();
+            let app = App::new(&id);
+            let challenge = jose::sha256(&app.verifier);
+            // A registration without a port accepts either port on that address.
+            // A registration with a port pins it.
+            for (uri, status) in [
+                (format!("http://{host}:5173/callback?next=home"), 201),
+                (
+                    format!("http://{host}:5174/callback?next=home"),
+                    alternate_status,
+                ),
+                (format!("http://{other}:5173/callback?next=home"), 400),
+                (format!("http://{host}:5173/callback?next=away"), 400),
+                (format!("http://{host}:5173/callback?next=home#"), 400),
+            ] {
+                let said = app
+                    .post(
+                        &h,
+                        "/oauth/par",
+                        &app.request(&challenge, &[("redirect_uri", &uri)]),
+                    )
+                    .await;
+                assert_eq!(
+                    said.status, status,
+                    "{registered} against {uri}: {}",
+                    said.body
+                );
+                if status == 400 {
+                    assert_eq!(said.error(), (400, "invalid_request"));
+                }
+            }
+        }
+    }
 }
 
 #[tokio::test]

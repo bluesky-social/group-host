@@ -7,7 +7,7 @@
 pub const NSID: &str = "org.atgrp.internal.migrateExport";
 
 /// The lexicon, as JSON.
-pub const LEXICON: &str = r#"{"defs":{"main":{"description":"On the source host, for the destination of a move migratePrepare started: a part of the group nothing public serves whole. `meta` is what this host keeps of a space as its authority, as a space meta archive (atproto-space-meta): its policy, an org.atgrp.policy; each account's grant beside the policy, as com.atproto.memberspace.member/<did>; and its writers, `repo` the group's own repo in a space (as com.atproto.space.getRepo does), `blobs` the list of its files and `blob` one of them. Authorized by migratePrepare's token, for an hour.","errors":[{"description":"The token is not migratePrepare's for this group, or its hour is over.","name":"InvalidToken"},{"description":"The group has no file by that CID.","name":"BlobNotFound"}],"output":{"encoding":"*/*"},"parameters":{"properties":{"cid":{"format":"cid","type":"string"},"group":{"format":"did","type":"string"},"part":{"knownValues":["meta","repo","blobs","blob"],"type":"string"},"space":{"format":"space-ref","type":"string"},"token":{"type":"string"}},"required":["group","token","part"],"type":"params"},"type":"query"}},"id":"org.atgrp.internal.migrateExport","lexicon":1}"#;
+pub const LEXICON: &str = r#"{"defs":{"main":{"description":"On the source host, for the destination of a move migratePrepare started: a part of the group nothing public serves whole. `meta` is what this host keeps of a space as its authority, as a space meta archive (atproto-space-meta): its policy, an org.atgrp.policy; each account's grant beside the policy, as com.atproto.memberspace.member/<did>; and its writers, `repo` the group's own repo in a space (as com.atproto.space.getRepo does), `blobs` the list of its files and `blob` one of them, and `public` its public repo as a CAR (as com.atproto.sync.getRepo does, which refuses it while the group is switched off or taken down). Authorized by migratePrepare's token, for an hour.","errors":[{"description":"The token is not migratePrepare's for this group, or its hour is over.","name":"InvalidToken"},{"description":"The group has no file by that CID.","name":"BlobNotFound"}],"output":{"encoding":"*/*"},"parameters":{"properties":{"cid":{"format":"cid","type":"string"},"group":{"format":"did","type":"string"},"part":{"knownValues":["meta","repo","blobs","blob","public"],"type":"string"},"space":{"format":"space-ref","type":"string"},"token":{"type":"string"}},"required":["group","token","part"],"type":"params"},"type":"query"}},"id":"org.atgrp.internal.migrateExport","lexicon":1}"#;
 
 /// On the source host, for the destination of a move migratePrepare started: a
 /// part of the group nothing public serves whole. `meta` is what this host
@@ -16,7 +16,9 @@ pub const LEXICON: &str = r#"{"defs":{"main":{"description":"On the source host,
 /// beside the policy, as com.atproto.memberspace.member/\<did\>; and its
 /// writers, `repo` the group's own repo in a space (as
 /// com.atproto.space.getRepo does), `blobs` the list of its files and `blob`
-/// one of them. Authorized by migratePrepare's token, for an hour.
+/// one of them, and `public` its public repo as a CAR (as
+/// com.atproto.sync.getRepo does, which refuses it while the group is switched
+/// off or taken down). Authorized by migratePrepare's token, for an hour.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Main;
 
@@ -52,7 +54,7 @@ pub struct Params {
 
 impl Params {
     /// The values known of `part` (`knownValues`).
-    pub const PART_KNOWN_VALUES: &[&str] = &["meta", "repo", "blobs", "blob"];
+    pub const PART_KNOWN_VALUES: &[&str] = &["meta", "repo", "blobs", "blob", "public"];
 
     /// `Params` of the parameters its lexicon requires, in the order its
     /// `required` lists them: each other one `None`, or the default its lexicon

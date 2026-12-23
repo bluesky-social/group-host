@@ -394,7 +394,7 @@ pub async fn import_account_space(
 ) -> Result<import_account_space::Output, Error> {
     let did = p.did.as_str();
     let pending = host.store.pending_import(did).map_err(internal)?;
-    if !pending.is_some_and(|p| p.founder == me) {
+    if !pending.is_some_and(|p| p.waits_for(&me)) {
         return Err(refused("NotFound", "no move of that account here of yours"));
     }
     // Its lexicon knows these three, and takes any.

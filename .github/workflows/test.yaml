@@ -1,0 +1,85 @@
+# The tests, under `just cov`'s gate: every test binary, failing under 100%
+# of lines or functions. A binary the tests start (the host, the command)
+# is counted as it runs, so it is told to stop rather than killed.
+#
+# The tests that reach the network run against the reference PDS and PLC
+# (harness/pds.mjs), on the space alpha harness/alpha.sh builds, kept
+# between runs, as the build is.
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main, "feature/*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  RUSTUP_TOOLCHAIN: "1.100.0"
+  CARGO_LLVM_COV_VERSION: "0.9.1"
+  GROUP_HOST_DEV_ENV: /opt/atproto/packages/dev-env
+
+jobs:
+  test:
+    # As e2e.yaml's, which shares the alpha's build, native module and all.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+      - name: rust
+        run: |
+          # tests/codegen.rs builds the lexicons' code to compare, which
+          # atproto-lex lays out with rustfmt (docs/development.md, The
+          # lexicons' code).
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component llvm-tools-preview,rustfmt
+          curl -fsSL "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v$CARGO_LLVM_COV_VERSION/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz" |
+            tar -xz -C "$HOME/.cargo/bin"
+          cargo llvm-cov --version
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: test-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: test-${{ runner.os }}-${{ env.RUSTUP_TOOLCHAIN }}-
+      - name: alpha's directory
+        run: sudo install -d -o "$USER" /opt/atproto
+      - uses: actions/cache@v4
+        with:
+          path: /opt/atproto
+          key: alpha-ubuntu-24.04-${{ hashFiles('harness/alpha.sh', '.node-version') }}
+      - name: spaces alpha
+        run: sh harness/alpha.sh
+      - name: harness
+        run: |
+          (cd harness && npm ci --omit=dev --no-audit --no-fund)
+          (cd harness/space-reader && npm ci --no-audit --no-fund)
+      - name: sqlite
+        run: |
+          # SQLite's native module for the stock PDS, which the install above
+          # skips building.
+          dir="$(dirname "$(node -p "require.resolve('better-sqlite3/package.json', { paths: ['harness'] })")")"
+          [ -f "$dir/build/Release/better_sqlite3.node" ] || (cd "$dir" && npm run install)
+      - name: test
+        run: |
+          # Test binaries a cached target kept from before are stale, and
+          # cargo-llvm-cov, walking the whole directory, would count their
+          # lines as never run.
+          rm -rf target/llvm-cov-target/debug/deps
+          known=$(sed -n 's/^name = "\(.*\)"$/\1/p' Cargo.lock)
+          for dir in target/llvm-cov-target/debug/build/*/; do
+            [ -d "$dir" ] || continue
+            echo "$known" | grep -qx "$(basename "$dir")" || rm -rf "$dir"
+          done
+          # The code made from the lexicons is left out (Justfile's `ignore`).
+          cargo llvm-cov --workspace --ignore-filename-regex '(tests/|harness/|crates/group-host/src/schema/)' \
+            --fail-under-lines 100 --fail-under-functions 100 --show-missing-lines

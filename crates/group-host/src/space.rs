@@ -66,9 +66,7 @@ impl Host {
                 bail!("{} may not write in {uri}", commit.repo);
             }
             let data = commit.data;
-            return self
-                .record_writer(&uri, &commit.repo, &commit.rev, &data)
-                .await;
+            return self.record_writer(&uri, &commit.repo, &commit.rev, &data);
         }
         let notice = Notice {
             repo: commit.repo.clone(),

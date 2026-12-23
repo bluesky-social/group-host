@@ -7,7 +7,7 @@ mod common;
 use common::groups::*;
 use common::oauth::{App, group_token};
 use common::spaces::*;
-use common::{Running, start};
+use common::{Running, start, start_reachable};
 use group_host::group::{REASONS, members_space, meta_space};
 use group_host::moderation::{Event, space_of};
 use group_host::repo::Write;
@@ -1533,97 +1533,191 @@ async fn takes_out_of_the_space_what_the_group_takes_down() {
     assert_eq!(the_map().await.error(), (400, "NotFound".into()));
 }
 
-/// The group's own labels in `space` on `account`: each by its key.
-fn labels_on(h: &Running, did: &str, space: &str, account: &str) -> Vec<(String, Json)> {
-    let labels = h.host.group_records(did, space, LABEL).unwrap();
-    labels
-        .into_iter()
-        .filter(|(_, l)| l["uri"] == account)
-        .collect()
-}
-
 /// The key a written record's URI ends in.
 fn key_of(made: &Json) -> String {
     let uri = made["uri"].as_str().unwrap();
     uri.rsplit('/').next().unwrap().to_string()
 }
 
+/// What an app signed in as nobody makes out of `space`, one anyone may
+/// read, with atproto's own reader (`harness/space-reader/read.mjs`): the
+/// accounts it lists, each a writer or not, and the records' URIs.
+async fn app_reads(h: &Running, space: &str) -> (Json, Vec<String>) {
+    let (plc, space) = (plc_url(h), space.to_string());
+    let read = move || {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        std::process::Command::new("node")
+            .arg(root.join("harness/space-reader/read.mjs"))
+            .args([plc, space])
+            .output()
+            .expect("node runs harness/space-reader/read.mjs (npm ci there)")
+    };
+    let out = tokio::task::spawn_blocking(read).await.unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    let made: Json = serde_json::from_slice(&out.stdout).unwrap();
+    let records = serde_json::from_value(made["records"].clone()).unwrap();
+    (made["writers"].clone(), records)
+}
+
+/// Posts `rkey` in `space` as `who`, an account here: its URI.
+async fn posts(h: &Running, space: &str, who: &str, rkey: &str) -> String {
+    let post = Write::Create {
+        collection: "com.example.event".into(),
+        rkey: rkey.into(),
+        value: json!({"$type": "com.example.event", "text": rkey}),
+    };
+    h.host.space_write(who, space, &[post]).await.unwrap();
+    format!("{space}/{who}/com.example.event/{rkey}")
+}
+
 #[tokio::test]
-async fn copies_an_accounts_label_into_each_space_it_writes_in() {
+async fn takes_an_account_out_of_a_public_space_as_apps_read_it() {
+    let h = start_reachable(&[]).await;
+    let (did, _, _, [alice, _, _]) = group(&h).await;
+    let open = json!({"$type": "org.atgrp.policy", "publicRead": true, "grants": [{"role": "member", "read": true, "write": true}]});
+    let space = common::oauth::make_space(&h, &alice, &did, CALENDAR, "open", open).await;
+    let mut members = Vec::new();
+    for name in ["dan", "erin", "finn"] {
+        let handle = format!("{name}.groups.test");
+        let who = h.host.create_account(&handle).await.unwrap();
+        membership(&h, &did, &who, &["member"]).await;
+        members.push(who);
+    }
+    let [dan, erin, finn] = &members[..] else {
+        unreachable!()
+    };
+    // The members' posts among what the app reads, not the group's policy.
+    let theirs = async || {
+        let (writers, records) = app_reads(&h, &space).await;
+        let posts = records
+            .into_iter()
+            .filter(|r| r.contains("com.example.event"));
+        (writers, posts.collect::<Vec<_>>())
+    };
+    let sorted = |mut uris: Vec<String>| {
+        uris.sort();
+        uris
+    };
+
+    let dans = posts(&h, &space, dan, "one").await;
+    let erins = posts(&h, &space, erin, "one").await;
+    let (_, seen) = theirs().await;
+    assert_eq!(seen, sorted(vec![dans.clone(), erins.clone()]));
+
+    // Dan taken down, in the members space, which the app can't read, and
+    // Finn before he posts at all: the app sees Erin's post alone, Dan out
+    // of the space, and nothing of Finn having been there.
+    let inside = members_space(&did);
+    let (status, down) = labelled(&h, &alice, &did, &inside, label(dan, "!takedown")).await;
+    assert_eq!(status, 200, "{down}");
+    let (status, made) = labelled(&h, &alice, &did, &inside, label(finn, "!takedown")).await;
+    assert_eq!(status, 200, "{made}");
+    posts(&h, &space, finn, "one").await;
+    let (writers, seen) = theirs().await;
+    assert_eq!(seen, [erins.as_str()]);
+    assert_eq!(writers[dan], "repoRemoved");
+    assert_eq!(writers[finn], Json::Null);
+
+    // What Dan posts meanwhile stays out too, and a moderator still sees
+    // it.
+    let later = posts(&h, &space, dan, "two").await;
+    let (writers, seen) = theirs().await;
+    assert_eq!(seen, [erins.as_str()]);
+    assert_eq!(writers[dan], "repoRemoved");
+    let (status, said) = history(&h, &alice, &did, &later, "").await;
+    assert_eq!(status, 200, "{said}");
+    assert_eq!(said["record"]["value"]["text"], "two", "{said}");
+    assert_eq!(said["record"]["takenDown"], true);
+
+    // The takedown lifted, all of Dan's is back at once, with no post of
+    // his to bring it.
+    let nsid = "com.atproto.space.deleteRecord";
+    let body = json!({"rkey": key_of(&down)});
+    let (status, said) = as_group(&h, &alice, &did, &inside, nsid, body).await;
+    assert_eq!(status, 200, "{said}");
+    let (writers, seen) = theirs().await;
+    assert_eq!(seen, sorted(vec![dans, erins, later]));
+    assert_eq!(writers[dan], "repoWrite");
+}
+
+/// Writes the group's label `value` at `rkey` in `space` behind the host's
+/// methods, which act on it: as one from before it held writers out, or
+/// one that has lapsed since.
+async fn label_behind(h: &Running, did: &str, space: &str, rkey: &str, value: Json, new: bool) {
+    let (collection, rkey) = (LABEL.to_string(), rkey.to_string());
+    let write = match new {
+        true => Write::Create {
+            collection,
+            rkey,
+            value,
+        },
+        false => Write::Update {
+            collection,
+            rkey,
+            value,
+        },
+    };
+    h.host.space_write(did, space, &[write]).await.unwrap();
+}
+
+#[tokio::test]
+async fn holds_out_writers_as_their_takedowns_come_and_lapse() {
     let h = start(&[], false).await;
-    let (did, space, _, [alice, _, carol]) = group(&h).await;
+    let (did, space, _, [alice, _, _]) = group(&h).await;
     let members = members_space(&did);
-    // Dan, a member, posts in the calendar; Carol has written nowhere.
     let dan = h.host.create_account("dan.groups.test").await.unwrap();
     membership(&h, &did, &dan, &["member"]).await;
-    let picnic = Write::Create {
-        collection: "com.example.event".into(),
-        rkey: "picnic".into(),
-        value: json!({"$type": "com.example.event", "text": "Picnic"}),
+    posts(&h, &space, &dan, "one").await;
+    // Whether the space's syncers are told `who` is out of it.
+    let out = |who: &str| {
+        let log = h.host.store.writer_log(&space, None, 100).unwrap();
+        let found = log.into_iter().find(|c| c.writer.did == who);
+        found.map(|c| c.removed)
     };
-    h.host.space_write(&dan, &space, &[picnic]).await.unwrap();
 
-    // Dan taken down in the members space: the group keeps the same label,
-    // under the same key, in the calendar, which an app reading it sees;
-    // not in the meta space, where he never wrote, nor for Carol anywhere.
-    // The queue has it once, as the moderator wrote it.
-    let down = label(&dan, "!takedown");
-    let (status, made) = labelled(&h, &alice, &did, &members, down.clone()).await;
-    assert_eq!(status, 200, "{made}");
-    let key = key_of(&made);
-    assert_eq!(labels_on(&h, &did, &space, &dan), [(key.clone(), down)]);
-    assert!(labels_on(&h, &did, &meta_space(&did), &dan).is_empty());
-    let (status, made) = labelled(&h, &alice, &did, &members, label(&carol.did, "!takedown")).await;
-    assert_eq!(status, 200, "{made}");
-    assert!(labels_on(&h, &did, &space, &carol.did).is_empty());
-    let (_, said) = history(&h, &alice, &did, &dan, "").await;
-    assert_eq!(kinds(&said), ["labelEvent"]);
+    // A takedown from before the host held writers out, and one of the
+    // group itself, whose repo holds the labels: Dan is held out at the
+    // next round, once the group is switched on, and the group never.
+    let (down, own) = ("3mzjdd6rnfise", "3mzjdd6rnfisf");
+    label_behind(&h, &did, &members, down, label(&dan, "!takedown"), true).await;
+    label_behind(&h, &did, &members, own, label(&did, "!takedown"), true).await;
+    h.host.deactivate_account(&did, &did, &[]).unwrap();
+    h.host.hold_every_space().unwrap();
+    assert_eq!(out(&dan), Some(false));
+    h.host.activate_account(&did).unwrap();
+    h.host.hold_every_space().unwrap();
+    assert_eq!((out(&dan), out(&did)), (Some(true), Some(false)));
+    // A member still, in the space that says who is.
+    let writers = h.host.store.writers(&members, None, 100).unwrap();
+    assert!(writers.iter().all(|w| !w.held));
+    // Kept all the same, for the group's moderators.
+    let kept = h.host.store.writers(&space, None, 100).unwrap();
+    assert!(kept.iter().any(|w| w.did == dan && w.held));
 
-    // A label of the group's own is for those who read the members space,
-    // where it is defined: it stays there.
-    let (status, made) = labelled(&h, &alice, &did, &members, label(&dan, "spam")).await;
-    assert_eq!(status, 200, "{made}");
-    assert_eq!(labels_on(&h, &did, &space, &dan).len(), 1);
+    // Lapsed, he is back at the next round, though another space before
+    // it can't be read then.
+    let mut lapsed = label(&dan, "!takedown");
+    lapsed["exp"] = json!("2000-01-01T00:00:00Z");
+    label_behind(&h, &did, &members, down, lapsed, false).await;
+    let policy = json!({"$type": "org.atgrp.policy", "grants": [{"role": "member", "read": true, "write": true}]});
+    let first = common::oauth::make_space(&h, &alice, &did, CALENDAR, "aaa", policy).await;
+    assert!(first < space);
+    let spoilt = format!("UPDATE space_writer SET data = 1 WHERE space = '{first}'");
+    common::oauth::age(&h, &spoilt);
+    assert!(h.host.store.writers(&first, None, 100).is_err());
+    h.host.hold_every_space().unwrap();
+    assert_eq!(out(&dan), Some(false));
 
-    // Changed, the copy changes with it; deleted, it goes.
-    let mut lapsing = label(&dan, "!takedown");
-    lapsing["exp"] = json!("2027-01-01T00:00:00Z");
-    let put = json!({"rkey": key, "record": lapsing});
-    let nsid = "com.atproto.space.putRecord";
-    let (status, said) = as_group(&h, &alice, &did, &members, nsid, put).await;
-    assert_eq!(status, 200, "{said}");
-    assert_eq!(labels_on(&h, &did, &space, &dan), [(key.clone(), lapsing)]);
-    let nsid = "com.atproto.space.deleteRecord";
-    let (status, said) = as_group(&h, &alice, &did, &members, nsid, json!({"rkey": key})).await;
-    assert_eq!(status, 200, "{said}");
-    assert!(labels_on(&h, &did, &space, &dan).is_empty());
-
-    // Erin, hidden before she writes in the calendar, has the label copied
-    // there once she does, and once only: as she writes again, and as she
-    // comes back after being taken out of its writers.
-    let erin = h.host.create_account("erin.groups.test").await.unwrap();
-    membership(&h, &did, &erin, &["member"]).await;
-    let hidden = label(&erin, "!hide");
-    let (status, made) = labelled(&h, &alice, &did, &members, hidden.clone()).await;
+    // Taken down in the calendar alone, he is out of it; and put out of
+    // its writers while he is, the syncers told so are not told again.
+    let (status, made) = labelled(&h, &alice, &did, &space, label(&dan, "!takedown")).await;
     assert_eq!(status, 200, "{made}");
-    assert!(labels_on(&h, &did, &space, &erin).is_empty());
-    let copied = [(key_of(&made), hidden)];
-    for rkey in ["one", "two"] {
-        let post = Write::Create {
-            collection: "com.example.event".into(),
-            rkey: rkey.into(),
-            value: json!({"$type": "com.example.event", "text": rkey}),
-        };
-        h.host.space_write(&erin, &space, &[post]).await.unwrap();
-        assert_eq!(labels_on(&h, &did, &space, &erin), copied);
-    }
-    assert!(h.host.remove_writer(&space, &erin).unwrap());
-    let gone = Write::Delete {
-        collection: "com.example.event".into(),
-        rkey: "one".into(),
-    };
-    h.host.space_write(&erin, &space, &[gone]).await.unwrap();
-    assert_eq!(labels_on(&h, &did, &space, &erin), copied);
+    assert_eq!(out(&dan), Some(true));
+    let rev = h.host.store.space_rev(&space).unwrap();
+    assert!(h.host.remove_writer(&space, &dan).unwrap());
+    assert_eq!(h.host.store.space_rev(&space).unwrap(), rev);
+    assert!(!h.host.store.writing(&space, &dan).unwrap());
 }
 
 /// How the console's `/img` answers `who`, signed in to it, for `did`'s

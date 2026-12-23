@@ -409,6 +409,44 @@ async fn gives_each_permission_set_as_the_scopes_it_lists() {
 }
 
 #[tokio::test]
+async fn an_unusable_stored_redirect_leaves_the_request_unanswered() {
+    let h = start(&[], false).await;
+    let (riders, _, [alice, ..]) = groups(&h).await;
+    let app = App::loopback(SCOPE);
+    let uri = app.push(&h, &[]).await;
+    age(
+        &h,
+        "UPDATE oauth_request SET parameters = json_remove(parameters, '$.native', '$.redirect_uri')",
+    );
+    for method in ["approveAuthorization", "declineAuthorization"] {
+        let said = call(
+            &h,
+            &alice,
+            method,
+            json!({"requestUri": uri, "group": riders}),
+        )
+        .await;
+        assert_eq!(error(&said), (400, "ExpiredRequest"));
+        assert!(h.host.pending_request(&uri).unwrap().is_some());
+    }
+
+    // A loopback client's older request still has an identifiable kind.
+    let uri = app.push(&h, &[]).await;
+    age(
+        &h,
+        "UPDATE oauth_request SET parameters = json_remove(parameters, '$.native')",
+    );
+    let (status, approved) = approve(&h, &alice, &uri, &riders).await;
+    assert_eq!(status, 200, "{approved}");
+    assert_eq!(
+        app.exchange(&h, approved["redirectUrl"].as_str().unwrap())
+            .await
+            .status,
+        200
+    );
+}
+
+#[tokio::test]
 async fn declines_with_access_denied_and_nothing_to_exchange() {
     let h = start(&[], false).await;
     let (_, _, [alice, ..]) = groups(&h).await;
