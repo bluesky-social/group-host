@@ -62,7 +62,9 @@ selection. `just cov` runs all of them under the gate the `test` check
 holds, which is 100% of lines and functions, with tests, the harness
 and the code made from the lexicons left out (below). A test that starts
 the host or the command as a binary stops it with SIGTERM, so it exits
-cleanly and writes the coverage it counted.
+cleanly and writes the coverage it counted. Each of these first installs
+the packages the tests run on Node, in `harness` and
+`harness/space-reader`, if they're missing or older than their lockfile.
 
 `crates/group-host/tests/replay.rs` sends the host the requests its
 callers send, each written out as that caller sends it: the console's

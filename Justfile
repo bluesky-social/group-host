@@ -10,29 +10,36 @@ ignore := "(tests/|harness/|crates/group-host/src/schema/)"
 oxfmt := "web/node_modules/.bin/oxfmt"
 js := "web harness docs-site examples"
 
-# Install the web pages' packages, the harness's (the reference PDS the
-# tests reach the network through, and atproto's reader of spaces),
-# coverage tools, and cargo-deny for `just lint`.
-setup:
+# Install the web pages' packages, the harness's, coverage tools, and
+# cargo-deny for `just lint`.
+setup: _harness
     cd web && npm install --no-audit --no-fund
-    cd harness && npm ci --no-audit --no-fund
-    cd harness/space-reader && npm ci --no-audit --no-fund
     rustup component add llvm-tools-preview --toolchain stable
     command -v cargo-llvm-cov >/dev/null || cargo install cargo-llvm-cov
     command -v cargo-deny >/dev/null || cargo install --locked cargo-deny
 
-test:
+# The packages the tests run on Node (the reference PDS they reach the
+# network through, and atproto's reader of spaces), installed where they
+# are missing or their lockfile has changed since, as it does under a
+# checkout that pulls main.
+_harness:
+    @for p in harness harness/space-reader; do \
+      [ "$p/node_modules/.package-lock.json" -nt "$p/package-lock.json" ] || \
+        (cd "$p" && npm ci --no-audit --no-fund) || exit 1; \
+    done
+
+test: _harness
     {{cargo}} test --workspace
 
 # Tests while working: only those `args` pick, as cargo test takes them.
-t *args:
+t *args: _harness
     {{cargo}} test {{args}}
 
 # Fails under 100% of lines or functions, as the test check does.
-cov:
+cov: _harness
     {{cargo}} llvm-cov --workspace --ignore-filename-regex '{{ignore}}' --fail-under-lines 100 --fail-under-functions 100 --show-missing-lines
 
-cov-html:
+cov-html: _harness
     {{cargo}} llvm-cov --workspace --ignore-filename-regex '{{ignore}}' --html --open
 
 # The lexicons: goat's lint (github.com/bluesky-social/goat), what it does
