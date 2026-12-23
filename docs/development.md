@@ -176,8 +176,11 @@ has it, and as `main` did where the branch left it. The console before is
 a copy under `target/pictures/base`, served over this checkout's host, so
 your own files stay as they are. Use `--base <rev>` for a pull into
 another branch, and `--new` for a page or a button `main` doesn't have,
-which is drawn after alone. A picture that comes out the same both times
-is left out.
+which is drawn after alone. A world kept by `just look-up` is not used,
+as earlier looks have changed what is in it. A picture that comes out the
+same both times is left out. A page that shows its world's port, as a
+group's page does in "Connect an AI app", never does: draw the part that
+changed with `--element`.
 
 GitHub's command can't attach a picture, so the recipe pushes them as
 `gh`'s signed-in account to `refs/pictures/<branch>`. That ref isn't a

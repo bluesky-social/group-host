@@ -58,13 +58,16 @@ if (!branch || branch === 'main') fail('on no branch of its own: a pull is from 
 
 const dir = join(root, 'target/pictures');
 
-/// The pictures of a look, drawn into target/pictures/<side>: their names.
-function draw(side, ...more) {
+/// The pictures of a look at the console in `web`, drawn into
+/// target/pictures/<side>: their names. Naming `web`, even this
+/// checkout's, keeps a look off a world `look-up` keeps, whose groups
+/// earlier looks have changed.
+function draw(side, web) {
   const out = join(dir, side);
   rmSync(out, { recursive: true, force: true });
   mkdirSync(out, { recursive: true });
   say(`drawing ${side}`);
-  const args = [join(root, 'harness/look/look.mjs'), ...look, '--out', out, ...more];
+  const args = [join(root, 'harness/look/look.mjs'), ...look, '--out', out, '--web', web];
   const { status } = spawnSync(process.execPath, args, { cwd: root, stdio: 'inherit' });
   return status === 0 ? readdirSync(out).filter((f) => f.endsWith('.png')) : null;
 }
@@ -116,14 +119,14 @@ function publish(files) {
   return (f) => `https://raw.githubusercontent.com/${REPO}/${commit}/${f}`;
 }
 
-const after = draw('after');
+const after = draw('after', join(root, 'web'));
 if (!after) fail('the look failed: what it said is above');
 
 let before = [];
 if (!fresh) {
   if (!base) git(['fetch', '--quiet', GITHUB, 'main']);
   const from = git(['merge-base', 'HEAD', base ?? 'FETCH_HEAD']);
-  before = draw('before', '--web', consoleAt(from));
+  before = draw('before', consoleAt(from));
   if (!before)
     fail(`the console before (${from.slice(0, 8)}) cannot draw it: --new, if it has no such thing`);
 }
