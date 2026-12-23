@@ -7,7 +7,7 @@
 pub const NSID: &str = "org.atgrp.internal.migrateActivate";
 
 /// The lexicon, as JSON.
-pub const LEXICON: &str = r#"{"defs":{"main":{"description":"Destination host: activate the migrated account once the PLC operation is live.","errors":[{"description":"The group's DID document doesn't yet name this host and the signing key made here: ask again once the directory catches up.","name":"NotYet"},{"description":"The group's DID document couldn't be read.","name":"SourceUnreadable"}],"input":{"encoding":"application/json","schema":{"properties":{"did":{"format":"did","type":"string"}},"required":["did"],"type":"object"}},"output":{"encoding":"application/json","schema":{"properties":{"spaces":{"description":"Spaces whose members' records are being read afresh.","type":"integer"}},"required":["spaces"],"type":"object"}},"type":"procedure"}},"id":"org.atgrp.internal.migrateActivate","lexicon":1}"#;
+pub const LEXICON: &str = r#"{"defs":{"main":{"description":"Destination host: activate the migrated account once the PLC operation is live.","errors":[{"description":"The group's DID document doesn't yet name this host and the signing key made here: ask again once the directory catches up. Or the group wasn't taken in whole: take it in again first (migrateReceive).","name":"NotYet"},{"description":"The group is being taken in again: wait for that to end.","name":"Copying"},{"description":"The group's DID document couldn't be read.","name":"SourceUnreadable"}],"input":{"encoding":"application/json","schema":{"properties":{"did":{"format":"did","type":"string"}},"required":["did"],"type":"object"}},"output":{"encoding":"application/json","schema":{"properties":{"spaces":{"description":"Spaces whose members' records are being read afresh.","type":"integer"}},"required":["spaces"],"type":"object"}},"type":"procedure"}},"id":"org.atgrp.internal.migrateActivate","lexicon":1}"#;
 
 /// Destination host: activate the migrated account once the PLC operation is
 /// live.
@@ -82,18 +82,22 @@ impl ::atproto::lex::Data for Output {}
 #[allow(clippy::enum_variant_names)]
 pub enum Error {
     /// The group's DID document doesn't yet name this host and the signing key
-    /// made here: ask again once the directory catches up.
+    /// made here: ask again once the directory catches up. Or the group wasn't
+    /// taken in whole: take it in again first (migrateReceive).
     NotYet,
+    /// The group is being taken in again: wait for that to end.
+    Copying,
     /// The group's DID document couldn't be read.
     SourceUnreadable,
 }
 
 impl ::atproto::lex::Declared for Error {
-    const ALL: &'static [Error] = &[Error::NotYet, Error::SourceUnreadable];
+    const ALL: &'static [Error] = &[Error::NotYet, Error::Copying, Error::SourceUnreadable];
 
     fn name(self) -> &'static str {
         match self {
             Error::NotYet => "NotYet",
+            Error::Copying => "Copying",
             Error::SourceUnreadable => "SourceUnreadable",
         }
     }

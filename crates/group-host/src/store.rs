@@ -670,6 +670,14 @@ pub const MIGRATIONS: &[&str] = &[
         by TEXT NOT NULL
     );
 ",
+    // A group being taken in from another host, from its first write here
+    // until it is switched on: `whole` once all of it is.
+    "
+    CREATE TABLE group_receive (
+        did TEXT PRIMARY KEY REFERENCES account (did),
+        whole INTEGER NOT NULL
+    );
+",
 ];
 
 /// The host's own tables, migrated with atproto-sqlite's stores in one
@@ -837,11 +845,13 @@ const ACTIVATE: &str = "DELETE FROM deactivation WHERE did = ?1";
 const TAKE_DOWN: &str =
     "INSERT INTO host_takedown (did, at, by) VALUES (?1, ?2, ?3) ON CONFLICT (did) DO NOTHING";
 const RESTORE: &str = "DELETE FROM host_takedown WHERE did = ?1";
+const TAKEN_DOWN: &str = "SELECT at, by FROM host_takedown WHERE did = ?1";
 const OFF: &str = "SELECT EXISTS (SELECT 1 FROM host_takedown WHERE did = ?1), EXISTS (SELECT 1 FROM deactivation WHERE did = ?1)";
 /// What goes with an account, in an order its references allow.
 const FORGET_ACCOUNT: &[&str] = &[
     "DELETE FROM atproto_mcp_connection WHERE json_extract(connection, '$.app.group') = ?1",
     "DELETE FROM account_import WHERE did = ?1",
+    "DELETE FROM group_receive WHERE did = ?1",
     "DELETE FROM migration_export WHERE did = ?1",
     "DELETE FROM recovery_key WHERE grp = ?1",
     "DELETE FROM mod_event WHERE grp = ?1",
@@ -960,6 +970,53 @@ fn linked(tx: &rusqlite::Transaction, did: &str, collection: &str, rkey: &str) -
     let rows = q.query_map(params![did, collection, rkey], |r| Ok(cid(r.get(0)?)));
     let rows = rows?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Adds `account`, at `address`, its first handle, with its first commit:
+/// `false` if that is another's handle.
+fn add_account(
+    tx: &rusqlite::Transaction,
+    account: &Account,
+    address: &str,
+    head: &Head,
+    now: i64,
+) -> Result<bool> {
+    let added = tx.execute(
+        NEW_ACCOUNT,
+        params![
+            account.did,
+            address,
+            account.signing.to_bytes().to_vec(),
+            account.kem.to_bytes().to_vec(),
+            now
+        ],
+    );
+    if added? == 0 {
+        return Ok(false);
+    }
+    let kept = tx.execute(
+        "INSERT INTO repo (did, cid, rev, commit_block) VALUES (?1, ?2, ?3, ?4)",
+        params![account.did, head.cid.to_string(), head.rev, head.block],
+    );
+    kept?;
+    // Its first handle is its address, which stays when it takes another.
+    let sql = "INSERT INTO address (did, address) VALUES (?1, ?2)";
+    tx.execute(sql, [account.did.as_str(), address])?;
+    Ok(true)
+}
+
+/// Forgets `did`, and all that goes with it: the blobs it had.
+fn forget_account(tx: &rusqlite::Transaction, did: &str) -> Result<Vec<Cid>> {
+    for sql in FORGET_ACCOUNT {
+        let gone = tx.execute(sql, [did]);
+        gone?;
+    }
+    let mut q = tx.prepare(FORGET_BLOBS)?;
+    let rows = q.query_map([did], |r| Ok(cid(r.get(0)?)));
+    let blobs = rows?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let gone = tx.execute("DELETE FROM account WHERE did = ?1", [did]);
+    gone?;
+    Ok(blobs)
 }
 
 pub(crate) fn sequence(tx: &rusqlite::Transaction, did: &str, events: &[Event]) -> Result<()> {
@@ -1284,34 +1341,46 @@ impl Store {
     ) -> Result<bool> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let added = tx.execute(
-            NEW_ACCOUNT,
-            params![
-                account.did,
-                account.handle,
-                account.signing.to_bytes().to_vec(),
-                account.kem.to_bytes().to_vec(),
-                now
-            ],
-        );
-        if added? == 0 {
+        if !add_account(&tx, account, &account.handle, head, now)? {
             return Ok(false);
         }
-        let kept = tx.execute(
-            "INSERT INTO repo (did, cid, rev, commit_block) VALUES (?1, ?2, ?3, ?4)",
-            params![account.did, head.cid.to_string(), head.rev, head.block],
-        );
-        kept?;
-        // Its first handle is its address, which stays when it takes
-        // another.
-        let addressed = tx.execute(
-            "INSERT INTO address (did, address) VALUES (?1, ?2)",
-            params![account.did, account.handle],
-        );
-        addressed?;
         sequence(&tx, &account.did, events)?;
         tx.commit()?;
         Ok(true)
+    }
+
+    /// Keeps `account`, arriving from another server, at `address`, with
+    /// its first commit, in place of what an earlier try left of it here,
+    /// all but its being taken down by the host's operators: all of it or
+    /// nothing. A `group` is kept as one being taken in, not whole. The
+    /// blobs the earlier try had, for their files to go.
+    pub fn arrive(
+        &self,
+        account: &Account,
+        address: &str,
+        head: &Head,
+        now: i64,
+        group: bool,
+    ) -> Result<Vec<Cid>> {
+        let did = account.did.as_str();
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let down = tx.query_row(TAKEN_DOWN, [did], |r| Ok((r.get(0)?, r.get(1)?)));
+        let down: Option<(i64, String)> = down.optional()?;
+        let blobs = forget_account(&tx, did)?;
+        let added = add_account(&tx, account, address, head, now)?;
+        anyhow::ensure!(added, "{address} was taken meanwhile");
+        let sql = "UPDATE account SET handle = ?1 WHERE did = ?2";
+        tx.execute(sql, [account.handle.as_str(), did])?;
+        if let Some((at, by)) = down {
+            tx.execute(TAKE_DOWN, params![did, at, by])?;
+        }
+        if group {
+            let sql = "INSERT INTO group_receive (did, whole) VALUES (?1, 0)";
+            tx.execute(sql, [did])?;
+        }
+        tx.commit()?;
+        Ok(blobs)
     }
 
     /// The account `did` or `handle` names.
@@ -2754,17 +2823,7 @@ impl Store {
     pub fn delete_account(&self, did: &str, events: &[Event]) -> Result<Vec<Cid>> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        for sql in FORGET_ACCOUNT {
-            let gone = tx.execute(sql, [did]);
-            gone?;
-        }
-        let blobs = {
-            let mut q = tx.prepare(FORGET_BLOBS)?;
-            let rows = q.query_map([did], |r| Ok(cid(r.get(0)?)));
-            rows?.collect::<rusqlite::Result<Vec<_>>>()?
-        };
-        let gone = tx.execute("DELETE FROM account WHERE did = ?1", [did]);
-        gone?;
+        let blobs = forget_account(&tx, did)?;
         sequence(&tx, did, events)?;
         tx.commit()?;
         Ok(blobs)

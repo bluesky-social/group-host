@@ -64,7 +64,15 @@
         },
         {
           "name": "AlreadyHere",
-          "description": "The group is on this host already."
+          "description": "The group lives on this host already. One an earlier try took in and never handed over is taken in again."
+        },
+        {
+          "name": "Copying",
+          "description": "The group is being taken in here already: wait for that to end."
+        },
+        {
+          "name": "Forbidden",
+          "description": "The caller doesn't hold group.configure, by the group's own records as they arrive, or as an earlier try brought them."
         },
         {
           "name": "BadServiceJwt",

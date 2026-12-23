@@ -7,7 +7,7 @@
 pub const NSID: &str = "org.atgrp.internal.migrateReceive";
 
 /// The lexicon, as JSON.
-pub const LEXICON: &str = r#"{"defs":{"main":{"description":"On the destination host: take the group in. Pulls it from the host it's leaving with migratePrepare's token (its public repo, what the host it leaves keeps of each space as its authority and the group's repo there, its files), checked against the group's current key, and keeps it switched off. The caller must hold group.configure by the group's own records as they arrive. Answers with what the PLC operation should name.","errors":[{"description":"This host starts groups by invite, and the caller is none of its founders: they redeem an invite code (redeemInviteCode) or an app's admission (redeemAdmission) first.","name":"NotAllowed"},{"description":"The group is on this host already.","name":"AlreadyHere"},{"description":"serviceJwt isn't one the group signed, by its current key, for this host's migrateReceive.","name":"BadServiceJwt"},{"description":"The group's address or handle is taken on this host, or its address is one this host reserves for its deployment's own use (RESERVED_ADDRESSES).","name":"HandleNotAvailable"},{"description":"The group's DID document, or the host it's leaving, couldn't be read, or answered with a failure or more than this host reads.","name":"SourceUnreadable"}],"input":{"encoding":"application/json","schema":{"properties":{"did":{"format":"did","type":"string"},"exportToken":{"maxLength":8192,"type":"string"},"serviceJwt":{"maxLength":8192,"type":"string"},"snapshot":{"type":"unknown"}},"required":["did","serviceJwt","snapshot","exportToken"],"type":"object"}},"output":{"encoding":"application/json","schema":{"properties":{"blobs":{"type":"integer"},"recommendedCreds":{"type":"unknown"},"records":{"type":"integer"},"spaces":{"type":"integer"}},"required":["recommendedCreds"],"type":"object"}},"type":"procedure"}},"id":"org.atgrp.internal.migrateReceive","lexicon":1}"#;
+pub const LEXICON: &str = r#"{"defs":{"main":{"description":"On the destination host: take the group in. Pulls it from the host it's leaving with migratePrepare's token (its public repo, what the host it leaves keeps of each space as its authority and the group's repo there, its files), checked against the group's current key, and keeps it switched off. The caller must hold group.configure by the group's own records as they arrive. Answers with what the PLC operation should name.","errors":[{"description":"This host starts groups by invite, and the caller is none of its founders: they redeem an invite code (redeemInviteCode) or an app's admission (redeemAdmission) first.","name":"NotAllowed"},{"description":"The group lives on this host already. One an earlier try took in and never handed over is taken in again.","name":"AlreadyHere"},{"description":"The group is being taken in here already: wait for that to end.","name":"Copying"},{"description":"The caller doesn't hold group.configure, by the group's own records as they arrive, or as an earlier try brought them.","name":"Forbidden"},{"description":"serviceJwt isn't one the group signed, by its current key, for this host's migrateReceive.","name":"BadServiceJwt"},{"description":"The group's address or handle is taken on this host, or its address is one this host reserves for its deployment's own use (RESERVED_ADDRESSES).","name":"HandleNotAvailable"},{"description":"The group's DID document, or the host it's leaving, couldn't be read, or answered with a failure or more than this host reads.","name":"SourceUnreadable"}],"input":{"encoding":"application/json","schema":{"properties":{"did":{"format":"did","type":"string"},"exportToken":{"maxLength":8192,"type":"string"},"serviceJwt":{"maxLength":8192,"type":"string"},"snapshot":{"type":"unknown"}},"required":["did","serviceJwt","snapshot","exportToken"],"type":"object"}},"output":{"encoding":"application/json","schema":{"properties":{"blobs":{"type":"integer"},"recommendedCreds":{"type":"unknown"},"records":{"type":"integer"},"spaces":{"type":"integer"}},"required":["recommendedCreds"],"type":"object"}},"type":"procedure"}},"id":"org.atgrp.internal.migrateReceive","lexicon":1}"#;
 
 /// On the destination host: take the group in. Pulls it from the host it's
 /// leaving with migratePrepare's token (its public repo, what the host it
@@ -123,8 +123,14 @@ pub enum Error {
     /// founders: they redeem an invite code (redeemInviteCode) or an app's
     /// admission (redeemAdmission) first.
     NotAllowed,
-    /// The group is on this host already.
+    /// The group lives on this host already. One an earlier try took in and
+    /// never handed over is taken in again.
     AlreadyHere,
+    /// The group is being taken in here already: wait for that to end.
+    Copying,
+    /// The caller doesn't hold group.configure, by the group's own records as
+    /// they arrive, or as an earlier try brought them.
+    Forbidden,
     /// serviceJwt isn't one the group signed, by its current key, for this
     /// host's migrateReceive.
     BadServiceJwt,
@@ -141,6 +147,8 @@ impl ::atproto::lex::Declared for Error {
     const ALL: &'static [Error] = &[
         Error::NotAllowed,
         Error::AlreadyHere,
+        Error::Copying,
+        Error::Forbidden,
         Error::BadServiceJwt,
         Error::HandleNotAvailable,
         Error::SourceUnreadable,
@@ -150,6 +158,8 @@ impl ::atproto::lex::Declared for Error {
         match self {
             Error::NotAllowed => "NotAllowed",
             Error::AlreadyHere => "AlreadyHere",
+            Error::Copying => "Copying",
+            Error::Forbidden => "Forbidden",
             Error::BadServiceJwt => "BadServiceJwt",
             Error::HandleNotAvailable => "HandleNotAvailable",
             Error::SourceUnreadable => "SourceUnreadable",
