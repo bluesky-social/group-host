@@ -20,7 +20,7 @@ use crate::rbac::{self, LABEL, NS, actions_for, label_writes, meta_writes, repo_
 use crate::schema::lexicons;
 use crate::scopes::{Permissions, blob_scopes, covers, separate_management};
 use crate::xrpc::internal;
-use atproto::scope::{Rpc, Scope, SpaceAction};
+use atproto::scope::{Rpc, Scope, Space, SpaceAction};
 use atproto_server::Error;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -257,12 +257,13 @@ impl Host {
     ///   ([`ASKS`], but the `internal` ones), for this host or any, for
     ///   roles holding the action it asks, checked again at each call;
     /// - `rpc:*`, for one external service, for roles with `repo:*`;
-    /// - `space:T?…`, where some space of the group's of type `T` lets the
-    ///   roles write each collection asked for, as asked, as the group; or
-    ///   read it, if reading is all it asks; and, where the group has no
-    ///   such space yet, a scope that only reads, as each credential asks
-    ///   whether the member reads the space then, or one the roles'
-    ///   group-wide permissions hold;
+    /// - `space:T?…`, for the group's spaces of type `T` ([`any_space`]):
+    ///   in each that lets the roles write each collection asked for, as
+    ///   asked, as the group, or in every one, for roles whose group-wide
+    ///   permissions hold it; or reading, if some such space lets them
+    ///   read; and, where the group has no such space yet, a scope that
+    ///   only reads, as each credential asks whether the member reads the
+    ///   space then, or one those permissions hold;
     /// - `space:org.atgrp.inbox?…`, people's inboxes, for roles that
     ///   may invite, as far as it asks for invites;
     /// - `space:T?authority=…`, of an authority but the group (`*` too):
@@ -330,13 +331,8 @@ impl Host {
                 true
             } else if let Some(want) = space.as_ref().filter(|w| w.kind == "*") {
                 return any_kind(group, want, &rooms);
-            } else if let Some(want) = &space {
-                // A type with no space of the group's yet, as the roles'
-                // group-wide permissions reach it.
-                match rooms.iter().any(|room| is_of(want, room)) {
-                    true => rooms.iter().any(|room| allows(want, room)),
-                    false => want.read_only || covers(&mine, s, group),
-                }
+            } else if let (Some(want), Scope::Space(asked)) = (&space, &scope) {
+                return any_space(group, (s, want, asked), &mine, &rooms);
             } else {
                 false
             };
@@ -481,11 +477,51 @@ fn is_of(want: &SpaceScope, room: &Room) -> bool {
     room.kind == want.kind && (want.skey == "*" || room.skey == want.skey)
 }
 
-/// Whether `room` lets the roles have the space scope `want`.
-fn allows(want: &SpaceScope, room: &Room) -> bool {
-    if !is_of(want, room) {
-        return false;
+/// What `scope` (`want`, as `asked`), for the group's spaces of one type,
+/// gives roles holding `mine` across the group: itself, where it only
+/// reads, names one space, or is theirs in every one; else one for each
+/// space they may write what it asks in, and, if it asks to read, reading
+/// the type. Reading is not cut to the spaces read now, as each
+/// credential asks whether the member reads the space then.
+fn any_space(
+    group: &str,
+    (scope, want, asked): (&str, &SpaceScope, &Space),
+    mine: &[String],
+    rooms: &[Room],
+) -> Vec<String> {
+    let there: Vec<&Room> = rooms.iter().filter(|r| is_of(want, r)).collect();
+    let allowed: Vec<&&Room> = there.iter().filter(|r| allows(want, r)).collect();
+    let held = || covers(mine, scope, group);
+    let one = want.skey != "*" && want.authority != "*";
+    let whole = match there.is_empty() {
+        // None of the group's yet.
+        true => want.read_only || held(),
+        false => !allowed.is_empty() && (want.read_only || one || held()),
+    };
+    if whole {
+        return vec![scope.to_string()];
     }
+    let at = |skey: &str| Space {
+        authority: group.into(),
+        skey: skey.into(),
+        ..asked.clone()
+    };
+    let mut out: Vec<Space> = allowed.iter().map(|r| at(&r.skey)).collect();
+    let reads = asked.actions.contains(&SpaceAction::Read) && there.iter().any(|r| r.readable);
+    if reads && want.skey == "*" && !out.is_empty() {
+        out.push(Space {
+            collections: None,
+            actions: vec![SpaceAction::Read],
+            ..at("*")
+        });
+    }
+    let written = |s: Space| Scope::Space(s).to_string();
+    out.into_iter().map(written).collect()
+}
+
+/// Whether `room`, a space `want` names ([`is_of`]), lets the roles have
+/// that space scope.
+fn allows(want: &SpaceScope, room: &Room) -> bool {
     if want.read_only {
         return room.readable;
     }

@@ -208,15 +208,7 @@ async fn keeps_a_space_scope_a_spaces_policy_grants() {
     };
     for (scope, kept) in [
         (
-            format!("space:{CALENDAR}?collection={EVENT}&action=create"),
-            true,
-        ),
-        (
             format!("space:{CALENDAR}?authority=self&skey=rides&collection={EVENT}&action=create"),
-            true,
-        ),
-        (
-            format!("space:{CALENDAR}?authority={did}&collection={EVENT}&action=create"),
             true,
         ),
         (
@@ -276,6 +268,72 @@ async fn keeps_a_space_scope_a_spaces_policy_grants() {
         )
         .unwrap();
     assert_eq!(poster, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn makes_a_write_in_every_space_of_a_type_one_for_each_the_roles_write_in() {
+    let h = start(&[], false).await;
+    let (did, _, _) = group(&h).await;
+    let events = |skey: &str| {
+        format!(
+            "space:{CALENDAR}?authority={did}&skey={skey}&collection={EVENT}&action=read&action=create"
+        )
+    };
+    let reads = format!("space:{CALENDAR}?authority={did}&action=read");
+    let calendar = |skey: &str, grant: serde_json::Value| {
+        let policy = json!({"$type": "org.atgrp.policy", "grants": [grant]});
+        h.host.create_space(&did, CALENDAR, skey, &policy).unwrap()
+    };
+    // Members read the laps, and add events there no more than anyone.
+    calendar("laps", json!({"role": "member", "read": true}));
+    let narrow = |r: &[&str], scope: &str| {
+        h.host
+            .narrow(&did, &roles(r), &asked(&[scope]), &Default::default())
+            .unwrap()
+    };
+    // To add events in every calendar: only in the rides. No authority
+    // named is the group's, as `self` is, and any is no wider for them.
+    let add = format!("collection={EVENT}&action=create");
+    let rides = format!("space:{CALENDAR}?authority={did}&skey=rides&{add}");
+    for asked in [
+        format!("space:{CALENDAR}?{add}"),
+        format!("space:{CALENDAR}?authority={did}&{add}"),
+        format!("space:{CALENDAR}?authority=*&{add}"),
+        format!("space:{CALENDAR}?authority=*&skey=rides&{add}"),
+    ] {
+        assert_eq!(narrow(&["member"], &asked), [rides.as_str()], "{asked}");
+    }
+    let laps = format!("space:{CALENDAR}?skey=laps&{add}");
+    assert_eq!(narrow(&["member"], &laps), Vec::<String>::new());
+    // Asked to read them as well, it reads each its member does, as one
+    // that only reads would: asked again for each credential.
+    let both = format!("space:{CALENDAR}?collection={EVENT}&action=read&action=create");
+    assert_eq!(narrow(&["member"], &both), [events("rides"), reads.clone()]);
+    // Each calendar they add events in, once there are more.
+    let permission = format!("space:{CALENDAR}?{add}");
+    calendar(
+        "socials",
+        json!({"role": "member", "read": true, "permissions": [permission]}),
+    );
+    assert_eq!(
+        narrow(&["member"], &both),
+        [events("rides"), events("socials"), reads]
+    );
+    // Whole, for a role whose own permissions hold it in every calendar.
+    assert_eq!(narrow(&["admin"], &both), [both]);
+    // A role that writes where it reads nothing gets no reading of the rest.
+    let blind = json!({"role": "poster", "permissions": [format!("space:com.example.drop?{add}")]});
+    let policy = json!({"$type": "org.atgrp.policy", "grants": [blind]});
+    h.host
+        .create_space(&did, "com.example.drop", "box", &policy)
+        .unwrap();
+    let drop = format!("collection={EVENT}&action=read&action=create");
+    assert_eq!(
+        narrow(&["poster"], &format!("space:com.example.drop?{drop}")),
+        [format!(
+            "space:com.example.drop?authority={did}&skey=box&{drop}"
+        )]
+    );
 }
 
 #[tokio::test]
@@ -668,7 +726,14 @@ async fn keeps_labels_only_in_the_spaces_the_roles_label_in() {
     h.host.store.set_policy(&calendar_uri, &policy).unwrap();
     let moderator = narrow(&["member", "moderator"], &[&every]);
     assert_eq!(calendar(moderator).len(), 1);
-    assert_eq!(narrow(&["moderator"], &[&named]), [named]);
+    let there = format!("space:{CALENDAR}?authority={did}");
+    assert_eq!(
+        narrow(&["moderator"], &[&named]),
+        [
+            format!("{there}&skey=rides&collection={label}"),
+            format!("{there}&action=read"),
+        ]
+    );
 }
 
 #[tokio::test]
