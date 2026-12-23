@@ -14,6 +14,12 @@
 <!-- What someone running a group, calling the host, or reading the code, finds different.
      One bold-led paragraph per part when there are several. -->
 
+## Pictures
+
+<!-- For a pull that changes web/src: each state it changes, before and
+     after, as `just pictures` prints them. If nothing looks different,
+     say so in this body on a line of its own: Pictures: none -->
+
 ## Why
 
 <!-- The problem, and why this way over the others considered.

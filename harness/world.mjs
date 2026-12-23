@@ -84,7 +84,8 @@ export const serviceAuth = async (pds, account, aud, lxm) => {
 /// Starts a world with `accounts` on the reference PDS, its console
 /// served at the port `front` is given and reached at the https address
 /// `front` answers with (`front(consolePort, net, children)`): built, or
-/// with `live`, by the dev server, redrawn as its source changes. `pdsEnv`
+/// with `live`, by the dev server, redrawn as its source changes, from
+/// `web`, this checkout's unless another is given. `pdsEnv`
 /// is the PDS's environment beyond this one's; `handleDomain`, the domain
 /// its groups' handles and addresses are under. Its host starts groups for
 /// anyone, unless `invites`: then only for its founders, as a host does by
@@ -99,7 +100,8 @@ export async function start({
   pdsEnv = {},
   live = false,
   handleDomain = '.groups.test',
-  invites = false
+  invites = false,
+  web = join(root, 'web')
 }) {
   const children = [];
   const stop = () => children.reverse().forEach((c) => c.kill('SIGTERM'));
@@ -166,8 +168,8 @@ export async function start({
           ['vite', 'dev', '--port', String(consolePort), '--strictPort', '--host', '127.0.0.1']
         ]
       : ['node', ['build']];
-    const web = spawn(serve[0], serve[1], {
-      cwd: join(root, 'web'),
+    const served = spawn(serve[0], serve[1], {
+      cwd: web,
       stdio: ['ignore', 'inherit', 'inherit'],
       // A body as large as the host takes, past the Node adapter's 512K.
       env: {
@@ -179,7 +181,7 @@ export async function start({
         BODY_SIZE_LIMIT: '64M'
       }
     });
-    children.push(web);
+    children.push(served);
     await up(`http://127.0.0.1:${consolePort}/`);
 
     /// `lxm` done as `who`, with service auth from their PDS: its answer.

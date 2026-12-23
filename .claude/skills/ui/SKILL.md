@@ -347,7 +347,17 @@ not.
 
 Give the pull the pictures of the states it changes, before and after,
 in its description: the reviewer cannot see a dialog open or a list
-emptied otherwise.
+emptied otherwise. `just pictures` takes what `just look` takes, draws the
+state as main has it and as you do, and prints both to paste:
+
+```sh
+just pictures /g/riders.groups.test/settings --as alice --element 'section:has(.handles)'
+just pictures /new --as alice --new   # a page main does not have: after alone
+```
+
+Run it once for each state, and open what it drew before you paste it. A
+pull that changes `web/src` and shows no picture fails the `check` check;
+one that changes nothing seen says `Pictures: none` on a line of its body.
 
 A change to a flow a guide shows (`docs/guides/`) draws that guide's
 pictures again, `just shots docs/guides/<guide>.md`, and fixes the words

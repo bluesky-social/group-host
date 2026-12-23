@@ -115,6 +115,12 @@ host's own command, `group-host move-host`, stands alone.
   any page in any state as pictures to open (signed in as anyone, a
   group with nothing in it or everything, a dialog open, on a phone, in
   the dark). Look at every state you touch before pushing.
+- A pull that changes `web/src` shows each state it changes, before and
+  after, in its body: `just pictures` takes what `just look` takes, and
+  prints them to paste. One that changes nothing seen says there, on a
+  line of its own, `Pictures: none`. The `check` check fails one with
+  neither; after editing the body, run it again with `gh run rerun <run>
+  --failed`.
 - The look is the console's own, all of it in `web/src/app.css` over the
   tokens: warm paper, sections as cards (`Section.svelte`), one colour
   that acts (`--primary`), and rounded headings. A page takes the look
@@ -212,7 +218,9 @@ pulls into it or into a `feature/` branch:
   crates.io and the atproto registry alone. No crate has unsafe code:
   `Cargo.toml` forbids it in every target, and the build refuses any.
   On a pull, that a change people see comes with a change file
-  (`harness/changes.sh`, Versioning below).
+  (`harness/changes.sh`, Versioning below), and that a change to
+  `web/src` comes with pictures (`harness/pictured.sh`, The console
+  above).
 - `test`: every test, under the 100% gate of lines and functions.
 - `web`: oxfmt's format, the component layers, dialogs' titles, words
   as messages, svelte-check (failing on any warning), the build, and

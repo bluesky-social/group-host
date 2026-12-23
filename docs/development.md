@@ -162,6 +162,38 @@ light and phone dark unless you ask otherwise. It tells you when a page
 is wider than the screen, naming the element that runs past its edge.
 Its options are at the top of `harness/look/look.mjs`.
 
+## A pull's pictures
+
+A pull that changes `web/src` shows what changed in its body, before and
+after. `just pictures` takes a look's own arguments, one state at a time:
+
+```sh
+just pictures /g/riders.groups.test/settings --as alice --element 'section:has(.handles)'
+```
+
+It draws the page twice, each over a world of its own: as this checkout
+has it, and as `main` did where the branch left it. The console before is
+a copy under `target/pictures/base`, served over this checkout's host, so
+your own files stay as they are. Use `--base <rev>` for a pull into
+another branch, and `--new` for a page or a button `main` doesn't have,
+which is drawn after alone. A world kept by `just look-up` is not used,
+as earlier looks have changed what is in it. A picture that comes out the
+same both times is left out. A page that shows its world's port, as a
+group's page does in "Connect an AI app", never does: draw the part that
+changed with `--element`.
+
+GitHub's command can't attach a picture, so the recipe pushes them as
+`gh`'s signed-in account to `refs/pictures/<branch>`. That ref isn't a
+branch, and the pull's diff has none of it. They're as public as the
+repository, and a body that shows them needs the ref kept. It prints a
+table to paste in the body. Open the pictures first, in
+`target/pictures`.
+
+The `check` check fails a pull that changes `web/src` and shows no
+picture (`harness/pictured.sh`). If nothing looks different, say
+`Pictures: none` on a line of the body. It reads the body as it runs, so
+after editing one, run it again with `gh run rerun <run> --failed`.
+
 ## The console's languages
 
 Every word the console shows is a message in `web/messages/en.json`,
