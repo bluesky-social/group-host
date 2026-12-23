@@ -64,9 +64,10 @@ again. It discards the earlier copy, so changes made at the source since
 then arrive too. It keeps the keys it made the first time, even if the new
 try fails, because the directory may still be told of them. Losing those
 keys would lose the group. A group the destination's operators took down
-in between stays down. `migratePrepare` waits for a hand-over in progress
-to end, so a new try starts from what the directory really says. One try
-runs at a time (`Copying`).
+in between stays down, and isn't switched on there until they restore it
+(`RepoTakendown`), when its move can be finished. `migratePrepare` waits
+for a hand-over in progress to end, so a new try starts from what the
+directory really says. One try runs at a time (`Copying`).
 
 `migrateComplete` then signs the next operation. It keeps the stewards'
 recovery keys first, swaps the source's rotation key for the

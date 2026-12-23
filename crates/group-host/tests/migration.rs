@@ -303,8 +303,30 @@ async fn a_group_taken_down_on_its_way_in_stays_down_when_taken_in_again() {
     let (status, again) = call(&b, &alice, RECEIVE, receive).await;
     assert_eq!(status, 200, "{again}");
     assert_eq!(b.host.store.off(&did).unwrap(), Some(Off::TakenDown));
+    // Handed over, it is not switched on while it is down, and relays go on
+    // hearing that it is.
+    let body = json!({"group": did, "recommendedCreds": again["recommendedCreds"]});
+    let said = call(&a, &alice, COMPLETE, body).await;
+    assert_eq!(said.0, 200, "{}", said.1);
+    let told = || {
+        let events = b.host.store.events_after(0, 1000).unwrap();
+        let mut accounts = events.iter().rev().filter(|e| e.kind == "#account");
+        let last = drisl::decode(&accounts.next().unwrap().body).unwrap();
+        let last = last.to_json();
+        assert_eq!(last["did"], did.as_str());
+        (last["active"].clone(), last["status"].clone())
+    };
+    let activate = || call(&b, &alice, ACTIVATE, json!({"did": did}));
+    assert_eq!(error(&activate().await), (400, "RepoTakendown"));
+    assert_eq!(b.host.store.off(&did).unwrap(), Some(Off::TakenDown));
+    assert_eq!(told(), (json!(false), json!("takendown")));
+    // Brought back, it is off still, until its move is finished.
     assert!(b.host.restore(&did).unwrap());
     assert_eq!(b.host.store.off(&did).unwrap(), Some(Off::Deactivated));
+    let said = activate().await;
+    assert_eq!(said.0, 200, "{}", said.1);
+    assert_eq!(b.host.store.off(&did).unwrap(), None);
+    assert_eq!(told(), (json!(true), Json::Null));
 }
 
 #[tokio::test]
@@ -810,17 +832,23 @@ async fn a_group_cut_short_on_its_way_in_is_taken_in_again() {
         said = receive() => panic!("taken in without its files: {said:?}"),
         () = meanwhile => {}
     }
-    // Its caller gone, it stays as it was, not whole.
-    assert_eq!(store.received(did).unwrap(), Some(false));
-    // Asked again, it is taken in again, as far as its records let Alice,
-    // whom they give no role.
-    *fake.held.lock().unwrap() = false;
-    let mut said = receive().await;
-    while error(&said) == (400, "Copying") {
+    // Its caller gone, it stays as it was, not whole, once the host has
+    // let that try go: nothing else is let in while it holds on.
+    let activate = || call(&b, &alice, ACTIVATE, json!({"did": did}));
+    while error(&activate().await) == (400, "Copying") {
         tokio::time::sleep(briefly).await;
-        said = receive().await;
     }
+    assert_eq!(store.received(did).unwrap(), Some(false));
+    let key = || store.account(did).unwrap().unwrap().signing.public();
+    let first = key();
+    // Asked again, it is taken in again, as far as its records let Alice,
+    // whom they give no role: over what the first try left, whose keys
+    // stay, where one starting from nothing would leave nothing.
+    *fake.held.lock().unwrap() = false;
+    let said = receive().await;
     assert_eq!(error(&said), (403, "Forbidden"), "{}", said.1);
+    assert_eq!(store.received(did).unwrap(), Some(false));
+    assert_eq!(key(), first);
 }
 
 #[tokio::test]
