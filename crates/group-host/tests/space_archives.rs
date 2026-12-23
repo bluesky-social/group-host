@@ -9,7 +9,7 @@ use atproto::service_auth::{self, Claims};
 use atproto::space::{Commit, LtHash, element, read_space_meta, star, write_star};
 use atproto::{Cid, Value, drisl};
 use common::groups::*;
-use common::members::membership;
+use common::members::{add_role_permission, membership};
 use common::oauth::*;
 use common::spaces::*;
 use common::{Running, start_reachable};
@@ -210,9 +210,11 @@ async fn a_space_goes_out_and_comes_back_as_archives() {
     )
     .await;
 
-    // An app that keeps forums, every account's, for an admin.
+    // An explicitly granted wildcard puts the authority checks on import to the test.
+    let permission = format!("space:{FORUM}?authority=*&manage=create&manage=update&manage=delete");
+    add_role_permission(&h, &did, "admin", &permission).await;
     let scope = format!(
-        "atproto space:{FORUM}?authority=*&manage=create&manage=update&manage=delete space:{FORUM}?collection=* space:{NS}.meta?manage=create&manage=update"
+        "atproto {permission} space:{FORUM}?collection=* space:{NS}.meta?manage=create&manage=update"
     );
     let app = App::loopback(&scope);
     let signed = app.sign_in(&h, &alice, &did).await;
@@ -232,6 +234,15 @@ async fn a_space_goes_out_and_comes_back_as_archives() {
     let mut both = [bob.did.as_str(), did.as_str()];
     both.sort();
     assert_eq!(writers, both);
+    // One the group has taken down is no writer to who reads it.
+    let rev = h.host.clock.next();
+    let held = |held| h.host.store.hold_writer(&forum, &bob.did, held, &rev);
+    held(true).unwrap();
+    let (_, _, without) = call(&h, &app, token, &export, None).await;
+    let meta = read_space_meta(&without).unwrap();
+    let writers: Vec<&str> = meta.writers.iter().map(|w| w.did.as_str()).collect();
+    assert_eq!(writers, [did.as_str()]);
+    held(false).unwrap();
 
     // Gone, then back as it went: its members, and its writers.
     let gone = json!({ "space": forum });

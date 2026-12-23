@@ -149,7 +149,7 @@ impl Host {
     /// no more than its DID and handle. In a space, none the group took
     /// down (`takedown.rs`), to anyone, as `getSpaceBlob` serves it.
     pub fn may_see(&self, did: &str, cid: &Cid, who: Option<&str>) -> Result<bool> {
-        if self.store.deactivation(did)?.is_some() {
+        if self.store.off(did)?.is_some() {
             return Ok(false);
         }
         if self.store.held_publicly(did, cid)? {

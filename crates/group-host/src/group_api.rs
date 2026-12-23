@@ -21,6 +21,7 @@ use crate::schema::org::atgrp::internal::{create_group, get_group, list_members}
 use crate::schema::org::atgrp::{about, role};
 use crate::scopes::covers;
 use crate::space_api::{service_caller, unauthorized};
+use crate::store::Off;
 use crate::token_writes::missing;
 use crate::xrpc::internal;
 use atproto::format::Did;
@@ -311,14 +312,19 @@ pub async fn get_group(
         let anyone = GroupViewDetailed::new(p.group.clone(), kept(&handle)?);
         return Ok(get_group::Output::new(anyone));
     };
-    // Switched off: nothing in it is read, by members either. Still
-    // answered, telling a steward of when it went off so, to find the
-    // switch.
-    if let Some(off) = host.deactivation(group)? {
+    // Off: nothing in it is read, by members either. Still answered, saying
+    // why, and telling a steward of when it was switched off so, to find
+    // the switch.
+    if let Some(off) = host.off(group)? {
         let mut view = base(&host, group, &handle)?;
-        view.deactivated = Some(true);
         let mut viewer = ViewerState::new(false, Vec::new(), Vec::new());
-        viewer.steward = Some(off.stewards.contains(&me));
+        if off == Off::TakenDown {
+            view.taken_down = Some(true);
+        }
+        if let Some(off) = host.deactivation(group)? {
+            view.deactivated = Some(true);
+            viewer.steward = Some(off.stewards.contains(&me));
+        }
         view.viewer = Some(viewer);
         return Ok(get_group::Output::new(view));
     }
@@ -332,7 +338,7 @@ pub async fn get_group(
     let reads_meta = reads(&meta)?;
     let reads_members = reads(&members)?;
     let granted = host.role_grants(group).map_err(internal)?;
-    let actions = actions_for(&granted, &roles);
+    let actions = actions_for(&granted, &roles, group);
 
     let mut view = base(&host, group, &handle)?;
     if reads_meta {
@@ -389,14 +395,14 @@ pub async fn get_group(
         let (role, can_assign) = (g.role.clone(), roles_named(g.can_assign.clone()));
         let mut binding = RoleBinding::new(
             role,
-            listed_actions(&actions_for(&granted, one)),
+            listed_actions(&actions_for(&granted, one, group)),
             can_assign,
         );
         let collections = repo_collections_for(&granted, one).into_iter();
         binding.repo_collections = Some(collections.map(CollectionRef::new).collect());
         let permissions = g.permissions.iter().map(|s| {
             let mut scope = ScopeRef::new(s.clone());
-            scope.actions = Some(listed_actions(&actions_of(std::slice::from_ref(s))));
+            scope.actions = Some(listed_actions(&actions_of(std::slice::from_ref(s), group)));
             scope
         });
         binding.permissions = Some(permissions.collect());

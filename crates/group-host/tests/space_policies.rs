@@ -16,7 +16,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::get;
 use common::groups::*;
-use common::members::membership;
+use common::members::{add_role_permission, membership};
 use common::oauth::*;
 use common::spaces::*;
 use common::{Running, serve, start_reachable};
@@ -521,9 +521,10 @@ async fn the_space_methods_refuse_as_atproto_refuses() {
     let (did, [alice, _, carol]) = group(&h).await;
     let forum = at(&did, "self");
     make(&h, &alice, &did, "self", json!({ "$type": MEMBER })).await;
-    // A session whose scope reaches every account's forums.
-    let scope =
-        format!("atproto space:{FORUM}?authority=*&manage=create&manage=update&manage=delete");
+    // An explicit role grant lets the session's scope reach every authority.
+    let permission = format!("space:{FORUM}?authority=*&manage=create&manage=update&manage=delete");
+    add_role_permission(&h, &did, "admin", &permission).await;
+    let scope = format!("atproto {permission}");
     let app = App::loopback(&scope);
     let signed = app.sign_in(&h, &alice, &did).await;
     let token = signed["access_token"].as_str().unwrap();

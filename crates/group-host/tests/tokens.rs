@@ -532,15 +532,17 @@ async fn uploads_only_while_its_member_may_write_and_the_group_is_on() {
     let on = format!("{INTERNAL}.activateGroup");
     post(&h, &on, &json!({"group": did}), &[auth(&h, &alice, &on)]).await;
     assert_eq!(upload().await.status, 200);
-    // While Bob, an admin no more, may still add events in the calendar,
-    // the app may upload; once he may write nothing as the group, not.
+    // Bob keeps the calendar's event grant after losing his admin role.
     membership(&h, &did, &bob.did, &["member"]).await;
-    assert_eq!(upload().await.status, 200);
-    let readers =
-        json!({"$type": format!("{NS}.policy"), "grants": [{"role": "member", "read": true}]});
-    h.host.store.set_policy(&calendar, &readers).unwrap();
-    let said = upload().await;
-    assert_eq!(said.status, 403, "{}", said.body);
+    assert!(
+        h.host
+            .policy(&calendar)
+            .unwrap()
+            .unwrap()
+            .writes(&["member".into()])
+            .contains_key(EVENT)
+    );
+    assert_eq!(upload().await.error(), (403, "Forbidden"));
 }
 
 #[tokio::test]

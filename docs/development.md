@@ -53,12 +53,18 @@ atproto checkout's `packages/dev-env`). When it's set, `just e2e` stops
 at once if that build doesn't speak spaces, instead of skipping those
 flows.
 
+One test reads a space as an app does, with atproto's own reader
+(`harness/space-reader`). It's a package of its own, so that the reader's
+dependencies don't change the reference PDS's.
+
 `just test` runs every test, and `just t <cargo test args>` runs a
 selection. `just cov` runs all of them under the gate the `test` check
 holds, which is 100% of lines and functions, with tests, the harness
 and the code made from the lexicons left out (below). A test that starts
 the host or the command as a binary stops it with SIGTERM, so it exits
-cleanly and writes the coverage it counted.
+cleanly and writes the coverage it counted. Each of these first installs
+the packages the tests run on Node, in `harness` and
+`harness/space-reader`, if they're missing or older than their lockfile.
 
 `crates/group-host/tests/replay.rs` sends the host the requests its
 callers send, each written out as that caller sends it: the console's
@@ -120,6 +126,10 @@ group addresses are. Install Chromium with
 name under `group-host.internal` is this machine. A failed flow leaves
 its trace and a picture under `target/e2e/results`.
 
+`harness/domains.mjs` stands in for the DNS of groups' own domains: a
+flow says which group a domain names, and whether it reaches the host,
+and the host asks there (`HANDLE_RESOLVERS`, `DOMAIN_CHECK_AT`).
+
 After going to a console page, each flow waits until the page has
 hydrated (the root layout sets `data-hydrated` on `<html>`). That's
 because hydration puts back a field filled before it.
@@ -153,6 +163,38 @@ The pictures go to `target/look` (`--out` for another place), desktop
 light and phone dark unless you ask otherwise. It tells you when a page
 is wider than the screen, naming the element that runs past its edge.
 Its options are at the top of `harness/look/look.mjs`.
+
+## A pull's pictures
+
+A pull that changes `web/src` shows what changed in its body, before and
+after. `just pictures` takes a look's own arguments, one state at a time:
+
+```sh
+just pictures /g/riders.groups.test/settings --as alice --element 'section:has(.handles)'
+```
+
+It draws the page twice, each over a world of its own: as this checkout
+has it, and as `main` did where the branch left it. The console before is
+a copy under `target/pictures/base`, served over this checkout's host, so
+your own files stay as they are. Use `--base <rev>` for a pull into
+another branch, and `--new` for a page or a button `main` doesn't have,
+which is drawn after alone. A world kept by `just look-up` is not used,
+as earlier looks have changed what is in it. A picture that comes out the
+same both times is left out. A page that shows its world's port, as a
+group's page does in "Connect an AI app", never does: draw the part that
+changed with `--element`.
+
+GitHub's command can't attach a picture, so the recipe pushes them as
+`gh`'s signed-in account to `refs/pictures/<branch>`. That ref isn't a
+branch, and the pull's diff has none of it. They're as public as the
+repository, and a body that shows them needs the ref kept. It prints a
+table to paste in the body. Open the pictures first, in
+`target/pictures`.
+
+The `check` check fails a pull that changes `web/src` and shows no
+picture (`harness/pictured.sh`). If nothing looks different, say
+`Pictures: none` on a line of the body. It reads the body as it runs, so
+after editing one, run it again with `gh run rerun <run> --failed`.
 
 ## The console's languages
 

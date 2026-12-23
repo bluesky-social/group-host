@@ -72,6 +72,26 @@ impl ::atproto::lex::Declared for Error {
     }
 }
 
+/// `org.atgrp.internal.restoreGroup`'s type of the same shape, moved over.
+impl ::std::convert::From<super::internal::restore_group::Input> for Input {
+    fn from(mut value: super::internal::restore_group::Input) -> Self {
+        Self {
+            group: value.group,
+            extra: ::atproto::lex::Extra::from(::std::mem::take(&mut *value.extra)),
+        }
+    }
+}
+
+/// `org.atgrp.internal.takeDownGroup`'s type of the same shape, moved over.
+impl ::std::convert::From<super::internal::take_down_group::Input> for Input {
+    fn from(mut value: super::internal::take_down_group::Input) -> Self {
+        Self {
+            group: value.group,
+            extra: ::atproto::lex::Extra::from(::std::mem::take(&mut *value.extra)),
+        }
+    }
+}
+
 /// `org.atgrp.leaveGroup`'s type of the same shape, moved over.
 impl ::std::convert::From<super::leave_group::Input> for Input {
     fn from(mut value: super::leave_group::Input) -> Self {

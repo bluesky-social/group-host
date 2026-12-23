@@ -14,11 +14,11 @@
 
 use crate::Host;
 use crate::group::{members_space, meta_space};
-use crate::member_writes::held as permissions_of;
+use crate::member_writes::{held as permissions_of, upload_grants};
 use crate::permission_sets::{Sets, included};
-use crate::rbac::{self, LABEL, NS, actions_for, label_writes, meta_writes, repo_collections_for};
+use crate::rbac::{self, LABEL, NS, actions_for, label_writes, meta_writes, repo_writes_for};
 use crate::schema::lexicons;
-use crate::scopes::{blob_scopes, covers};
+use crate::scopes::{Permissions, blob_scopes, covers, separate_management};
 use crate::xrpc::internal;
 use atproto::scope::{Rpc, Scope, SpaceAction};
 use atproto_server::Error;
@@ -123,18 +123,24 @@ fn repo_collections(scope: &str) -> Option<Vec<String>> {
     }
 }
 
-/// Whether a holder of `actions`, with `rooms`, may have the scope `want`,
-/// which manages spaces: each thing it asks to do to spaces of its type
-/// they may do to any of the group's spaces, or, for one of a type named,
-/// by the policy of one of that type it names.
-fn manages(want: &SpaceScope, actions: &BTreeSet<&'static str>, rooms: &[Room]) -> bool {
-    let across = managing(actions);
-    let named =
-        |room: &&Room| room.kind == want.kind && (want.skey == "*" || room.skey == want.skey);
-    want.manage.iter().all(|op| {
-        let by_policy = |room: &Room| room.manages.contains(op.as_str());
-        across.contains(op.as_str()) || rooms.iter().filter(named).any(by_policy)
-    })
+/// A role grant must cover a broad selector. A policy can grant management
+/// for the group's exact space, including operations also held by role.
+fn manages(group: &str, scope: &str, want: &SpaceScope, mine: &[String], rooms: &[Room]) -> bool {
+    if !want.for_group(group) || !want.collections.is_empty() {
+        return false;
+    }
+    if covers(mine, scope, group) {
+        return true;
+    }
+    want.authority != "*"
+        && rooms.iter().any(|room| {
+            room.kind == want.kind
+                && room.skey == want.skey
+                && want
+                    .manage
+                    .iter()
+                    .all(|op| room.manages.contains(op.as_str()))
+        })
 }
 
 /// `writable` with the label writes `labels`, if it does not hold each of
@@ -174,29 +180,14 @@ struct Room {
     manages: BTreeSet<&'static str>,
 }
 
-/// What `actions` let their holder do to any of the group's spaces itself.
-fn managing(actions: &BTreeSet<&'static str>) -> BTreeSet<&'static str> {
-    let by = [
-        ("space.create", "create"),
-        ("space.configure", "update"),
-        ("space.delete", "delete"),
-    ];
-    by.iter()
-        .filter(|(a, _)| actions.contains(a))
-        .map(|(_, op)| *op)
-        .collect()
-}
-
 impl Host {
-    /// The group's spaces, each with what a holder of `roles`, holding
-    /// `actions` by `grants`, may read and write there as the group, and
-    /// do to it.
+    /// The group's spaces and what these roles may read, write and manage there.
     fn rooms(
         &self,
         group: &str,
         roles: &[String],
         grants: &[rbac::Grant],
-        actions: &BTreeSet<&'static str>,
+        held: &Permissions,
     ) -> Result<Vec<Room>, Error> {
         let spaces = self.store.spaces_of(group).map_err(internal)?;
         let mut rooms = Vec::new();
@@ -216,12 +207,13 @@ impl Host {
                 &mut writable,
                 label_writes(grants, roles, group, &policy.space),
             );
-            let mut manages = managing(actions);
-            for op in ["update", "delete"] {
-                if policy.manages(roles, op) {
-                    manages.insert(op);
-                }
-            }
+            let manages = WRITES
+                .into_iter()
+                .filter(|op| match *op {
+                    "create" => held.manages(&policy.space, op),
+                    _ => policy.manages_with(roles, held, op),
+                })
+                .collect();
             rooms.push(Room {
                 readable: policy.can_read(roles),
                 kind: policy.space.kind,
@@ -231,23 +223,6 @@ impl Host {
             });
         }
         Ok(rooms)
-    }
-
-    /// Whether a holder of `roles` under `grants` may write anything as
-    /// `group` now: in its repo, its own spaces, or another.
-    pub fn writes_anything(
-        &self,
-        group: &str,
-        roles: &[String],
-        grants: &[rbac::Grant],
-    ) -> Result<bool, Error> {
-        let repo = repo_collections_for(grants, roles);
-        let actions = actions_for(grants, roles);
-        if !repo.is_empty() || actions.contains("group.configure") {
-            return Ok(true);
-        }
-        let rooms = self.rooms(group, roles, grants, &actions)?;
-        Ok(rooms.iter().any(|r| !r.writable.is_empty()))
     }
 
     /// Whether `rpc`'s method `method`, one of this host's own, may be
@@ -295,10 +270,9 @@ impl Host {
     ///   who may act as the group anywhere, as an account on a PDS does;
     /// - `space:*?…`, made into one scope for each of the group's spaces
     ///   the roles read, writing there what they may of what it asks;
-    /// - `space:T?…&manage=…`, managing spaces of type `T` (or of every
-    ///   type, `*`), for roles that may do each to the group's spaces
-    ///   across it, or by a space's own policy, one of type `T`;
-    /// - `blob:`, beside anything above that writes.
+    /// - `space:T?…&manage=…`, for roles whose management grants cover the
+    ///   requested selector, or by the policy of the exact space requested;
+    /// - `blob:`, beside a record write, for types the member's role grants take.
     ///
     /// Everything else is withheld.
     pub fn narrow(
@@ -309,11 +283,14 @@ impl Host {
         sets: &Sets,
     ) -> Result<Vec<String>, Error> {
         let grants = self.role_grants(group).map_err(internal)?;
-        let repo = repo_collections_for(&grants, roles);
-        let everything = repo.contains("*");
-        let held = actions_for(&grants, roles);
-        let rooms = self.rooms(group, roles, &grants, &held)?;
+        let repo = repo_writes_for(&grants, roles);
+        let everything = repo.contains_key("*");
+        let held = actions_for(&grants, roles, group);
         let mine = permissions_of(&grants, roles);
+        let permissions = Permissions::from_scopes(&mine, group);
+        let rooms = self.rooms(group, roles, &grants, &permissions)?;
+        let may_manage =
+            |scope: &str, want: &SpaceScope| manages(group, scope, want, &mine, &rooms);
         let invite = format!("{NS}.invite");
         // What one scope, neither `atproto` nor a set, gives.
         let gives = |s: &String| -> Vec<String> {
@@ -322,11 +299,17 @@ impl Host {
             let space = parsed.clone().filter(|w| w.for_group(group));
             // Spaces of others, as any space of a type: the group's own
             // repo there, for roles that may act as the group anywhere.
-            let beyond = parsed.is_some_and(|w| w.authority != "self" && w.authority != group);
+            let beyond = parsed
+                .as_ref()
+                .is_some_and(|w| w.authority != "self" && w.authority != group);
             let keep = if s == "transition:generic" || s == "transition:chat.bsky" {
                 everything
             } else if let Scope::Repo(r) = &scope {
-                everything || r.collections.iter().all(|c| repo.contains(c))
+                r.collections.iter().all(|collection| {
+                    r.actions
+                        .iter()
+                        .all(|action| may_write(&repo, collection, action.as_str()))
+                })
             } else if let Scope::Rpc(r) = &scope {
                 let ours = format!("{NS}.");
                 r.lxms.iter().all(|m| match m.as_str() {
@@ -339,8 +322,8 @@ impl Host {
                     m if m.starts_with(&ours) => self.own_method(r, m, &held),
                     _ => everything,
                 })
-            } else if let Some(want) = space.as_ref().filter(|w| !w.manage.is_empty()) {
-                manages(want, &held, &rooms)
+            } else if let Some(want) = parsed.as_ref().filter(|w| !w.manage.is_empty()) {
+                may_manage(s, want)
             } else if let Some(want) = inbox_scope(s) {
                 held.contains("invite") && want.collections.iter().all(|c| *c == invite)
             } else if beyond && everything {
@@ -366,33 +349,39 @@ impl Host {
             each.push(if s == "atproto" {
                 vec![s.clone()]
             } else if let Some(set) = tier_of(s) {
-                parts(set, &held, &rooms)
+                parts(set, &held, &rooms, may_manage)
             } else if let Some(set) = sets.get(s) {
                 let all = included(s, set);
-                let kept: Vec<String> = all.iter().flat_map(gives).collect();
+                let kept: Vec<String> = all
+                    .iter()
+                    .flat_map(|scope| separate_management(scope))
+                    .flat_map(|scope| gives(&scope))
+                    .collect();
                 match !all.is_empty() && kept == all {
                     true => vec![s.clone()],
                     false => kept,
                 }
             } else {
-                gives(s)
+                separate_management(s).iter().flat_map(gives).collect()
             });
         }
         let writes = |s: &String| {
             let writing = |p: &String| {
-                repo_collections(p).is_some() || SpaceScope::parse(p).is_some_and(|w| !w.read_only)
+                repo_collections(p).is_some()
+                    || SpaceScope::parse(p).is_some_and(|w| w.manage.is_empty() && !w.read_only)
             };
-            tier_of(s).is_some()
-                || s == "transition:generic"
-                || sets
-                    .get(s)
-                    .is_some_and(|set| included(s, set).iter().any(writing))
-                || writing(s)
+            match (tier_of(s), sets.get(s)) {
+                (Some(set), _) => scopes_of(set).iter().any(writing),
+                (None, Some(set)) => included(s, set).iter().any(writing),
+                (None, None) => s == "transition:generic" || writing(s),
+            }
         };
         let any_write = each.iter().flatten().any(writes);
+        let uploads = upload_grants(&grants, roles);
         let mut out: Vec<String> = Vec::new();
         for (s, mut gives) in requested.iter().zip(each) {
-            if any_write && matches!(Scope::parse(s), Scope::Blob(_)) {
+            if any_write && matches!(Scope::parse(s), Scope::Blob(_)) && covers(&uploads, s, group)
+            {
                 gives.push(s.clone());
             }
             for g in gives {
@@ -411,7 +400,12 @@ impl Host {
 /// to the space itself. All they grant of a set is that set, and all they
 /// grant of another set within it, as a moderator's of the admin set, is
 /// that other set.
-fn parts(set: &Value, actions: &BTreeSet<&'static str>, rooms: &[Room]) -> Vec<String> {
+fn parts(
+    set: &Value,
+    actions: &BTreeSet<&'static str>,
+    rooms: &[Room],
+    may_manage: impl Fn(&str, &SpaceScope) -> bool,
+) -> Vec<String> {
     let mut out = Vec::new();
     for scope in scopes_of(set) {
         if let Scope::Rpc(rpc) = Scope::parse(&scope) {
@@ -424,7 +418,7 @@ fn parts(set: &Value, actions: &BTreeSet<&'static str>, rooms: &[Room]) -> Vec<S
         }
         let want = SpaceScope::parse(&scope).expect("a set's permissions are rpc or space");
         let whole = if !want.manage.is_empty() {
-            manages(&want, actions, rooms)
+            may_manage(&scope, &want)
         } else if want.kind == format!("{NS}.inbox") {
             actions.contains("invite")
         } else {

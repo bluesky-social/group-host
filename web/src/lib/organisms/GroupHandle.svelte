@@ -2,11 +2,13 @@
   import Copy from '#lib/atoms/Copy.svelte';
   import ConfirmDialog from '#lib/molecules/ConfirmDialog.svelte';
   import FormDialog from '#lib/molecules/FormDialog.svelte';
+  import GroupDomain from '#lib/organisms/GroupDomain.svelte';
   import { m } from '#lib/paraglide/messages.js';
   import { ParaglideMessage } from '@inlang/paraglide-js-svelte';
   /**
    * A group's handle: its address here, or a domain of its own, with
-   * whether that domain points to it still (`pointing`), to go back from;
+   * whether that domain points to it still (`pointing`), to go back from,
+   * and whether the group is served there (`on`, `host`: GroupDomain);
    * and the dialog taking a domain, opened by a button whose
    * `popovertarget` is `use-domain`: the domain, then the DNS record that
    * points it to the group (`did`).
@@ -15,8 +17,17 @@
     did,
     handle,
     address,
-    pointing
-  }: { did: string; handle: string; address: string; pointing: boolean | null } = $props();
+    pointing,
+    on,
+    host
+  }: {
+    did: string;
+    handle: string;
+    address: string;
+    pointing: boolean | null;
+    on: boolean;
+    host: string;
+  } = $props();
   const own = $derived(handle !== address);
   const record = $derived(`did=${did}`);
   // The domain being typed, named in the record to add as it is.
@@ -59,6 +70,7 @@
       </ConfirmDialog>
     {/if}
   </li>
+  {#if own}<GroupDomain {address} domain={handle} {on} {host} />{/if}
 </ul>
 <FormDialog
   id="use-domain"

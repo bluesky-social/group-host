@@ -145,11 +145,10 @@ and you label it from a terminal, as the last part shows.
 
 A takedown hides what an account posted. The host writes the label
 `!takedown` and stops showing everything the account posted in the
-group's spaces, and apps that follow the group's labels hide it too. The
-host puts a copy of the label in each space the account posts in, so an
-app reading a public space sees it without reading the members space.
-The account stays in the group until you remove it, as the next part
-shows.
+group's spaces. It also tells apps that the account no longer posts in
+those spaces, so they drop its posts too, even in a space anyone can
+read without joining. The account stays in the group until you remove
+it, as the next part shows.
 
 A takedown is a label like any other, so it takes the same `label`
 permission.

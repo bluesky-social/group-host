@@ -30,7 +30,8 @@ export default async function setup() {
     spaces: net.spaces,
     mail: net.mail,
     accounts: net.accounts,
-    riders: w.riders
+    riders: w.riders,
+    domains: w.domains
   });
   return () => w.stop();
 }

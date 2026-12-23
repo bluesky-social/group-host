@@ -1,14 +1,19 @@
 //! Switching a group off, back on, and deleting it, as `lifecycle.rs`
-//! does to its account.
+//! does to its account; and the host's operators taking one down.
 //!
 //! While a group is on, who may do each is who holds `group.configure`;
 //! while it is off nothing can read its memberships, so it is who held it
-//! when it was switched off, kept then.
+//! when it was switched off, kept then. A group taken down is the
+//! operators' to bring back: its stewards can't switch it, but may still
+//! move it to another host or delete it.
 
 use crate::Host;
+use crate::admin::Operator;
 use crate::group_api::{Member, group_of};
 use crate::group_config::forbidden;
-use crate::schema::org::atgrp::internal::{activate_group, deactivate_group, delete_group};
+use crate::schema::org::atgrp::internal::{
+    activate_group, deactivate_group, delete_group, restore_group, take_down_group,
+};
 use crate::xrpc::internal;
 use atproto_server::Error;
 use atproto_server::methods::Sent;
@@ -42,6 +47,7 @@ pub async fn deactivate_group(
 ) -> Result<deactivate_group::Output, Error> {
     let group = input.group.as_str();
     steward(&host, group, &me)?;
+    host.not_taken_down(group)?;
     // Read before it goes dark: afterwards nothing can read them.
     let stewards = host.configurers(group)?;
     // Off already, or off by another meanwhile: the store says.
@@ -63,11 +69,40 @@ pub async fn activate_group(
 ) -> Result<activate_group::Output, Error> {
     let group = input.group.as_str();
     steward(&host, group, &me)?;
+    host.not_taken_down(group)?;
     // On already, or on by another meanwhile: the store says.
     match host.activate_account(group).map_err(internal)? {
         true => Ok(activate_group::Output::new()),
         false => Err(bad("NotDeactivated", "the group is not switched off")),
     }
+}
+
+/// Takes a group down, for one of the host's operators: off until one
+/// brings it back. One down already stays as it was taken down.
+pub async fn take_down_group(
+    State(host): State<Arc<Host>>,
+    Extension(Operator(me)): Extension<Operator>,
+    Sent(input): Sent<take_down_group::Input>,
+) -> Result<take_down_group::Output, Error> {
+    let group = input.group.as_str();
+    group_of(&host, group)?;
+    let done = host.take_down(group, &me).map_err(internal)?;
+    tracing::info!(group, did = me, done, "group taken down");
+    Ok(take_down_group::Output::new())
+}
+
+/// Brings a group back from being taken down, for one of the host's
+/// operators. One not down stays as it is.
+pub async fn restore_group(
+    State(host): State<Arc<Host>>,
+    Extension(Operator(me)): Extension<Operator>,
+    Sent(input): Sent<restore_group::Input>,
+) -> Result<restore_group::Output, Error> {
+    let group = input.group.as_str();
+    group_of(&host, group)?;
+    let done = host.restore(group).map_err(internal)?;
+    tracing::info!(group, did = me, done, "group restored");
+    Ok(restore_group::Output::new())
 }
 
 /// Deletes a group: its DID is ended; its account, repos and spaces here

@@ -88,7 +88,7 @@ impl<'a> Members<'a> {
     }
 
     pub(crate) fn can(&self, roles: &[String], action: &str) -> bool {
-        actions_for(&self.grants, roles).contains(action)
+        actions_for(&self.grants, roles, &self.group).contains(action)
     }
 
     /// The roles every new member gets: those the group marks so, or
@@ -138,7 +138,7 @@ impl<'a> Members<'a> {
         let configuring: BTreeSet<String> = self
             .grants
             .iter()
-            .filter(|g| actions_of(&g.permissions).contains("group.configure"))
+            .filter(|g| actions_of(&g.permissions, &self.group).contains("group.configure"))
             .map(|g| g.role.clone())
             .collect();
         let others = self.records("membership")?.into_iter().any(|(k, m)| {

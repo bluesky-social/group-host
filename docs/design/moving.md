@@ -34,7 +34,10 @@ at the destination, `migrateComplete` at the source, then
 The source prepares only while the directory's last operation lists its
 key (else `NotController`). It answers a service JWT signed by the
 group's key for the destination, and an export token for
-`migrateExport`, which serves the files and each space's state.
+`migrateExport`, which serves the files and each space's state. A group
+that's switched off or taken down there may still leave: nothing public
+serves its repo then, so the destination asks `migrateExport` for that
+too.
 
 The destination trusts nothing the caller says about where the group
 lives. It resolves the group's DID fresh, checks the JWT is the group's
@@ -60,9 +63,10 @@ switches the group on. Until then, `migrateReceive` can take the group in
 again. It discards the earlier copy, so changes made at the source since
 then arrive too. It keeps the keys it made the first time, even if the new
 try fails, because the directory may still be told of them. Losing those
-keys would lose the group. `migratePrepare` waits for a hand-over in
-progress to end, so a new try starts from what the directory really says.
-One try runs at a time (`Copying`).
+keys would lose the group. A group the destination's operators took down
+in between stays down. `migratePrepare` waits for a hand-over in progress
+to end, so a new try starts from what the directory really says. One try
+runs at a time (`Copying`).
 
 `migrateComplete` then signs the next operation. It keeps the stewards'
 recovery keys first, swaps the source's rotation key for the

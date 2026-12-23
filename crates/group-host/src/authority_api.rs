@@ -75,13 +75,7 @@ pub async fn authorize_space_sync(
     let authority = authority
         .filter(|a| a.did == space.authority)
         .ok_or_else(not_found)?;
-    let off = host.store.deactivation(&authority.did);
-    if off.map_err(internal)?.is_some() {
-        return Err(bad(
-            "RepoDeactivated",
-            "the space's authority is switched off",
-        ));
-    }
+    host.active(&authority.did)?;
     // Whoever asks: a syncer that missed the deletion learns of it here.
     let deleted = host.store.space_deleted(uri).map_err(internal)?;
     if deleted {
@@ -231,7 +225,7 @@ pub(crate) async fn notify_repo_update(
     if !may.await? {
         return Err(forbidden("the repo may not write in this space"));
     }
-    let kept = host.record_writer(uri, repo, rev, data).await;
+    let kept = host.record_writer(uri, repo, rev, data);
     kept.map_err(internal)?;
     Ok(())
 }
@@ -240,7 +234,8 @@ pub(crate) async fn notify_repo_update(
 /// repo, a write or its removal, without the revision before it, which
 /// only a syncer told of each change needs, to a credential for the
 /// space's authority, not a repo. Who syncs it reads each repo written
-/// from its host.
+/// from its host. None while the authority is switched off, as it is
+/// given no new credential.
 pub async fn list_writers(
     State(host): State<Arc<Host>>,
     Extension(credential): Extension<SpaceCredential>,
@@ -249,6 +244,7 @@ pub async fn list_writers(
     let space = space_of(&p.space)?;
     let uri = p.space.as_str();
     credential.holds(uri, &space.authority)?;
+    host.active(&space.authority)?;
     host.hosted_space(uri)?;
     // 1 to 1000, as its lexicon holds it.
     let limit = p.limit as u32;

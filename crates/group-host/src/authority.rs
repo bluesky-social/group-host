@@ -319,8 +319,8 @@ impl Syncers {
     /// Tries `notice` again, fallen due at `now`.
     async fn retry(&self, notice: &SyncerNotice, now: i64) -> Result<()> {
         let space = SpaceRef::parse(&notice.space)?;
-        // Word waits while the space's authority is switched off.
-        if self.store.deactivation(&space.authority)?.is_some() {
+        // Word waits while the space's authority is off.
+        if self.store.off(&space.authority)?.is_some() {
             return self.reschedule(notice, now);
         }
         if !self.owed(notice, now)? {
@@ -469,8 +469,8 @@ impl Host {
         user: Option<&str>,
         access_kind: Access,
     ) -> Result<bool> {
-        // Nothing reads or writes in the spaces of an authority switched off.
-        if self.store.deactivation(&space.authority)?.is_some() {
+        // Nothing reads or writes in the spaces of an authority that is off.
+        if self.store.off(&space.authority)?.is_some() {
             return Ok(false);
         }
         let Some(user) = user else {
@@ -518,10 +518,7 @@ impl Host {
         access: Access,
         client: Option<&str>,
     ) -> Result<bool, Error> {
-        let off = self
-            .store
-            .deactivation(&space.authority)
-            .map_err(internal)?;
+        let off = self.off(&space.authority)?;
         let asked = match Rule::of(&space.policy) {
             Rule::Managed(app) => {
                 let other = user != Some(space.authority.as_str());
@@ -557,7 +554,7 @@ impl Host {
     /// Tells the syncers of `space` of `update`, a change to its writer
     /// set at `space_rev`, apart from what set it off: neither a write here
     /// nor a repo host telling of one waits on them.
-    fn forward(&self, space: &str, update: Json, space_rev: String) {
+    pub(crate) fn forward(&self, space: &str, update: Json, space_rev: String) {
         let (syncers, space) = (self.syncers(), space.to_string());
         tokio::spawn(async move {
             let forwarded = syncers.forward(&space, &update, &space_rev).await;
@@ -567,15 +564,29 @@ impl Host {
 
     /// A write to `space`, of a group here, by `repo`: kept in the writer
     /// set unless it knows a later one, and told to the space's syncers.
-    /// A repo joining the set has the group's labels on it copied there.
-    pub async fn record_writer(
+    /// One the group has taken down there is kept, and read by the index
+    /// for its moderators, but its syncers are told nothing.
+    pub fn record_writer(
         &self,
         space: &str,
         repo: &str,
         repo_rev: &str,
         data: &[u8],
     ) -> Result<()> {
-        let joins = !self.store.writing(space, repo)?;
+        let _one_at_a_time = self.changing_writers();
+        let held = match self.store.standing(space, repo)? {
+            Some(held) => held,
+            None => {
+                let group = SpaceRef::parse(space)?.authority;
+                self.kept_out(&group, space)?.contains(repo)
+            }
+        };
+        if held {
+            let kept = self.store.record_held_writer(space, repo, repo_rev, data);
+            kept?;
+            self.reindex(space);
+            return Ok(());
+        }
         let space_rev = self.clock.next();
         let kept = self
             .store
@@ -586,25 +597,32 @@ impl Host {
         self.reindex(space);
         let update = repo_write(repo, repo_rev, data, &space_rev, prev.as_deref());
         self.forward(space, update, space_rev);
-        if joins {
-            // Boxed: copying is a write of the group's, which comes back
-            // here.
-            let group = SpaceRef::parse(space)?.authority;
-            Box::pin(self.copy_labels_of(&group, space, repo)).await?;
-        }
         Ok(())
     }
 
+    /// Held while a writer set is changed: by a write, a removal, or a
+    /// takedown or its lifting (`takedown.rs`). It guards no state of its
+    /// own, so one let go by a panic is held as any other.
+    pub(crate) fn changing_writers(&self) -> std::sync::MutexGuard<'_, ()> {
+        let held = self.writers.lock();
+        held.unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Takes `repo` out of `space`'s writer set, the index forgetting what
-    /// it read of it there, and tells the space's syncers: whether it was
-    /// in the set.
+    /// it read of it there, and tells the space's syncers, unless it was
+    /// held out and they know it as none: whether it was in the set.
     pub fn remove_writer(&self, space: &str, repo: &str) -> Result<bool> {
+        let _one_at_a_time = self.changing_writers();
         self.store.unindex(space, repo)?;
+        let held = self.store.standing(space, repo)? == Some(true);
         let space_rev = self.clock.next();
         let removed = self.store.remove_writer(space, repo, &space_rev, now())?;
         let Some(prev) = removed else {
             return Ok(false);
         };
+        if held {
+            return Ok(true);
+        }
         let update = repo_removed(repo, &space_rev, prev.as_deref());
         self.forward(space, update, space_rev);
         Ok(true)

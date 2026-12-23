@@ -236,6 +236,16 @@ You can also let an app you trust decide who starts groups here. Name its DID in
 
 For an open host, where anyone signed in may start a group, set `GROUP_HOST_INVITE_REQUIRED=false`. The [command reference](reference/cli.md) has the rest of `atgrp admin`.
 
+## Taking a group down
+
+To stop a group on your host whose own admins won't, run as an operator:
+
+```sh
+atgrp admin group takedown riders.groups.example.com
+```
+
+Nobody can read it or write as it until you run the same with `--undo`, and nothing it holds is deleted. Its admins can't switch it back on, but they can move it to another host or delete it ([groups](design/groups.md#taken-down-by-the-host)). What its members posted in its spaces is on their own servers.
+
 ## Checking it is up
 
 `GET /xrpc/_health` answers with the host's version and the commit it was built from:

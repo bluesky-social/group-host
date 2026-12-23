@@ -43,6 +43,9 @@
 //   --text                  beside each size's pictures, what they show
 //                           as text: the accessibility tree of the page,
 //                           or of --element, as <name>-<size>.txt
+//   --web <dir>             the console served from there, not from this
+//                           checkout's web/, over a world of its own
+//                           (../pictures.mjs draws main's so)
 //   --invites               a world whose host starts groups by invite
 //                           (INVITE_REQUIRED), dan its operator and alice
 //                           no founder, to see the invite code /new and
@@ -118,6 +121,7 @@ let element;
 let up = false;
 let out = join(root, 'target/look');
 let name;
+let web;
 let text = false;
 let invites = false;
 let admit;
@@ -138,6 +142,7 @@ for (let i = 0; i < argv.length; i++) {
     steps.push({ sel, text });
   } else if (a === '--press') steps.push({ key: next() });
   else if (a === '--element') element = next();
+  else if (a === '--web') web = resolve(next());
   else if (a === '--out') out = resolve(next());
   else if (a === '--name') name = next();
   else if (a === '--text') text = true;
@@ -189,7 +194,7 @@ async function keptWorld() {
 /// A world of its own: started, and how to stop it.
 async function newWorld() {
   say('starting a world: the PDS, the host, the console (`just look-up` keeps one)');
-  const w = await start({ accounts: ACCOUNTS, front: tlsFront, live: true, invites });
+  const w = await start({ accounts: ACCOUNTS, front: tlsFront, live: true, invites, web });
   const { net } = w;
   return {
     world: {
@@ -233,9 +238,10 @@ if (up) {
 }
 
 // A kept world of the kind asked for, with invites or without; else one
-// of its own.
-const fits = (w) => w && !!w.invites === invites;
+// of its own, stopped however this ends: a seed that throws, too.
+const fits = (w) => w && !web && !!w.invites === invites;
 const own = fits(await keptWorld()) ? null : await newWorld();
+process.on('exit', () => own?.stop());
 const world = own?.world ?? (await keptWorld());
 const save = () => {
   if (!own) writeFileSync(kept, JSON.stringify(world, null, 2));
@@ -486,7 +492,6 @@ try {
   }
 } finally {
   await browser.close();
-  own?.stop();
 }
 say(`${shot} pictures in ${out}`);
 process.exit(0);

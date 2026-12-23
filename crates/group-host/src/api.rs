@@ -32,7 +32,7 @@ pub const ANSWER_AT_MOST: usize = 16 * 1024 * 1024;
 /// read to.
 pub const REPO_AT_MOST: usize = 256 * 1024 * 1024;
 /// A repo, or a record with its proof, as `com.atproto.sync` answers one.
-const CAR: &str = "application/vnd.ipld.car";
+pub(crate) const CAR: &str = "application/vnd.ipld.car";
 
 pub(crate) type Params = HashMap<String, String>;
 
@@ -248,9 +248,9 @@ pub async fn get_repo_status(
     let did = p.did.as_str();
     let account = host.store.account(did).map_err(internal)?;
     let did = account.map(|a| a.did).ok_or_else(|| repo_not_found(did))?;
-    if host.deactivation(&did)?.is_some() {
+    if let Some(off) = host.off(&did)? {
         let mut out = get_repo_status::Output::new(kept(&did)?, false);
-        out.status = Some("deactivated".into());
+        out.status = Some(off.status().into());
         return Ok(out);
     }
     let head = host.store.head(&did).map_err(internal)?;
@@ -279,9 +279,9 @@ pub async fn list_repos(
     for (did, head) in &repos {
         let mut repo = list_repos::Repo::new(kept(did)?, head.cid.into(), kept(&head.rev)?);
         repo.active = Some(true);
-        if host.deactivation(did).ok().flatten().is_some() {
+        if let Some(off) = host.off(did)? {
             repo.active = Some(false);
-            repo.status = Some("deactivated".into());
+            repo.status = Some(off.status().into());
         }
         views.push(repo);
     }

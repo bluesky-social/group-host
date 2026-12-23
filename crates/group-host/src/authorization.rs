@@ -15,6 +15,7 @@ use crate::rbac::{INTERNAL, NS};
 use crate::schema::org::atgrp::internal::{
     approve_authorization, decline_authorization, get_authorization,
 };
+use crate::scopes::separate_management;
 use crate::time::now_millis;
 use crate::xrpc::internal;
 use atproto::lex::{kept, typed};
@@ -103,8 +104,8 @@ impl Host {
         };
         let withheld: Vec<String> = requested
             .iter()
+            .flat_map(|s| separate_management(s))
             .filter(|s| !granted.contains(s))
-            .cloned()
             .collect();
         let mut view = json!({
             "did": group,

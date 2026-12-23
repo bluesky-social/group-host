@@ -6,6 +6,7 @@ use group_host::rbac::{
     ACTIONS, Grant, Policy, actions_for, actions_of, assigns, grants, members_records_writes,
     meta_writes, repo_collections_for, scope_of,
 };
+use group_host::scopes::Permissions;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -14,9 +15,24 @@ fn roles(names: &[&str]) -> Vec<String> {
 }
 
 const CALENDAR: &str = "at:space/did:plc:g/xyz.app.calendar/rides";
+const GROUP: &str = "did:plc:g";
 
 fn policy(value: serde_json::Value) -> Policy {
     Policy::of(&value, &SpaceRef::parse(CALENDAR).unwrap())
+}
+
+#[test]
+fn stored_management_scopes_keep_management_and_reads_without_record_writes() {
+    let space = SpaceRef::parse(CALENDAR).unwrap();
+    let mixed = "space:xyz.app.calendar?skey=rides&collection=xyz.app.event&manage=update";
+    let held = Permissions::new(mixed, &space.authority);
+    assert!(held.manages(&space, "update"));
+    assert!(held.space(&space, None, "read"));
+    assert!(!held.space(&space, Some("xyz.app.event"), "create"));
+
+    let policy = policy(json!({"grants": [{"role": "member", "permissions": [mixed]}]}));
+    assert!(policy.manages(&roles(&["member"]), "update"));
+    assert!(policy.writes(&roles(&["member"])).is_empty());
 }
 
 #[test]
@@ -90,7 +106,7 @@ fn answers_each_action_by_its_scope() {
     for action in ACTIONS {
         let scope = scope_of(action).unwrap();
         assert!(
-            actions_of(std::slice::from_ref(&scope)).contains(action),
+            actions_of(std::slice::from_ref(&scope), GROUP).contains(action),
             "{action} by {scope}"
         );
     }
@@ -103,9 +119,12 @@ fn answers_each_action_by_its_scope() {
         "blob:*/*",
         // An inbox scope for anything but invites.
         "space:org.atgrp.inbox?collection=org.atgrp.rule",
+        "space:org.atgrp.inbox?collection=org.atgrp.invite&manage=update",
+        "space:*?skey=rides&manage=update",
+        "space:*?authority=did:plc:other&manage=update",
     ] {
         assert_eq!(
-            actions_of(&[nothing.into()])
+            actions_of(&[nothing.into()], GROUP)
                 .into_iter()
                 .collect::<Vec<_>>(),
             none,
@@ -114,16 +133,20 @@ fn answers_each_action_by_its_scope() {
     }
     // A space scope over every collection labels and writes memberships;
     // one managing makes, changes and deletes spaces.
-    let every = actions_of(&["space:*".into()]);
+    let every = actions_of(&["space:*".into()], GROUP);
     assert_eq!(
         every.into_iter().collect::<Vec<_>>(),
         ["admit", "eject", "label", "role.assign"]
     );
-    let star = actions_of(&["space:*?collection=*".into()]);
+    let star = actions_of(&["space:*?collection=*".into()], GROUP);
     assert_eq!(star.len(), 4);
     assert_eq!(
         of_scope("space:*?manage=update&manage=delete"),
         ["space.configure", "space.delete"]
+    );
+    assert_eq!(
+        of_scope("space:*?authority=did:plc:g&manage=update"),
+        ["space.configure"]
     );
     // Labels, written in any of the group's spaces, label.
     assert_eq!(
@@ -174,17 +197,17 @@ fn answers_each_action_by_its_scope() {
     );
     assert_eq!(of("include:org.atgrp.authManageBasic"), none);
     assert_eq!(of("include:org.atgrp.authParticipate"), none);
-    let manage = actions_of(&["space:*?manage=create&manage=delete".into()]);
+    let manage = actions_of(&["space:*?manage=create&manage=delete".into()], GROUP);
     assert_eq!(
         manage.into_iter().collect::<Vec<_>>(),
         ["space.create", "space.delete"]
     );
-    let other = actions_of(&["space:*?collection=xyz.app.task".into()]);
+    let other = actions_of(&["space:*?collection=xyz.app.task".into()], GROUP);
     assert!(other.is_empty());
 }
 
 fn of_scope(scope: &str) -> Vec<&'static str> {
-    actions_of(&[scope.into()]).into_iter().collect()
+    actions_of(&[scope.into()], GROUP).into_iter().collect()
 }
 
 #[test]
@@ -210,7 +233,9 @@ fn roles_compose_by_union() {
     assert_eq!(granted[2].permissions, Vec::<String>::new());
     let both = roles(&["admin", "mod"]);
     assert_eq!(
-        actions_for(&granted, &both).into_iter().collect::<Vec<_>>(),
+        actions_for(&granted, &both, GROUP)
+            .into_iter()
+            .collect::<Vec<_>>(),
         ["admit", "invite", "label"]
     );
     assert_eq!(
@@ -219,7 +244,7 @@ fn roles_compose_by_union() {
             .collect::<Vec<_>>(),
         ["*", "xyz.app.post"]
     );
-    assert!(actions_for(&granted, &[]).is_empty());
+    assert!(actions_for(&granted, &[], GROUP).is_empty());
     assert!(grants(&[]).is_empty());
 }
 
@@ -258,12 +283,12 @@ fn grants_the_queue_by_the_moderation_methods() {
     assert_eq!(scope_of("mod.resolve").unwrap(), rpc("mod.updateSubject"));
     let history = [rpc("mod.querySubjectHistory")];
     assert_eq!(
-        actions_of(&history).into_iter().collect::<Vec<_>>(),
+        actions_of(&history, GROUP).into_iter().collect::<Vec<_>>(),
         ["mod.read"]
     );
     let scopes = [rpc("mod.querySubjects"), rpc("mod.updateSubject")];
     assert_eq!(
-        actions_of(&scopes).into_iter().collect::<Vec<_>>(),
+        actions_of(&scopes, GROUP).into_iter().collect::<Vec<_>>(),
         ["mod.read", "mod.resolve"]
     );
 }

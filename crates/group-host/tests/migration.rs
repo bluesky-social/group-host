@@ -17,6 +17,7 @@ use common::oauth::{App, give_avatar, make_space};
 use common::spaces::*;
 use common::{Running, serve, start_reachable};
 use group_host::group::{members_space, meta_space};
+use group_host::store::Off;
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -71,7 +72,6 @@ async fn two_hosts_with(
     a.host.write(&did, &[post]).unwrap();
     a.host
         .record_writer(&calendar, &carol.did, "3lzrevzzzzzzz", &[7u8; 32])
-        .await
         .unwrap();
     a.host.grant(&calendar, &bob.did, true, true).unwrap();
     (a, b, did, calendar, [alice, bob, carol])
@@ -261,6 +261,50 @@ async fn moves_a_group_whole_to_another_host() {
         error(&call(&b, &alice, RECEIVE, receive).await),
         (400, "AlreadyHere")
     );
+}
+
+#[tokio::test]
+async fn moves_a_group_its_host_has_taken_down() {
+    let (a, b, did, _, [alice, ..]) = two_hosts().await;
+    assert!(a.host.take_down(&did, "did:plc:operator").unwrap());
+    let dest = b.host.config.service_did.clone();
+    let body = json!({"group": did, "destDid": dest});
+    let (status, prepared) = call(&a, &alice, PREPARE, body).await;
+    assert_eq!(status, 200, "{prepared}");
+    // Its public repo comes too, by the export, as its host serves it to
+    // nobody.
+    let receive = json!({"did": did, "serviceJwt": prepared["serviceJwt"], "snapshot": prepared["snapshot"], "exportToken": prepared["exportToken"]});
+    let (status, received) = call(&b, &alice, RECEIVE, receive).await;
+    assert_eq!(status, 200, "{received}");
+    let post = b.host.store.record(&did, "app.bsky.feed.post", "ride");
+    assert!(post.unwrap().is_some());
+    let body = json!({"group": did, "recommendedCreds": received["recommendedCreds"]});
+    let said = call(&a, &alice, COMPLETE, body).await;
+    assert_eq!(said.0, 200, "{}", said.1);
+    let said = call(&b, &alice, ACTIVATE, json!({"did": did})).await;
+    assert_eq!(said.0, 200, "{}", said.1);
+    assert_eq!(b.host.store.off(&did).unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_group_taken_down_on_its_way_in_stays_down_when_taken_in_again() {
+    let (a, b, did, _, [alice, ..]) = two_hosts().await;
+    let dest = b.host.config.service_did.clone();
+    let body = json!({"group": did, "destDid": dest});
+    let (status, prepared) = call(&a, &alice, PREPARE, body).await;
+    assert_eq!(status, 200, "{prepared}");
+    let receive = json!({"did": did, "serviceJwt": prepared["serviceJwt"], "snapshot": prepared["snapshot"], "exportToken": prepared["exportToken"]});
+    let (status, received) = call(&b, &alice, RECEIVE, receive.clone()).await;
+    assert_eq!(status, 200, "{received}");
+    assert_eq!(b.host.store.off(&did).unwrap(), Some(Off::Deactivated));
+    // An operator there takes it down before it is handed over. Only an
+    // operator brings it back: not Alice, by taking it in again.
+    assert!(b.host.take_down(&did, "did:plc:operator").unwrap());
+    let (status, again) = call(&b, &alice, RECEIVE, receive).await;
+    assert_eq!(status, 200, "{again}");
+    assert_eq!(b.host.store.off(&did).unwrap(), Some(Off::TakenDown));
+    assert!(b.host.restore(&did).unwrap());
+    assert_eq!(b.host.store.off(&did).unwrap(), Some(Off::Deactivated));
 }
 
 #[tokio::test]

@@ -126,6 +126,10 @@ admin
                          groups stay
   admin founder list [--limit <n>] [--cursor <cursor>]
                          who may start groups here, newest first, and how each came in
+  admin group takedown <group> [--undo]
+                         take a group down, so that nothing reads it or writes as it and
+                         its admins can't switch it back on, or with --undo bring it
+                         back as it was; for the host's operators
 account
   account import <account> [--address <label>] [--keep-keys <key,…>] [--invite-code <code>]
                          move an account from its server here, its spaces with it, to
@@ -722,6 +726,19 @@ pub async fn run(args: &[String], env: &Env) -> Result<String> {
             Ok(format!("{done}\t{did}\n"))
         }
         ["admin", "founder", "list", rest @ ..] => page(env, &host, rest, "listFounders").await,
+        ["admin", "group", "takedown", rest @ ..] => {
+            let (undo, rest) = undo(rest);
+            let [group] = parse(&rest, &[])?.take()?;
+            let me = signed_in(env).await?;
+            let did = me.resolve(&host, group).await?;
+            let (nsid, done) = match undo {
+                false => ("takeDownGroup", "taken down"),
+                true => ("restoreGroup", "restored"),
+            };
+            me.call(&host, &internal(nsid), &json!({"group": did}))
+                .await?;
+            Ok(format!("{done}\t{did}\n"))
+        }
         [group, action, rest @ ..] => {
             let name = format!("{group}_{action}").replace('-', "_");
             let tools = group_host_mcp::tools();

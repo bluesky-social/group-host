@@ -379,7 +379,7 @@ impl Host {
     fn session_for(&self, who: &McpGrant, uri: &str) -> Result<(Acting, SpaceRef), Error> {
         let group = &who.group;
         let space = SpaceRef::parse(uri).map_err(|e| invalid(e.to_string()))?;
-        let (_, _, scope) = self.group_scope(group, &who.member, uri, &space)?;
+        let (scope, _, _) = self.group_scope(group, &who.member, uri, &space)?;
         let now = now_millis();
         let grant = Grant {
             id: who.id.clone(),
@@ -418,20 +418,20 @@ impl Host {
         let group = &who.group;
         let (acting, space) = self.session_for(who, uri)?;
         let rkey = rkey.unwrap_or_else(|| self.clock.next());
-        let write = match &record {
+        let mut write = match record {
             None => Write::Delete { collection, rkey },
             Some(value) => Write::Update {
                 collection,
                 rkey,
-                value: value.clone(),
+                value,
             },
         };
-        let writes = std::slice::from_ref(&write);
+        let writes = std::slice::from_mut(&mut write);
         let written = self.write_as(&acting, uri, &space, writes, true, false);
         written.await?;
         let (collection, rkey) = write.path();
         let mut out = json!({"uri": format!("{uri}/{group}/{collection}/{rkey}")});
-        if let Some(value) = &record {
+        if let Some(value) = write.value() {
             out["cid"] = json!(record_cid(collection, value)?.to_string());
         }
         Ok(out)

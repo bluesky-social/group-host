@@ -13,7 +13,7 @@
 use crate::group::{members_space, meta_space};
 use crate::oauth_scope::{concrete, scopes_of, set_of};
 use crate::scopes::Permissions;
-use atproto::scope::{Scope, Space, SpaceAction, Write};
+use atproto::scope::{Repo, Scope, Space, SpaceAction, Write};
 use atproto::space::SpaceRef;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -136,6 +136,11 @@ impl Policy {
         self.held(&self.permissions(roles)).manages(&self.space, op)
     }
 
+    /// Management rights from either the group's role records or this policy.
+    pub(crate) fn manages_with(&self, roles: &[String], held: &Permissions, op: &str) -> bool {
+        held.manages(&self.space, op) || self.manages(roles, op)
+    }
+
     /// What a holder of `roles` may write here as the group, by collection
     /// (`*` for every one): the writes of each collection their
     /// permissions name.
@@ -143,7 +148,9 @@ impl Policy {
         let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for scope in self.permissions(roles) {
             let held = self.held(std::slice::from_ref(&scope));
-            let named = space_of(&scope).and_then(|s| s.collections);
+            let named = space_of(&scope)
+                .filter(|s| s.manage.is_none())
+                .and_then(|s| s.collections);
             for collection in named.into_iter().flatten() {
                 for action in WRITES {
                     if held.space(&self.space, Some(&collection), action) {
@@ -223,7 +230,7 @@ fn membership_actions(scope: &Space, out: &mut BTreeSet<&'static str>) {
     let members = scope.space_type == "*" || scope.space_type == format!("{NS}.members");
     let membership = format!("{NS}.membership");
     let named = |c: &Vec<String>| c.iter().any(|c| *c == "*" || *c == membership);
-    if !members || scope.manage.is_some() || !scope.collections.as_ref().is_none_or(named) {
+    if !members || !scope.collections.as_ref().is_none_or(named) {
         return;
     }
     let writes = [
@@ -241,7 +248,25 @@ fn membership_actions(scope: &Space, out: &mut BTreeSet<&'static str>) {
 /// What a space scope lets its holder do: write memberships, invites in
 /// people's inboxes, labels in every space, and make, change and end
 /// spaces of every type.
-fn space_actions(scope: &Space, out: &mut BTreeSet<&'static str>) {
+fn space_actions(scope: &Space, group: &str, out: &mut BTreeSet<&'static str>) {
+    if let Some(manage) = &scope.manage {
+        if scope.space_type == "*"
+            && scope.skey == "*"
+            && ["*", "self", group].contains(&scope.authority.as_str())
+        {
+            let ops = [
+                (Write::Create, "space.create"),
+                (Write::Update, "space.configure"),
+                (Write::Delete, "space.delete"),
+            ];
+            out.extend(
+                ops.iter()
+                    .filter(|(op, _)| manage.contains(op))
+                    .map(|(_, action)| *action),
+            );
+        }
+        return;
+    }
     membership_actions(scope, out);
     let collections = scope.collections.as_deref().unwrap_or_default();
     if scope.space_type == format!("{NS}.inbox") {
@@ -250,19 +275,8 @@ fn space_actions(scope: &Space, out: &mut BTreeSet<&'static str>) {
             out.insert("invite");
         }
     } else if scope.space_type == "*" {
-        let manage = scope.manage.as_deref().unwrap_or_default();
-        let ops = [
-            (Write::Create, "space.create"),
-            (Write::Update, "space.configure"),
-            (Write::Delete, "space.delete"),
-        ];
-        for (op, action) in ops {
-            if manage.contains(&op) {
-                out.insert(action);
-            }
-        }
         let every = |c: &String| c == "*" || c == LABEL;
-        if scope.manage.is_none() && (collections.is_empty() || collections.iter().any(every)) {
+        if collections.is_empty() || collections.iter().any(every) {
             out.insert("label");
         }
     }
@@ -272,11 +286,11 @@ fn space_actions(scope: &Space, out: &mut BTreeSet<&'static str>) {
 /// permission sets as the permissions its lexicon lists, and
 /// `authManageAdmin` `group.configure` beside. A permission that is none
 /// of the host's grants nothing.
-pub fn actions_of(scopes: &[String]) -> BTreeSet<&'static str> {
+pub fn actions_of(scopes: &[String], group: &str) -> BTreeSet<&'static str> {
     let mut out = BTreeSet::new();
     for scope in scopes {
         if let Some(set) = set_of(scope) {
-            out.extend(actions_of(&scopes_of(set)));
+            out.extend(actions_of(&scopes_of(set), group));
             if *scope == format!("include:{NS}.{ADMIN_SET}") {
                 out.insert("group.configure");
             }
@@ -287,7 +301,7 @@ pub fn actions_of(scopes: &[String]) -> BTreeSet<&'static str> {
                 let ours = |m: &&(&str, &str)| rpc.lxms.contains(&format!("{NS}.{}", m.0));
                 out.extend(BY_METHOD.iter().filter(ours).map(|(_, a)| *a));
             }
-            Scope::Space(space) => space_actions(&space, &mut out),
+            Scope::Space(space) => space_actions(&space, group, &mut out),
             _ => {}
         }
     }
@@ -347,22 +361,44 @@ fn theirs(grants: &[Grant], roles: &[String]) -> Vec<String> {
 }
 
 /// Every action a holder of `roles` has, by union.
-pub fn actions_for(grants: &[Grant], roles: &[String]) -> BTreeSet<&'static str> {
-    actions_of(&theirs(grants, roles))
+pub fn actions_for(grants: &[Grant], roles: &[String], group: &str) -> BTreeSet<&'static str> {
+    actions_of(&theirs(grants, roles), group)
+}
+
+fn repo_grants<'a>(grants: &'a [Grant], roles: &'a [String]) -> impl Iterator<Item = Repo> + 'a {
+    grants
+        .iter()
+        .filter(|g| roles.contains(&g.role))
+        .flat_map(|g| &g.permissions)
+        .filter_map(|scope| match Scope::parse(scope) {
+            Scope::Repo(repo) => Some(repo),
+            _ => None,
+        })
 }
 
 /// The public-repo collections a holder of `roles` may write as the group.
 pub fn repo_collections_for(grants: &[Grant], roles: &[String]) -> BTreeSet<String> {
-    let collections = |s: &String| match Scope::parse(s) {
-        Scope::Repo(r) => r.collections,
-        _ => Vec::new(),
-    };
-    grants
-        .iter()
-        .filter(|g| roles.contains(&g.role))
-        .flat_map(|g| g.permissions.iter())
-        .flat_map(collections)
+    repo_grants(grants, roles)
+        .flat_map(|r| r.collections)
         .collect()
+}
+
+/// The public-repo operations granted by a holder's role records.
+pub(crate) fn repo_writes_for(
+    grants: &[Grant],
+    roles: &[String],
+) -> BTreeMap<String, BTreeSet<String>> {
+    let mut writes = BTreeMap::<String, BTreeSet<String>>::new();
+    for repo in repo_grants(grants, roles) {
+        for collection in repo.collections {
+            let actions = repo
+                .actions
+                .iter()
+                .map(|action| String::from(action.as_str()));
+            writes.entry(collection).or_default().extend(actions);
+        }
+    }
+    writes
 }
 
 /// The writes of `collection` a holder of `roles` may make as `group` in

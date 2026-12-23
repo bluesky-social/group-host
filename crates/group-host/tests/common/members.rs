@@ -51,6 +51,16 @@ pub fn granting(
     r
 }
 
+/// Adds a scope to a role without replacing its existing grants.
+pub async fn add_role_permission(h: &Running, group: &str, role: &str, scope: &str) {
+    let mut grant = record(h, group, "role", role).unwrap();
+    grant["permissions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(scope));
+    keep(h, group, "role", role, grant).await;
+}
+
 /// Writes `record` at `rkey` in `group`'s members space, as the host
 /// would itself, asking nothing.
 pub async fn keep(h: &Running, group: &str, name: &str, rkey: &str, record: Json) {

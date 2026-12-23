@@ -1061,6 +1061,28 @@ async fn prints_the_tools_the_host_counted() {
     assert_eq!(last, "tool\tmember_list\t1 calls, 1 failed");
 }
 
+#[tokio::test]
+async fn takes_a_group_down_and_brings_it_back_as_the_hosts_operator() {
+    let h = host_with(&[("HOST_ADMINS", net().accounts[0].did.clone())]).await;
+    let (alice, bob) = (env(&h, 0), env(&h, 1));
+    let group = "riders.groups.test";
+    ok(
+        &bob,
+        &["group", "create", group, "--display-name", "Riders"],
+    )
+    .await;
+    let did = h.host.store.account(group).unwrap().unwrap().did;
+    let refused = fails(&bob, &["admin", "group", "takedown", group]).await;
+    assert!(refused.contains("Forbidden"), "{refused}");
+    let printed = ok(&alice, &["admin", "group", "takedown", group]).await;
+    assert_eq!(printed, format!("taken down\t{did}\n"));
+    let refused = fails(&bob, &["group", "deactivate", group, "--undo"]).await;
+    assert!(refused.contains("RepoTakendown"), "{refused}");
+    let printed = ok(&alice, &["admin", "group", "takedown", group, "--undo"]).await;
+    assert_eq!(printed, format!("restored\t{did}\n"));
+    assert_eq!(h.host.store.off(&did).unwrap(), None);
+}
+
 /// A host where only its founders start groups, run by `admin`th account.
 async fn closed(admin: usize) -> Running {
     host_with(&[
