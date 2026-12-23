@@ -4,6 +4,132 @@ What changed in each version of the group host, its console and the
 `opensocial` command for those who run and use them, from the change
 files in `.changeset/` (see `knope.toml`).
 
+## 0.16.0 (2026-12-23)
+
+### Features
+
+#### A group signed in to Bluesky's app can set its birth date
+
+`app.bsky.actor.putPreferences` keeps a birth date (`personalDetailsPref`) rather than refusing it, and `getPreferences` reads it back with the age it makes (`declaredAgePref`), so Bluesky's app no longer stops a group signed in with an app password at its birthdate prompt.
+
+#### An account moved here keeps the rotation keys you added to it
+
+Moving an account here used to drop every rotation key on it. The Move page now lists the keys that aren't the old server's, and you pick which to keep. `atgrp account import` keeps them unless you pass `--keep-keys`. A move that's cut short, by a restart or a dropped connection, can be started again or cancelled, where before the account was stuck as already here. The Move page also says more plainly what happens to an account with a handle on its own domain.
+
+#### The Move page shows how far an account's copy is
+
+Moving an account here from the console used to hold the page until everything was copied, and a large account could take longer than the connection lasted. The host now copies it on its own while the page shows how many files and spaces are done. You can leave and come back, or cancel partway, and if the copy fails the page says why. `startAccountMove` answers once the copy has begun, without its counts, and `getAccountMove` says how far it is.
+
+#### The host's operators can take a group down
+
+`atgrp admin group takedown <group>` stops a group its own admins won't: nothing reads its repo or its spaces or writes as it, its refusals say `RepoTakendown`, relays are told `takendown`, and its admins can't switch it back on. `--undo` brings it back as it was, and nothing it holds is deleted meanwhile. Its admins may still delete it, or move it to another host that runs this version, which now takes in a group that is switched off or taken down where it leaves.
+
+#### Signing in names the console by its hostname
+
+The console's OAuth client metadata is now at `/oauth-client-metadata.json`, not `/console/client-metadata.json`, so the consent screen of an account server like the reference one says `groups.example.com` rather than a whole URL. Its `client_name` is the host's `SERVICE_NAME` where that is set, for servers that show a name.
+
+Upgrade the host and the console together: the console passes the new path on to the host. If your proxy names the paths it forwards one by one, add this one.
+
+The console's client ID changes with it. Nobody is signed out, but an account server may ask people to approve the console again the next time they sign in.
+
+#### An account taken down is out of the group's spaces for every app
+
+While a group's `!takedown` on an account is in force, the host tells apps syncing the spaces it covers that the account is no writer there (`repoRemoved` from `listWriters` and `notifySpaceUpdate`), so an app reading a public space, which can't read the members space, drops the account's posts too. What the account posts meanwhile stays out, a moderator can still review it, and all of it is back once the takedown is lifted or lapses. Takedowns from before the upgrade are followed within a minute of the host starting. The account stays a member, and the members space is left as it was.
+
+### Fixes
+
+#### The remaining group, account and operator methods check who calls first
+
+Every `org.atgrp.*` method that needs a caller now checks who calls before the input, as the reference does: leaving a group; switching one off, on or deleting it; its handle, domain, recovery keys, app passwords, invites, connected apps and sign-in approvals; moving it to another host, and an account here (`migrate*` but `migrateExport`, `checkImport`, `importAccount`, `importAccountSpace`, `completeImport`, `*AccountMove`); `provisionGroup`; founders and invite codes; and the operators' `getLogs` and `getStats`. So do `com.atproto.server.refreshSession` and `deleteSession`, by their refresh token. A call with no caller, or a token refused, is answered 401 for that even when what it sent is also wrong, where it was answered 400 for the input; and an operator's method called by someone who isn't one is 403 whatever it sent. `deleteSession` now answers an empty body, as the reference does, where it answered `{}`.
+
+#### A group taken down as it moves in isn't switched on
+
+If a host's operators took a group down while it was moving there, finishing the move told relays the group was active, then failed partway with its spaces never opened. The host now refuses to switch it on (`RepoTakendown`) until an operator restores it. Run `atgrp group move` again after that to finish.
+
+#### Every method is now served by its type
+
+The host's last methods served outside atproto-server's typed methods (blobs, CAR and STAR downloads, uploads and archive imports, Bluesky preferences, and the firehose) are now typed, on atproto 0.8.2 and atproto-server 0.6.3, and answer as before but for three things. The firehose (`com.atproto.sync.subscribeRepos`) refuses a parameter its lexicon refuses (`cursor=x`) with an `InvalidRequest` error frame once the socket is open, where it answered 400 before opening it, and closes the socket (1008, the error's name) after any error frame, `FutureCursor` included, as the reference does. `app.bsky.actor.putPreferences` for the group's own answers 200 with an empty body, as every procedure with no output does, where it answered `{}`. And a file kept with a type that is a bare extension, one copied from another server or an archive that named it `png`, is sent as that extension's type (`image/png`), and one kept with no type as `application/octet-stream`, as the reference PDS sends them.
+
+#### Group service auth stays within the app's RPC permissions
+
+An OAuth app can request service auth without a method when it holds an explicit RPC wildcard for that exact external service. App passwords require a named method. The host reserves account administration, space and group methods for their own flows and rejects credentials addressed to the host or the signing group.
+
+#### Keep space management within the granted space
+
+Management grants follow their type, authority and key. Space policy grants apply within the space. Publishing to the public repo and uploading blobs require permissions from role records in the members space. Creators can put only permissions they already hold in a space's initial policy.
+
+Some apps need people to sign in again. An app that asked for managing a space and writing its records in one permission (`space:…?collection=…&manage=…`) and signed in before this version still reads and manages the space, but its writes there are refused (`ScopeMissing`). Signing in to the group again fixes it, with the same scopes, as the host now grants each part on its own.
+
+#### Who calls is checked before what they sent
+
+The methods that start and read groups, ask to join one, issue group tokens and moderate (`createGroup`, `getGroup`, `listMembers`, `getGroupAuth`, `listGroupTokens`, `revokeGroupToken`, `requestJoin`, `getJoinRequest`, `listJoinRequests`, `denyJoinRequest`, `cancelJoinRequest`, `org.atgrp.mod.*`, `putLabelDefinition`, `deleteLabelDefinition`, `getModSubjectBlob`) check who calls before the input, as the reference does: a call with no service auth, or a token refused, is answered 401 for that even when what it sent is also wrong, where it was answered 400 for the input.
+
+#### checkImport no longer names a handle that isn't one for an address it refuses
+
+`org.atgrp.internal.checkImport`, asked about an address that gives no label (`address=-`), still answers its `refused` `InvalidHandle`, but now leaves out `handle`, `address` and `label`, where it named `.groups.test` and the like, which is no handle. Its lexicon makes the three optional, and its answer is checked against it.
+
+#### Check OAuth redirect URIs
+
+Clients must register valid redirect URIs. A pending sign-in request with an unusable redirect asks the member to start again.
+
+#### The console's sign-ins are kept in atproto-sqlite's tables
+
+The host's database now migrates with atproto-sqlite's stores, which keep the requests the console's sign-in waits on and the sessions of accounts being moved here, in place of `console_request` and `move_session`: a sign-in waiting as the host is upgraded begins again, and a move under way asks to sign in to its account again. Its schema's version is kept in `atproto_schema` from then on, not `PRAGMA user_version`, so a host started on this version can't go back to an older one on the same database. Its clients for other servers are atproto-client's public network, set as before.
+
+#### The console signs people in through atproto-server's sign-in
+
+Signing in to the console, switching accounts, signing out and signing in to an account to move here now go through atproto-server's sign-in, at the same routes, with the same cookies and the same client key, so no one signed in is signed out. Each account's last sign-out moves into atproto-sqlite's `atproto_signed_out` as the host starts. `/console/login` also takes a form or JSON posted, lower-cases a handle and drops its `@`, and refuses a sign-in another site sent the browser to; `switch` and `logout` take JSON too, and their refusals are XRPC errors. A sign-in started to move an account is refused at the console's callback before its code is redeemed. A console on http or at a local name runs as a development client, its metadata served for a stand-in authorization server rather than answering 500, and a `CONSOLE_URL` with a path stops the host from starting.
+
+#### Every method is checked against its lexicon
+
+The `com.atproto.*` methods the host answers (repos, sync, sessions, spaces, members, `describeServer`, `resolveHandle`) and `app.bsky.actor.getPreferences` and `putPreferences` are now checked against their lexicons before the host answers them, as `org.atgrp.*` methods already were and as the reference PDS checks them: a call with a bad or missing parameter, or input its lexicon doesn't describe, is refused `400 InvalidRequest` in the check's words before anything else. A call the reference PDS takes is still taken.
+
+#### The firehose bounds what a reader can hold
+
+`com.atproto.sync.subscribeRepos` reads at most 64 KiB of any message a reader sends, closes a reader who breaks the protocol with the close codes the reference uses (1002, 1007 or 1009), and gives a reader who never reads 10 seconds to take its close before letting the connection go. A blob kept with a bare type such as `png` is served as `image/png`, as the reference PDS serves it.
+
+#### A group move that stops partway can be run again
+
+If moving a group to another host stopped before it was handed over, by a restart, a dropped connection or a refusal from the PLC directory, the other host kept what it had and answered every later try with `AlreadyHere`. Run `atgrp group move` again and it now takes the group in afresh, with whatever changed since.
+
+#### Release images are published to ghcr.io alone
+
+From this version on, a release's image is `ghcr.io/bluesky-social/group-host:<version>`, and nowhere else. A deployment that pulls from the other registry the deploying guide named moves to it; the versions already published are there too, digest and all.
+
+#### MCP clients sign in through atproto-server's MCP issuer
+
+The MCP server's OAuth server at `/mcp` is now atproto-server's MCP issuer, its connections and the requests waiting on the console's approval page kept in atproto-sqlite's tables, and `tools/list` and `tools/call` are answered by atproto-server's MCP tools. An MCP client connected before is refused at its next call and authorizes again, as it does when a token is refused, and the member approves it once more on the console; clients registered before keep their client IDs. A client may now revoke its tokens at `/mcp/revoke` and bind them to a DPoP key; a refresh token used a second time, or a code tried wrongly, ends its connection; a request naming another `resource` is sent back `invalid_target`; a client metadata document must say `token_endpoint_auth_method` `none`; each tool is listed with MCP's hints; and a refused token's `WWW-Authenticate` names `Bearer` and `DPoP`. A request waiting on the approval page as the host is upgraded must be asked again.
+
+#### A group's handle and domain are one part of its settings
+
+A group's settings no longer show a Domain part beside Handle, with a second button for the same dialog. Once the group's handle is a domain of its own, Handle says where the group is served, and moves it to the domain or back.
+
+#### The proxied methods are counted under one route of their own
+
+In the host's stats (`getStats`) and its log lines' `route`, a method it sends on through `atproto-proxy`, or has no route for, is under the route `/xrpc/{*rest}`, where it was `/xrpc/{nsid}`, and so is a path under `/xrpc/` of more than one segment, where it was `(unmatched)`. The host's methods are routed by atproto-server's `Methods` now, from the lexicons, and answer as before.
+
+#### The people methods and getServiceAuth check who calls first
+
+`getViewer`, `getActor`, `getActorGroups` and `com.atproto.server.getServiceAuth` check who calls before their parameters, as the reference does: a call with no caller, or a token refused, is answered 401 for that even when a parameter is also wrong, where it was answered 400 for the parameter. The repo, sync, identity and server reads, `checkAddress`, `getBrand` and `searchActors`, which anyone may call, now answer their lexicons' types; what they answer is unchanged.
+
+#### The space and memberspace methods check who calls first
+
+The `com.atproto.space` and `com.atproto.memberspace` methods a group session calls, a space's reads, `listWriters`, `listSpaceRecords` and `getSpaceBlob` check who calls before their parameters or input, as the reference does: a call with no caller, or a token or space credential refused, is answered 401 for that even when a parameter is also wrong, where it was answered 400 for the parameter. What they answer is otherwise unchanged.
+
+#### An app writes only in the spaces its member could when they approved it
+
+An app that asks to write in every space of a type now gets one permission for each space of that type where the member's roles let them, not one for all of them. A space the member gains later is the app's only once they approve it again. An admin, whose role holds the permission in every space, still gives it whole, and reading is granted as before.
+
+Apps already signed in keep the permissions they have.
+
+#### A switched-off group no longer lists its spaces' writers
+
+`listWriters` fails `RepoDeactivated` while the group is switched off, where an app given access before could go on asking for up to 10 minutes. A post made at the moment its account is taken down, or let back in, no longer undoes that until the next minute's check, and one space the check fails on no longer stops it reaching the rest: the failure is logged as a warning.
+
+#### Writing as a group checks who calls first
+
+`com.atproto.repo.createRecord`, `putRecord`, `deleteRecord`, `applyWrites` and `uploadBlob`, the space record writes (`com.atproto.space.createRecord`, `putRecord`, `deleteRecord`, `applyWrites`, `clearRecords`), `com.atproto.server.getSession`, and `app.bsky.actor.getPreferences` and `putPreferences` for the group's own check the group session before the input, as the reference does: a call with no token, or a token refused, is answered 401 for that even when what it sent is also wrong, where it was answered 400 for the input. What they answer is unchanged.
+
 ## 0.15.0 (2026-12-08)
 
 ### Features
