@@ -806,9 +806,6 @@ pub async fn migrate_activate(
     // Not while it is being taken in again.
     let _copying = host.copying(group)?;
     host.mover(group, &me)?;
-    // Taken down on its way in, only the host's operators let it on: until
-    // they do, relays go on hearing it is down, and it can be asked again.
-    host.not_taken_down(group)?;
     if host.store.received(group).map_err(internal)? == Some(false) {
         return Err(refused(
             "NotYet",
@@ -829,6 +826,9 @@ pub async fn migrate_activate(
             "the directory does not name this host for the group yet",
         ));
     }
+    // Taken down on its way in, only the host's operators let it on: until
+    // they do, relays go on hearing it is down, and it can be asked again.
+    host.not_taken_down(group)?;
     let on = host.activate_arrived(group, &account.handle);
     on.map_err(internal)?;
     host.store.end_receive(group).map_err(internal)?;
