@@ -104,9 +104,14 @@ part of the request the member's roles grant at that moment:
 - `atproto` is always kept.
 - `repo:C` is kept if the roles hold `repo:C` or `repo:*`, and the
   `transition:` scopes only if they hold `repo:*`.
-- `space:T?...` is kept if some group space of type T lets the roles
-  write what's asked. A read-only one is kept even where there's no such
-  space yet, since reading is checked again for each credential.
+- `space:T?...` that asks to write becomes one scope for each group space
+  of type T that lets the roles write what's asked, so a space they gain
+  later isn't the app's too. It's kept as asked if it names one space, or
+  if the roles' own permissions hold it in every space of the type.
+  Reading isn't cut down this way, since it's checked again for each
+  credential: if some space of the type lets the roles read, a scope that
+  only reads is kept, and one that also writes keeps `space:T?action=read`
+  beside its writes.
 - `space:*?...` becomes one scope per space the roles read, with the
   collections they may write there.
 - A `manage=` scope reaches the type, authority and key covered by the
