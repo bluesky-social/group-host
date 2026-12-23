@@ -43,7 +43,7 @@ impl Host {
     pub fn may_do(&self, group: &str, did: &str, action: &str) -> Result<bool, Error> {
         let granted = self.role_grants(group).map_err(internal)?;
         let roles = self.roles(group, did).map_err(internal)?;
-        Ok(actions_for(&granted, &roles).contains(action))
+        Ok(actions_for(&granted, &roles, group).contains(action))
     }
 
     /// Everyone whose roles in `group` carry `group.configure`.
@@ -55,7 +55,7 @@ impl Host {
             .map_err(internal)?;
         Ok(memberships
             .iter()
-            .filter(|(_, m)| actions_for(&granted, &roles_of(m)).contains("group.configure"))
+            .filter(|(_, m)| actions_for(&granted, &roles_of(m), group).contains("group.configure"))
             .map(|(k, _)| rkey_did(k))
             .collect())
     }

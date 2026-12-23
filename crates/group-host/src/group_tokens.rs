@@ -2,10 +2,9 @@
 //!
 //! `getGroupAuth` gives a member, signed in as themselves, a short-lived
 //! token for the group, bound to their DPoP key, to write in one of its
-//! spaces what their roles there may write as the group, and the same
-//! kinds of record in its public repo, as a role that may write a kind of
-//! record as the group in a space, by its grant there, may publish it. No group
-//! password is involved, and there is nothing to refresh.
+//! spaces what their roles there may write as the group. They may publish
+//! those records in the public repo when their role records grant the same
+//! writes there. There is no group password or refresh token.
 //!
 //! `listGroupTokens` shows a group's configurers every grant that acts as
 //! it, whose it is, and what was done with grants lately: each app as its
@@ -18,15 +17,16 @@ use crate::api::invalid;
 use crate::group::{members_space, meta_space};
 use crate::group_api::{Member, group_of};
 use crate::group_invites::{inviting_scope, is_inbox};
-use crate::member_writes::own_scopes;
+use crate::member_writes::{own_scopes, role_permissions, upload_grants};
 use crate::oauth_scope::{may_write, with_labels};
 use crate::oauth_store::{Grant, Tokens};
-use crate::rbac::{LABEL, NS, Policy, label_writes, meta_writes};
+use crate::rbac::{LABEL, NS, WRITES, label_writes, meta_writes, repo_writes_for};
 use crate::schema::org::atgrp::internal::defs::CollectionRef;
 use crate::schema::org::atgrp::internal::list_group_tokens::{
     ActivityView, ClientView, SessionView, SpaceView, WriteView,
 };
 use crate::schema::org::atgrp::internal::{get_group_auth, list_group_tokens, revoke_group_token};
+use crate::scopes::covers;
 use crate::time::now_millis;
 use crate::xrpc::internal;
 use atproto::format::Datetime;
@@ -59,36 +59,6 @@ fn forbidden(message: impl Into<String>) -> Error {
 type Authed = Result<(String, Vec<String>, Vec<String>), Error>;
 
 impl Host {
-    /// The kinds of record a holder of `roles` may write as the group in
-    /// any of its spaces, and so publish in its repo, each with the
-    /// writes they may make of it: `*` for any kind.
-    pub fn publishable(
-        &self,
-        group: &str,
-        roles: &[String],
-    ) -> Result<BTreeMap<String, BTreeSet<String>>, Error> {
-        let spaces = self.store.spaces_of(group).map_err(internal)?;
-        let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for uri in spaces {
-            let policy = self.policy(&uri).map_err(internal)?;
-            let policy = policy.expect("a space the group has");
-            for (collection, actions) in policy.writes(roles) {
-                out.entry(collection).or_default().extend(actions);
-            }
-        }
-        Ok(out)
-    }
-
-    /// What a group token for `space`, one of the group's, carries for
-    /// `member`: its scope, and the kinds of record it writes there and in
-    /// the group's repo.
-    fn space_auth(&self, group: &str, member: &str, space: &SpaceRef) -> Authed {
-        let (writes, own, scope) = self.group_scope(group, member, &space.to_string(), space)?;
-        let published: Vec<String> = writes.keys().cloned().collect();
-        let collections = published.iter().chain(own.keys()).cloned().collect();
-        Ok((scope, collections, published))
-    }
-
     /// What a group token for `inbox`, someone's, carries for `member`:
     /// the invites they may write there as the group, if they may invite.
     fn inbox_auth(&self, group: &str, member: &str, inbox: &SpaceRef) -> Authed {
@@ -109,28 +79,14 @@ impl Host {
     }
 }
 
-/// The scopes the writes a role holds in `space` become: each collection
-/// with its actions, in the space and in the group's repo, and the files
-/// those records hold.
-pub(crate) fn scopes_for(
-    space: &SpaceRef,
-    writes: &BTreeMap<String, BTreeSet<String>>,
-) -> Vec<String> {
+/// The scopes for the writes a role holds in the space and public repo.
+pub(crate) fn scopes_for(space: &SpaceRef, writes: &Writable, published: &Writable) -> Vec<String> {
     let mut out = vec!["atproto".to_string()];
-    let at = format!(
-        "space:{}?authority={}&skey={}",
-        space.kind, space.authority, space.skey
-    );
-    for (collection, actions) in writes {
+    out.extend(own_scopes(space, writes));
+    out.extend(published.iter().map(|(collection, actions)| {
         let actions: Vec<String> = actions.iter().map(|a| format!("action={a}")).collect();
-        let actions = actions.join("&");
-        out.push(format!(
-            "{at}&collection={collection}&action=read&{actions}"
-        ));
-        out.push(format!("repo:{collection}?{actions}"));
-    }
-    let any = writes.contains_key("*");
-    out.push(if any { "blob:*/*" } else { "blob:image/*" }.into());
+        format!("repo:{collection}?{}", actions.join("&"))
+    }));
     out
 }
 
@@ -150,7 +106,7 @@ impl Host {
         member: &str,
         uri: &str,
         space: &SpaceRef,
-    ) -> Result<(Writable, Writable, String), Error> {
+    ) -> Authed {
         let roles = self.roles(group, member).map_err(internal)?;
         let grants = self.role_grants(group).map_err(internal)?;
         let policy = self.policy(uri).map_err(internal)?;
@@ -172,13 +128,53 @@ impl Host {
                 with_labels(&mut own, labels);
             }
         }
-        let manage = self.manage_ops(group, member, &roles, policy.as_ref())?;
+        let held = role_permissions(&grants, &roles, group);
+        let manage: Vec<&str> = match &policy {
+            Some(policy) => ["update", "delete"]
+                .into_iter()
+                .filter(|op| policy.manages_with(&roles, &held, op))
+                .collect(),
+            None => held
+                .manages(space, "create")
+                .then_some("create")
+                .into_iter()
+                .collect(),
+        };
         if writes.is_empty() && own.is_empty() && manage.is_empty() {
             let none = "no role of yours may act as the group in this space";
             return Err(forbidden(none));
         }
-        let mut scope = scopes_for(space, &writes);
+        let repo = repo_writes_for(&grants, &roles);
+        let candidates: BTreeSet<_> = writes.keys().chain(repo.keys()).collect();
+        let mut published = Writable::new();
+        for collection in candidates {
+            let actions: BTreeSet<String> = WRITES
+                .into_iter()
+                .filter(|action| {
+                    may_write(&writes, collection, action) && may_write(&repo, collection, action)
+                })
+                .map(String::from)
+                .collect();
+            if !actions.is_empty() {
+                published.insert(collection.clone(), actions);
+            }
+        }
+        let mut scope = scopes_for(space, &writes, &published);
         scope.extend(own_scopes(space, &own));
+        if !writes.is_empty() || !own.is_empty() {
+            let mime = if writes.contains_key("*") {
+                "blob:*/*"
+            } else {
+                "blob:image/*"
+            };
+            let allowed = upload_grants(&grants, &roles);
+            if covers(&allowed, mime, group) {
+                scope.push(mime.into());
+            } else {
+                let cap = [mime.to_string()];
+                scope.extend(allowed.into_iter().filter(|s| covers(&cap, s, group)));
+            }
+        }
         if !manage.is_empty() {
             let ops: Vec<String> = manage.iter().map(|op| format!("&manage={op}")).collect();
             scope.push(format!(
@@ -189,30 +185,12 @@ impl Host {
                 ops.concat()
             ));
         }
-        Ok((writes, own, scope.join(" ")))
-    }
-
-    /// What `member`, holding `roles`, may do to the space under `policy`
-    /// itself, or, if there is none yet, make it: by their roles across
-    /// the group, or the policy's grants.
-    fn manage_ops(
-        &self,
-        group: &str,
-        member: &str,
-        roles: &[String],
-        policy: Option<&Policy>,
-    ) -> Result<Vec<&'static str>, Error> {
-        let Some(policy) = policy else {
-            let creates = self.may_do(group, member, "space.create")?;
-            return Ok(creates.then_some("create").into_iter().collect());
-        };
-        let mut ops = Vec::new();
-        for (op, action) in [("update", "space.configure"), ("delete", "space.delete")] {
-            if self.may_do(group, member, action)? || policy.manages(roles, op) {
-                ops.push(op);
-            }
-        }
-        Ok(ops)
+        let collections = writes.keys().chain(own.keys()).cloned().collect();
+        Ok((
+            scope.join(" "),
+            collections,
+            published.into_keys().collect(),
+        ))
     }
 }
 
@@ -241,7 +219,7 @@ pub async fn get_group_auth(
     let proof = proof.ok_or_else(|| host.refuse("invalid_dpop_proof", "DPoP proof required"))?;
     let (scope, collections, published) = match inbox {
         Some(inbox) => host.inbox_auth(group, &me, inbox)?,
-        None => host.space_auth(group, &me, space)?,
+        None => host.group_scope(group, &me, &space.to_string(), space)?,
     };
     let access_token = jose::random(32);
     let tokens = Tokens {

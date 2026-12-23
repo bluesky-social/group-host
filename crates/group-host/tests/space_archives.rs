@@ -9,7 +9,7 @@ use atproto::service_auth::{self, Claims};
 use atproto::space::{Commit, LtHash, element, read_space_meta, star, write_star};
 use atproto::{Cid, Value, drisl};
 use common::groups::*;
-use common::members::membership;
+use common::members::{add_role_permission, membership};
 use common::oauth::*;
 use common::spaces::*;
 use common::{Running, start_reachable};
@@ -210,9 +210,11 @@ async fn a_space_goes_out_and_comes_back_as_archives() {
     )
     .await;
 
-    // An app that keeps forums, every account's, for an admin.
+    // An explicitly granted wildcard puts the authority checks on import to the test.
+    let permission = format!("space:{FORUM}?authority=*&manage=create&manage=update&manage=delete");
+    add_role_permission(&h, &did, "admin", &permission).await;
     let scope = format!(
-        "atproto space:{FORUM}?authority=*&manage=create&manage=update&manage=delete space:{FORUM}?collection=* space:{NS}.meta?manage=create&manage=update"
+        "atproto {permission} space:{FORUM}?collection=* space:{NS}.meta?manage=create&manage=update"
     );
     let app = App::loopback(&scope);
     let signed = app.sign_in(&h, &alice, &did).await;

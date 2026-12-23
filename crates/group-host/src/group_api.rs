@@ -338,7 +338,7 @@ pub async fn get_group(
     let reads_meta = reads(&meta)?;
     let reads_members = reads(&members)?;
     let granted = host.role_grants(group).map_err(internal)?;
-    let actions = actions_for(&granted, &roles);
+    let actions = actions_for(&granted, &roles, group);
 
     let mut view = base(&host, group, &handle)?;
     if reads_meta {
@@ -395,14 +395,14 @@ pub async fn get_group(
         let (role, can_assign) = (g.role.clone(), roles_named(g.can_assign.clone()));
         let mut binding = RoleBinding::new(
             role,
-            listed_actions(&actions_for(&granted, one)),
+            listed_actions(&actions_for(&granted, one, group)),
             can_assign,
         );
         let collections = repo_collections_for(&granted, one).into_iter();
         binding.repo_collections = Some(collections.map(CollectionRef::new).collect());
         let permissions = g.permissions.iter().map(|s| {
             let mut scope = ScopeRef::new(s.clone());
-            scope.actions = Some(listed_actions(&actions_of(std::slice::from_ref(s))));
+            scope.actions = Some(listed_actions(&actions_of(std::slice::from_ref(s), group)));
             scope
         });
         binding.permissions = Some(permissions.collect());

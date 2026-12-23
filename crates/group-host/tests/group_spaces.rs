@@ -573,6 +573,18 @@ async fn a_change_grants_no_more_than_its_maker_holds() {
                 json!([{"role": "member", "read": true, "permissions": [format!("space:{CALENDAR}?collection=org.atgrp.event")]}, admin]),
             ),
         ),
+        (
+            &rides,
+            change(
+                json!([{"role": "member", "read": true, "permissions": [format!("space:{CALENDAR}?collection=org.atgrp.event&action=read&manage=update")]}, admin]),
+            ),
+        ),
+        (
+            &rides,
+            change(
+                json!([{"role": "member", "read": true, "permissions": [format!("space:{CALENDAR}?skey=laps&manage=update")]}, admin]),
+            ),
+        ),
         // Reading, where he does not read.
         (
             &vault,
@@ -587,6 +599,8 @@ async fn a_change_grants_no_more_than_its_maker_holds() {
         let said = method(&h, &bob, &did, space, "updateSpace", body.clone()).await;
         assert_eq!(said.error(), (403, "NotAuthorized"), "{body}");
     }
+    assert_eq!(h.host.store.space(&rides).unwrap().unwrap().policy, both);
+    assert_eq!(published(&h, &did, &rides).unwrap()["policy"], both);
     // A scope he holds, for a role he gives, he may give.
     let body = change(json!([
         {"role": "member", "read": true, "permissions": [format!("space:{CALENDAR}?manage=update")]},
@@ -599,14 +613,24 @@ async fn a_change_grants_no_more_than_its_maker_holds() {
     let body = change(json!([
         {"role": "host", "read": true, "write": true},
         {"role": "member", "read": true, "permissions": [
-            format!("space:{CALENDAR}?collection=org.atgrp.event"),
+            format!("space:{CALENDAR}?collection=org.atgrp.event&manage=delete"),
             format!("space:{CALENDAR}?action=read_self"),
-            "space:*?manage=delete",
         ]},
         admin,
     ]));
     let said = method(&h, &alice, &did, &rides, "updateSpace", body).await;
     assert_eq!(said.status, 200, "{}", said.body);
+
+    let stored = h.host.store.space(&rides).unwrap().unwrap().policy;
+    assert_eq!(
+        stored["grants"][1]["permissions"],
+        json!([
+            format!("space:{CALENDAR}?collection=org.atgrp.event"),
+            format!("space:{CALENDAR}?manage=delete"),
+            format!("space:{CALENDAR}?action=read_self"),
+        ]),
+    );
+    assert_eq!(published(&h, &did, &rides).unwrap()["policy"], stored);
 
     // Every member holds `member`, which reads and writes the members
     // space, and who reads it is fixed: no change takes either from it, or
@@ -630,6 +654,45 @@ async fn a_change_grants_no_more_than_its_maker_holds() {
     let body = json!({"space": members, "policy": kept});
     let said = method(&h, &alice, &did, &members, "updateSpace", body).await;
     assert_eq!(said.status, 200, "{}", said.body);
+}
+
+#[tokio::test]
+async fn a_space_creator_can_only_delegate_permissions_they_hold() {
+    let h = start(&[], false).await;
+    let (did, [_, bob, _]) = group(&h).await;
+    let permission = format!("space:{CALENDAR}?skey=local&manage=create");
+    let role = Write::Create {
+        collection: format!("{NS}.role"),
+        rkey: "maker".into(),
+        value: json!({"$type": format!("{NS}.role"), "displayName": "Maker", "permissions": [permission], "canAssign": ["member"]}),
+    };
+    h.host
+        .space_write(&did, &members_space(&did), &[role])
+        .await
+        .unwrap();
+    set_roles(&h, &did, &bob, &["member", "maker"]).await;
+
+    let local = calendar(&did, "local");
+    let extra = policy(
+        json!([{"role": "member", "permissions": [format!("space:{CALENDAR}?collection=org.atgrp.event&action=create")]}]),
+    );
+    let body = |policy: Json| json!({"spaceType": CALENDAR, "skey": "local", "policy": policy});
+    let denied = method(&h, &bob, &did, &local, "createSpace", body(extra)).await;
+    assert_eq!(denied.error(), (403, "NotAuthorized"));
+    let to_admin = policy(json!([{"role": "admin", "permissions": [permission]}]));
+    let denied = method(&h, &bob, &did, &local, "createSpace", body(to_admin)).await;
+    assert_eq!(denied.error(), (403, "NotAuthorized"));
+    assert!(h.host.store.space(&local).unwrap().is_none());
+    let allowed = method(
+        &h,
+        &bob,
+        &did,
+        &local,
+        "createSpace",
+        body(policy(json!([]))),
+    )
+    .await;
+    assert_eq!(allowed.status, 200, "{}", allowed.body);
 }
 
 #[tokio::test]

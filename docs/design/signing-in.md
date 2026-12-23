@@ -109,10 +109,12 @@ part of the request the member's roles grant at that moment:
   space yet, since reading is checked again for each credential.
 - `space:*?...` becomes one scope per space the roles read, with the
   collections they may write there.
-- `manage=` is kept if the roles or the space's policy let the member
-  manage spaces of that type. Only the `space.create` role grants
-  `create`, since a policy grants just `update` and `delete`. `blob:` is
-  kept only if something kept writes.
+- A `manage=` scope reaches the type, authority and key covered by the
+  member's roles. A policy can authorize `update` or `delete` for its
+  exact space. When a request combines management and record collections,
+  the host checks each part and issues the scopes the member can grant.
+  The host keeps a `blob:` scope when the grant includes record writes
+  and the member's role records allow its file types.
 - `space:org.atgrp.inbox?...` for someone else's inbox is kept when the
   roles hold `invite` and the scope asks to write invites alone.
 - A space scope for another authority, or for any (`authority=*`), is
@@ -134,7 +136,9 @@ whole one. So a moderator whose app asks for `authManageAdmin` gets
 `authModerate`. Another app's set is read as that app publishes it,
 through its `_lexicon` TXT record (asked of `DNS_SERVERS`), its record proved by its publisher's key. Its repo,
 `rpc` and space parts are each kept as `repo:`, `rpc:` and `space:`
-scopes would be. A set that doesn't resolve is withheld.
+scopes would be. When a space permission asks for record collections
+and management together, the host checks and issues each as its own
+scope. A set that doesn't resolve is withheld.
 
 Last, the host expands each set into the scopes it held at approval and
 turns `authority=self` into the group's DID. So a set that grows later
@@ -263,7 +267,9 @@ The console doesn't run OAuth against its own host. To write as a group,
 it asks `getGroupAuth` for one space, as the member, with a DPoP proof.
 It gets a 15-minute token that's never refreshed, scoped to what the
 space's policy lets the member's roles write (in the members space, the
-roles' own writes too), and checked at each write like any grant. Asked
+roles' own writes too). It carries the management operations the member
+may perform there. Blob access comes with record writes. The host checks
+current standing at each use. Asked
 for someone's inbox, it gets a token that writes invites there if the
 roles hold `invite`. An MCP tool that writes runs the same way.
 

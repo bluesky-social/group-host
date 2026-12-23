@@ -61,7 +61,7 @@ pub async fn export_space_meta(
     governs(group, space)?;
     let policy = host.kept_policy(uri)?;
     let roles = host.roles(group, member).map_err(internal)?;
-    if !host.sees(group, member, &roles, &policy)? {
+    if !host.sees(group, &roles, &policy)? {
         return Err(not_authorized("you do not read this space"));
     }
     let hosted = host.hosted_space(uri)?;
